@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.5.0] - 2026-11-29
+
+### Stellaris 脚本校验 / Stellaris Script Validation
+
+- **[特性] 新增 `CW291`：条件参数块嵌套报错（New `CW291`: nested conditional parameter block error）**：
+  - `scripted_effect` / `scripted_trigger` / `script_value` 的条件参数块（`[[PARAM] ... ]` / `[[!PARAM] ... ]`）内再出现条件参数块时，在内层开启器上给出 **Error**，消息带出原始 `[[PARAM]` 文本。此前的实现按括号深度解析、对嵌套静默通过，而游戏并不会按写法求值。
+  - 扫描覆盖 `.txt` 脚本的打开、编辑与批量校验路径；跳过 `#` 注释、双引号字符串与 `\"` 转义引号；本地化 `.yml`（`[[` 为转义字面量中括号）、`.gui`、`.csv` 与 Shader 的 `[[` 含义不同，不参与扫描。
+  - 原版 Stellaris `common` / `events` / `dlc` 共 2,351 个 `.txt`（17 个含 `[[`）实测 0 命中，Error 级不会干扰官方脚本。诊断说明见 `docs/diagnostic-codes.md#cw291`。
+  - English: [Feature] Added `CW291`, an Error diagnostic for a conditional parameter block (`[[PARAM] ... ]` / `[[!PARAM] ... ]`) nested inside another one in `scripted_effect` / `scripted_trigger` / `script_value`. The finding is reported on the inner opener with the offending token quoted. The previous implementation resolved these blocks by bracket depth and silently accepted the nesting, which the game does not evaluate as written. The check runs on the open, edit, and batch-validation paths for `.txt` scripts, skips `#` comments, double-quoted strings and `\"` escapes, and leaves localisation `.yml` (where `[[` escapes a literal bracket), `.gui`, `.csv`, and shader `[[` to their own meanings. Vanilla `common` / `events` / `dlc` (2,351 `.txt` files, 17 containing `[[`) produces zero findings. Documented at `docs/diagnostic-codes.md#cw291`.
 ## [3.4.0] - 2026-11-28
 
 ### Stellaris 4.6 引擎规则与校验同步 / Stellaris 4.6 Engine Rules & Validation Sync

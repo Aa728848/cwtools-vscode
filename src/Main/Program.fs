@@ -3888,13 +3888,15 @@ type Server(client: ILanguageClient) =
                 if isCwtFilePath name then Main.Lang.CwtLanguageFeatures.projectErrorsForFile name
                 else []
 
-            // Script-level findings the bundled CWT rules cannot express because
-            // they declare the field as an unconstrained float (weapon component
-            // accuracy / tracking must stay in [0, 1] for the engine).
+            // Script-level findings the bundled CWT rules cannot express: fields
+            // the rules leave unconstrained but the engine bounds (weapon component
+            // accuracy / tracking), and bracket syntax the parser accepts but the
+            // game does not nest (conditional parameter blocks).
             let scriptSemanticErrors =
                 match filetext with
                 | Some t when not (isCwtFilePath name) ->
                     Main.WeaponComponentRangeValidation.diagnostics name t
+                    @ Main.ConditionalBlockValidation.diagnostics name t
                 | _ -> []
 
             let errors =

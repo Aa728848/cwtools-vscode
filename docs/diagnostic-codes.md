@@ -804,6 +804,31 @@ only get logged by the engine ("Accuracy / Tracking should be between 0.0 and
 在游戏日志中记录报错。请保持 `accuracy`/`tracking` 在 [0, 1] 且
 `size_damage_factor >= 0`。
 
+## CW291
+
+**Nested conditional parameter block (E)** — a Stellaris scripted effect,
+trigger, or script value gates content on a boolean parameter with
+`[[PARAM] ... ]` / `[[!PARAM] ... ]` (documented in vanilla
+`common/scripted_effects/99_advanced_documentation.txt`). One conditional block
+cannot contain another: the outer block is resolved against the parameters the
+caller passed, so an inner block never receives a parameter context of its own
+and the game does not evaluate it as written. Move the inner block out of the
+outer block, or branch on a single parameter instead.
+
+条件参数块不能嵌套（E）：Stellaris 的 scripted effect / trigger / script value 可用
+`[[PARAM] ... ]` / `[[!PARAM] ... ]` 按布尔参数开关一段内容（原版文档见
+`common/scripted_effects/99_advanced_documentation.txt`）。外层块按调用方传入的参数
+求值，内层块拿不到自己的参数上下文，游戏不会按写法执行。请把内层块移到外层块之外，
+或改为只用单个参数分支。
+
+Only PDX script text (`.txt`) is scanned; localisation `.yml` (`[[` escapes a
+literal bracket), `.gui`, `.csv`, and shader files keep their own `[[`
+meanings. Comments and double-quoted strings are skipped.
+
+只扫描 PDX 脚本文本（`.txt`）；本地化 `.yml`（`[[` 表示转义的字面量中括号）、
+`.gui`、`.csv` 和 Shader 文件中的 `[[` 含义不同，不在此列。`#` 注释与双引号字符串
+内的 `[[` 会被跳过。
+
 ---
 
 # Shader diagnostics (CWFX) / Shader 诊断

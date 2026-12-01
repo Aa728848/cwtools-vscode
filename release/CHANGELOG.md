@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [3.5.1] - 2026-12-01
 
 ### 外部 Agent / External Agents
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### 外部 Agent / External Agents
+
+- **[修复] 项目知识改为显式初始化，不再污染无关工作区（Stop implicit project-knowledge writes in unrelated workspaces）**：
+  - 启动、保存文件和配置变更不再自动创建 `.cwtools` 或 `CWTOOLS.md`；只有显式调用 `initialize_project` 生成 `.cwtools/project/profile.json` 后，该项目才进入自动增量刷新。未识别或存在歧义的工作区始终返回 `project_unsupported`，不接触 LSP，也不写项目文件。
+  - English: [Fix] Startup, file saves, and configuration changes no longer create `.cwtools` or `CWTOOLS.md`. Automatic incremental refresh begins only after an explicit `initialize_project` has created `.cwtools/project/profile.json`. Unsupported and ambiguous workspaces always return `project_unsupported` without contacting the LSP or writing project files.
+
 ## [3.5.0] - 2026-11-29
 
 ### Stellaris 脚本校验 / Stellaris Script Validation

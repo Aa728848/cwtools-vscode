@@ -151,7 +151,7 @@ The extension has no built-in Agent or Provider runtime. Shared CWTools semantic
 
 `client/extension/mcp/` owns bearer-authenticated MCP and native RPC transports. `ideTools.ts` owns editor/visual-panel access, while `guiEvidence.ts` stores bounded fixed-frame PNG and pixel-diff artifacts. External Agents decide when to capture Before/After evidence and whether another correction is needed; no run loop is injected by the extension. Dirty GUI drafts remain fail-closed against disk writes.
 
-Project knowledge watchers call the shared `initialize_project` implementation directly. V4 profiles and V7 SQLite manifests remain machine-readable artifacts, not chat-session state.
+Project knowledge watchers call the shared `initialize_project` implementation directly, but only for supported hosts that already have an explicit `.cwtools/project/profile.json`. Startup, file saves, and configuration changes never bootstrap project files; `initialize_project` is the per-project opt-in. Unsupported and ambiguous workspaces write no project files and are rejected by the shared entry point. V4 profiles and V7 SQLite manifests remain machine-readable artifacts, not chat-session state.
 
 ### Standalone MCP server and native bridge
 
@@ -345,7 +345,7 @@ flowchart LR
 
 `client/extension/mcp/` 负责带 bearer 认证的 MCP 与原生 RPC 传输；`ideTools.ts` 负责编辑器和可视化面板访问，`guiEvidence.ts` 保存有界固定帧 PNG 与像素 Diff artifact。是否采集 Before/After、是否需要再次修正均由外部 Agent 决定，扩展不再注入运行回合。对未保存 GUI 草稿的磁盘写入仍保持 fail-closed。
 
-项目知识 watcher 直接调用共享 `initialize_project`。V4 画像与 V7 SQLite 清单仍是机器可读产物，不再是聊天会话状态。
+项目知识 watcher 直接调用共享 `initialize_project`，但只对已有显式 `.cwtools/project/profile.json` 的受支持项目生效。启动、保存文件与配置变更都不会自动创建项目文件；`initialize_project` 是每个项目的显式启用点。未识别与存在歧义的工作区不写任何项目文件，并由共享入口直接拒绝。V4 画像与 V7 SQLite 清单仍是机器可读产物，不再是聊天会话状态。
 
 ### 独立 MCP 服务与原生桥接
 

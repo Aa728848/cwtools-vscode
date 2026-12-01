@@ -4,6 +4,7 @@ import * as path from 'path';
 import * as vs from 'vscode';
 import { initializeProjectWithHost, type HostServices } from 'cwtools-shared';
 import { ErrorReporter } from './errorReporter';
+import { shouldAutoRefreshProjectKnowledge } from './projectKnowledgePolicy';
 import { ProjectKnowledgeRefreshScheduler } from './projectKnowledgeRefreshScheduler';
 
 const REFRESH_EXTENSIONS = new Set(['.txt', '.gfx', '.asset', '.gui', '.yml', '.cwt', '.mod', '.shader', '.fxh']);
@@ -12,11 +13,13 @@ const MAX_TRACKED_EVENT_VERSIONS = 1000;
 
 /** Preserve fresh project knowledge without depending on the retired Agent runtime. */
 export function registerProjectKnowledgeWatcher(context: vs.ExtensionContext, host: HostServices): void {
+    if (host.projectSupported === false) return;
     let disposed = false;
     let pendingFingerprints = 0;
     let fingerprintQueue = Promise.resolve();
     const eventVersions = new Map<string, number>();
     const scheduler = new ProjectKnowledgeRefreshScheduler(async (full, files) => {
+        if (!shouldAutoRefreshProjectKnowledge(host)) return true;
         try {
             const result = await initializeProjectWithHost(host, {
                 mode: full ? 'full' : 'incremental',
@@ -30,7 +33,7 @@ export function registerProjectKnowledgeWatcher(context: vs.ExtensionContext, ho
         }
     });
     const scheduleFile = (uri: vs.Uri, deleted = false): void => {
-        if (disposed || uri.scheme !== 'file') return;
+        if (disposed || uri.scheme !== 'file' || !shouldAutoRefreshProjectKnowledge(host)) return;
         const relative = path.relative(host.workspaceRoot, uri.fsPath);
         if (relative.startsWith('..') || path.isAbsolute(relative)) return;
         if (relative.split(/[\\/]/).includes('.cwtools')) return;
@@ -84,6 +87,7 @@ export function registerProjectKnowledgeWatcher(context: vs.ExtensionContext, ho
 
 /** Retry after the language server reports that its model is ready. */
 export function resumeStaleProjectKnowledgeRefreshes(host: HostServices): void {
+    if (!shouldAutoRefreshProjectKnowledge(host)) return;
     void initializeProjectWithHost(host, { mode: 'incremental' }).catch(error => {
         ErrorReporter.debug('ProjectKnowledge', 'Unable to resume project knowledge refresh', error);
     });

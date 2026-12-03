@@ -32,6 +32,9 @@
         "hearts of iron"
     ],
     "main": "./bin/client/extension/extension.js",
+    "extensionKind": [
+        "workspace"
+    ],
     "activationEvents": [
         "onCustomEditor:cwtools.texturePreview",
         "onCustomEditor:cwtools.staticGalaxyEditor",

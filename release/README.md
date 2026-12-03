@@ -14,6 +14,8 @@ Open your mod folder in VS Code and select the vanilla game folder when prompted
 
 Language-server binaries for Windows, macOS, and Linux are bundled in the extension; no separate .NET installation is required.
 
+For Remote-SSH, install the extension in the SSH window and keep the game data readable on the remote host. The bundled servers target x64; Linux ARM64 hosts are reported as unsupported.
+
 ### Language support
 
 - Diagnostics, completion, hover information (including reverse-engineered Stellaris engine cost and hardcoded-behaviour notes), definitions, references, symbols, CodeLens, and inlay hints.
@@ -74,6 +76,8 @@ When reporting an issue on [GitHub](https://github.com/Aa728848/cwtools-vscode/i
 打开 Mod 文件夹，首次按提示选择原版游戏目录即可。CWTools 会自动建立诊断、补全、跳转和预览所需的项目与原版索引。
 
 扩展包已内置 Windows、macOS 和 Linux 平台语言服务端，正常使用无需额外安装 .NET。
+
+使用 Remote-SSH 时，请在 SSH 窗口中安装扩展，并确保游戏数据在远程主机上可读。内置服务端为 x64；Linux ARM64 主机将明确提示不支持。
 
 ### 语言服务
 

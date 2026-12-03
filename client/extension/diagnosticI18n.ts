@@ -534,6 +534,20 @@ export function diagnosticCodeString(code: unknown): string | undefined {
 }
 
 /**
+ * True for the server's "unknown type" diagnostic. The type index is built
+ * from game data, so full-game mod workspaces without a readable vanilla
+ * folder cannot distinguish a bad rule reference from a missing type index.
+ * The Extension Host hides these diagnostics only in that condition.
+ */
+export function isUnverifiableRuleTypeDiagnostic(
+    diagnostic: Pick<EnrichableDiagnostic, 'code' | 'message'>,
+): boolean {
+    const code = diagnosticCodeString(diagnostic.code)?.toUpperCase();
+    return code?.startsWith('CW999') === true
+        && diagnostic.message.trimStart().startsWith('Unknown type referenced ');
+}
+
+/**
  * Returns the hint line (without the prefix) for a diagnostic message, or
  * undefined when no curated rule matches. Exported for tests.
  */

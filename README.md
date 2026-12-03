@@ -30,6 +30,15 @@ Install from the [Visual Studio Marketplace](https://marketplace.visualstudio.co
 
 When prompted on first launch, select your vanilla game directory so CWTools can build its initial cache. Packaged releases include the language-server binaries for Windows, macOS, and Linux; the .NET SDK is only needed for local development.
 
+#### Remote-SSH and remote hosts
+
+The extension is declared as a workspace extension, so Remote-SSH starts it on the remote host together with the language server. Install it in the SSH window with **Install in SSH: <host>**, then open the mod folder there.
+
+- The VSIX packages x64 servers for Windows, macOS, and Linux. Windows and macOS ARM64 can use the x64 build under emulation or Rosetta where available; Linux ARM64 is not packaged. The installation health panel reports an unsupported host instead of silently launching an x64 server there.
+- Game data must be readable from the remote host. A game installed on the local desktop is not visible to a Remote-SSH extension host; configure `stellarisLanguageServices.cache.<game>` in Remote settings to a path on the remote machine, or expose that directory through a mount. CWT-only rule workspaces do not need a game install.
+- If a full-game mod workspace has no readable game data, CWTools hides game-data-dependent `CW999 Unknown type referenced` diagnostics instead of flooding the Problems panel with false rule errors. Configure the remote game folder to restore full validation; CWT-only rule workspaces still validate their rule types.
+- Steam Workshop upload requires a running, signed-in Steam client on the remote host.
+
 ### Key workflows
 
 #### Script editing & aura localisation
@@ -131,6 +140,15 @@ Stellaris Language Serves 是一款面向 Paradox Mod 开发的 VS Code 扩展�
 推荐从 [Visual Studio 市场](https://marketplace.visualstudio.com/items?itemName=ForeverSkywalker.foreverskywalker-stellaris-cwtools) 安装（自动更新），或从 [Releases](https://github.com/Aa728848/cwtools-vscode/releases) 下载 `.vsix` 后运行 `Extensions: Install from VSIX...` 手动安装。
 
 首次启动时按提示选择原版游戏目录，CWTools 会据此建立初始缓存。发布包已内置 Windows、macOS、Linux 三平台语言服务端；只有本地开发构建时才需要安装 .NET SDK。
+
+#### Remote-SSH 与远程主机
+
+扩展声明为工作区扩展，因此 Remote-SSH 会把它和语言服务端一起运行在远程主机上。请在 SSH 窗口中使用 **在 SSH 主机上安装扩展**，然后在远端打开 Mod 目录。
+
+- VSIX 内置 Windows、macOS、Linux 的 x64 服务端。Windows/macOS ARM64 可在支持模拟或 Rosetta 时使用 x64 版本；Linux ARM64 尚未打包。安装健康检查会明确报告不支持的远程主机，不会静默启动无法执行的 x64 服务端。
+- 游戏数据必须能被远程主机读取。本机桌面上的游戏目录对 Remote-SSH 扩展主机不可见；请在“远程”设置中把 `stellarisLanguageServices.cache.<game>` 指向远程机器上的路径，或通过挂载暴露该目录。纯 CWT 规则工作区不需要安装游戏。
+- 完整游戏模式的 Mod 工作区若没有可读的游戏数据，CWTools 会隐藏依赖原版类型索引的 `CW999 Unknown type referenced` 诊断，避免把缺数据误报成规则错误；配置远端游戏目录后恢复完整校验。纯 CWT 规则工作区仍会校验规则类型。
+- Steam 创意工坊上传要求远程主机上运行并登录 Steam 客户端。
 
 ### 常用工作流
 

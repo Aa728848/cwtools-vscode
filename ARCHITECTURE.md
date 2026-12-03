@@ -38,7 +38,7 @@ The Extension Host is the trust boundary: it owns VS Code APIs, filesystem I/O, 
 
 ### Extension Host
 
-`client/extension/` runs inside the VS Code Extension Host process.
+`client/extension/` runs inside the VS Code Extension Host process. Under Remote-SSH, that process, the language server, and every filesystem path it uses (workspace, game data, cache) live on the remote machine; the local desktop filesystem is outside this boundary.
 
 | Area | Primary files / directories |
 | --- | --- |
@@ -232,7 +232,7 @@ Extension Host 是信任边界：统一负责 VS Code API、文件 I/O、进程�
 
 ### Extension Host
 
-`client/extension/` 运行在 VS Code Extension Host 进程中。
+`client/extension/` 运行在 VS Code Extension Host 进程中。使用 Remote-SSH 时，该进程、语言服务端及其使用的所有文件系统路径（工作区、游戏数据、缓存）都位于远程机器上；本机桌面文件系统不属于此边界。
 
 | 模块 | 主要文件 / 目录 |
 | --- | --- |

@@ -35,7 +35,7 @@ import { TechTreePanel } from './techTreePanel';
 import { TargetWeightPanel } from './targetWeightPanel';
 import * as exe from './executable';
 import { registerLocalizationFeatures } from './locDecorations';
-import { enrichDiagnosticsInPlace, diagnosticCodeString, diagnosticMatchesIgnoredKey, filterLocalisationDiagnostics, foldLocalisationWarnings, foldRelatedCallSiteInformation } from './diagnosticI18n';
+import { enrichDiagnosticsInPlace, diagnosticCodeString, diagnosticMatchesIgnoredKey, filterLocalisationDiagnostics, foldLocalisationWarnings, foldRelatedCallSiteInformation, isUnverifiableRuleTypeDiagnostic } from './diagnosticI18n';
 import type { LocalisationDiagnosticFilterMode } from './diagnosticI18n';
 import { isImagePathLinkText, registerGraphicsFeatures } from './graphicsFeatures';
 import { registerVanillaCompare } from './vanillaCompare';
@@ -65,6 +65,7 @@ import { getDefaultLocalisationLanguagesForUiLocale } from './localisationLangua
 import { handleVanillaCacheGenerated } from './vanillaCacheLifecycle';
 import { parseWorkshopContentAppId, getGameIdForWorkshopAppId } from './workshopDetection';
 import { configureSandboxStorage } from './configuredGameRoots';
+import { assessRemoteHost, serverFolderMapping, type RemoteHostAssessment } from './remoteHost';
 import { classifyWorkspaceRoot, inferGameIdFromWorkspace, hasWorkspaceModDescriptor, workspaceHasParadoxStructure as workspaceHasParadoxStructureDetect } from './workspaceGameDetection';
 import { LspFeaturePriorityGate } from './lspFeaturePriority';
 import { LspPerformanceStats, type ValidationDiagnosticCounts } from './lspPerformanceStats';
@@ -354,6 +355,13 @@ interface InstallHealthOptions {
 	serverExe: string;
 	isVanillaFolder: boolean;
 	clientStarted: boolean;
+}
+
+interface InstallHealthCheck {
+	name: string;
+	ok: boolean;
+	detail: string;
+	action?: string;
 }
 
 let setupPanel: vs.WebviewPanel | undefined;
@@ -655,6 +663,91 @@ async function selectGameFolderFlow(languageHint?: string, context?: ExtensionCo
 	return true;
 }
 
+function getPackagedServerFolders(context: ExtensionContext): string[] {
+	const serverRoot = context.asAbsolutePath(path.join('bin', 'server'));
+	try {
+		return fs.readdirSync(serverRoot, { withFileTypes: true })
+			.filter(entry => entry.isDirectory())
+			.map(entry => entry.name)
+			.sort();
+	} catch {
+		return [];
+	}
+}
+
+function assessCurrentRemoteHost(context: ExtensionContext, languageId: string): RemoteHostAssessment {
+	return assessRemoteHost({
+		remoteName: vs.env.remoteName,
+		platform: process.platform,
+		arch: process.arch,
+		availableServerFolders: getPackagedServerFolders(context),
+		gameFolderPath: getConfiguredGamePath(languageId),
+	});
+}
+
+function buildRemoteHostCheck(options: InstallHealthOptions): InstallHealthCheck | undefined {
+	const assessment = assessCurrentRemoteHost(options.context, options.languageId);
+	if (!assessment.isRemote) return undefined;
+
+	const host = `${assessment.platform}/${assessment.arch}`;
+	const name = localize('Remote host', '远程主机');
+	const serverMissing = !fs.existsSync(options.serverExe);
+	if (!assessment.supported || serverMissing) {
+		return {
+			name,
+			ok: false,
+			detail: assessment.supported
+				? localize(
+					`The language server binary is missing at ${options.serverExe}.`,
+					`语言服务端缺失：${options.serverExe}。`,
+				)
+				: localize(
+					`No packaged CWTools language server is available for ${host}.`,
+					`没有适用于 ${host} 的 CWTools 语言服务端。`,
+				),
+			action: assessment.supported
+				? localize('Reinstall the VSIX for this remote host.', '请在该远程主机上重新安装 VSIX。')
+				: localize(
+					'Use an x64 Remote-SSH host, or build the language server for this architecture.',
+					'请使用 x64 的 Remote-SSH 主机，或为该架构自行构建语言服务端。',
+				),
+		};
+	}
+	if (assessment.foreignGamePath) {
+		return {
+			name,
+			ok: false,
+			detail: localize(
+				`The configured game folder "${assessment.gameFolderPath}" looks like a Windows path, but the remote host is ${host}.`,
+				`已配置的游戏目录“${assessment.gameFolderPath}”看起来是本机 Windows 路径，但远程主机是 ${host}。`,
+			),
+			action: localize(
+				'Select a game folder on the remote host, or remove the local path from Remote settings.',
+				'请在远程主机上选择游戏目录，或从远程设置中移除本机路径。',
+			),
+		};
+	}
+
+	const folder = assessment.serverFolder ?? assessment.primaryServerFolder ?? '';
+	const fallbackNote = assessment.usesFallback
+		? localize(` (compatibility fallback; ${assessment.primaryServerFolder} is not packaged)`, `（兼容回退；未打包 ${assessment.primaryServerFolder}）`)
+		: '';
+	return {
+		name,
+		ok: true,
+		detail: localize(
+			`Remote session (${assessment.remoteName}) on ${host}; server folder ${folder}${fallbackNote}. Game data must be readable on this host.`,
+			`远程会话（${assessment.remoteName}），主机 ${host}；服务端目录 ${folder}${fallbackNote}。游戏数据必须在此主机上可读。`,
+		),
+		action: assessment.gameFolderConfigured
+			? undefined
+			: localize(
+				'Select a game folder on the remote host; a folder on the local desktop is not accessible from this extension host.',
+				'请在远程主机上选择游戏目录；本机桌面目录无法从该扩展主机访问。',
+			),
+	};
+}
+
 function buildInstallHealth(options: InstallHealthOptions) {
 	const profile = getKnownProfileByLanguageId(options.languageId);
 	const profileDisplayName = profile?.displayName ?? displayGameName(options.languageId);
@@ -663,7 +756,7 @@ function buildInstallHealth(options: InstallHealthOptions) {
 	const source = rulesSourceLabel(rules.source);
 	const workspacePath = firstWorkspacePath();
 	const hasMod = workspacePath ? hasWorkspaceModDescriptor(workspacePath) : false;
-	const checks = [
+	const checks: InstallHealthCheck[] = [
 		{
 			name: localize('Language server', '语言服务'),
 			ok: fs.existsSync(options.serverExe) && options.clientStarted,
@@ -729,6 +822,8 @@ function buildInstallHealth(options: InstallHealthOptions) {
 			action: workspacePath ? undefined : localize('Open the mod folder with File > Open Folder.', '请通过“文件 > 打开文件夹”打开 Mod 目录。'),
 		},
 	];
+	const remoteCheck = buildRemoteHostCheck(options);
+	if (remoteCheck) checks.push(remoteCheck);
 	return { profileDisplayName, rules, checks };
 }
 
@@ -893,6 +988,31 @@ async function maybeShowFirstRunExperience(options: InstallHealthOptions): Promi
 			await selectGameFolderFlow(options.languageId, options.context);
 		}
 	}
+}
+
+/**
+ * Resolve the language-server executable for this Extension Host.
+ *
+ * Windows/macOS ARM64 keep their x64 compatibility fallback. Linux ARM64 has
+ * no such fallback: an ARM64 host cannot execute the x64 ELF apphost, so the
+ * native folder is the only candidate. The installation health panel reports
+ * a missing folder before launch.
+ */
+function resolvePackagedServerExecutable(context: ExtensionContext): string {
+	const mapping = serverFolderMapping(process.platform, process.arch);
+	const executableName = process.platform === 'win32' ? 'CWTools Server.exe' : 'CWTools Server';
+	const folders = [mapping.primary, mapping.fallback]
+		.filter((folder): folder is string => !!folder);
+	for (const folder of folders) {
+		const candidate = context.asAbsolutePath(path.join('bin', 'server', folder, executableName));
+		if (!fs.existsSync(candidate)) continue;
+		if (process.platform !== 'win32') {
+			fs.chmodSync(candidate, '755');
+		}
+		return candidate;
+	}
+	const primaryFolder = mapping.primary ?? 'linux-x64';
+	return context.asAbsolutePath(path.join('bin', 'server', primaryFolder, executableName));
 }
 
 export async function activate(context: ExtensionContext) {
@@ -1522,29 +1642,10 @@ export async function activate(context: ExtensionContext) {
 				{ open: "'", close: "'" }
 			]
 		})
-		// The server is implemented using dotnet core
-		let serverExe: string;
-		if (os.platform() == "win32") {
-			const archFolder = process.arch === 'arm64' ? 'win-arm64' : 'win-x64';
-			const candidate = context.asAbsolutePath(path.join('bin', 'server', archFolder, 'CWTools Server.exe'));
-			serverExe = fs.existsSync(candidate) ? candidate : context.asAbsolutePath(path.join('bin', 'server', 'win-x64', 'CWTools Server.exe'));
-		}
-		else if (os.platform() == "darwin") {
-			const archFolder = process.arch === 'arm64' ? 'osx-arm64' : 'osx-x64';
-			const candidate = context.asAbsolutePath(path.join('bin', 'server', archFolder, 'CWTools Server'));
-			serverExe = fs.existsSync(candidate) ? candidate : context.asAbsolutePath(path.join('bin', 'server', 'osx-x64', 'CWTools Server'));
-			if (fs.existsSync(serverExe)) {
-				fs.chmodSync(serverExe, '755');
-			}
-		}
-		else {
-			const archFolder = process.arch === 'arm64' ? 'linux-arm64' : 'linux-x64';
-			const candidate = context.asAbsolutePath(path.join('bin', 'server', archFolder, 'CWTools Server'));
-			serverExe = fs.existsSync(candidate) ? candidate : context.asAbsolutePath(path.join('bin', 'server', 'linux-x64', 'CWTools Server'));
-			if (fs.existsSync(serverExe)) {
-				fs.chmodSync(serverExe, '755');
-			}
-		}
+		// The server is implemented using dotnet core. The resolver selects the
+		// native architecture folder, plus only the compatibility fallbacks that
+		// are valid on this platform; Linux ARM64 never falls back to x64.
+		const serverExe = resolvePackagedServerExecutable(context);
 		
 		const repoPathStr = getRulesRemoteUrl(language);
 		const defaultRepoPath = repoPathStr;
@@ -1571,6 +1672,8 @@ export async function activate(context: ExtensionContext) {
 		}));
 
 		const cwtOnly = mode === 'cwt-only';
+		const hasReadableGameData = isVanillaFolder || isValidGameDataPath(getConfiguredGamePath(language));
+		const hideUnverifiableRuleTypes = !cwtOnly && !hasReadableGameData;
 		// Game-specific watchers (script/gfx/localisation) only make sense in
 		// full mode; CWT-only watches `.cwt` rule files for the CWT project index.
 		const fileEvents = cwtOnly
@@ -1699,6 +1802,11 @@ export async function activate(context: ExtensionContext) {
 						// carry the actual error text only there.
 						result = diagnostics.filter(diag =>
 							!ignored.some(key => diagnosticMatchesIgnoredKey(diag, key)));
+					}
+					if (hideUnverifiableRuleTypes) {
+						// Without a readable game folder, dynamic <type.subtype> checks cannot
+						// be resolved and would otherwise flood the Problems panel with CW999.
+						result = result.filter(diag => !isUnverifiableRuleTypeDiagnostic(diag));
 					}
 					if (config.get<boolean>('enhanced', legacyAiConfig.get<boolean>('enhancedDiagnostics', true))) {
 						enrichDiagnosticsInPlace(result, vs.env.language.startsWith('zh'));
@@ -2288,9 +2396,42 @@ export async function activate(context: ExtensionContext) {
 			await activate(context);
 		});
 
+		const remoteStartup = assessCurrentRemoteHost(context, language);
+		const serverMissing = !fs.existsSync(serverExe);
+		if (remoteStartup.isRemote && (!remoteStartup.supported || serverMissing)) {
+			const host = `${remoteStartup.platform}/${remoteStartup.arch}`;
+			void window.showErrorMessage(remoteStartup.supported
+				? localize(
+					`CWTools cannot start on the remote host: the language server is missing at ${serverExe}.`,
+					`CWTools 无法在远程主机上启动：语言服务端缺失（${serverExe}）。`,
+				)
+				: localize(
+					`CWTools cannot start on the remote host: no packaged language server is available for ${host}.`,
+					`CWTools 无法在远程主机上启动：没有适用于 ${host} 的语言服务端。`,
+				));
+			return;
+		}
 		await client.start();
 		clientStarted = true;
 		nativeClientReadyAtMs = Date.now();
+		const missingGameDataWarningKey = `stellarisLanguageServices.missingGameDataWarning.${language}`;
+		const gamePromptKey = `stellarisLanguageServices.gamePathPrompted.${language}`;
+		if (hasReadableGameData) {
+			void context.workspaceState.update(missingGameDataWarningKey, false);
+		} else if (hideUnverifiableRuleTypes
+			&& context.globalState.get<boolean>(gamePromptKey)
+			&& !context.workspaceState.get<boolean>(missingGameDataWarningKey)) {
+			void context.workspaceState.update(missingGameDataWarningKey, true);
+			void window.showWarningMessage(
+				localize(
+					'CWTools hid rule-type diagnostics because no readable vanilla game folder is configured. Select a game folder readable on this machine to restore full validation.',
+					'尚未配置可读的原版游戏目录，CWTools 已隐藏依赖原版类型索引的规则诊断。请在当前机器上选择可读的游戏目录，以恢复完整校验。',
+				),
+				localize('Select Game Folder', '选择游戏目录'),
+			).then(choice => {
+				if (choice) void selectGameFolderFlow(language, context);
+			}, error => ErrorReporter.warn('Extension', 'Failed to show missing game data warning', error));
+		}
 		context.subscriptions.push(workspace.onDidChangeConfiguration(event => {
 			if (!event.affectsConfiguration('stellarisLanguageServices.errors.localisationFilter')) return;
 			const mode = workspace.getConfiguration('stellarisLanguageServices.errors')

@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { buildDiagnosticHint, enrichDiagnosticsInPlace, diagnosticCodeString, filterLocalisationDiagnostics, foldLocalisationWarnings, foldRelatedCallSiteInformation, HINT_PREFIX, isLocalisationDiagnostic } from '../../extension/diagnosticI18n';
+import { buildDiagnosticHint, enrichDiagnosticsInPlace, diagnosticCodeString, filterLocalisationDiagnostics, foldLocalisationWarnings, foldRelatedCallSiteInformation, HINT_PREFIX, isLocalisationDiagnostic, isUnverifiableRuleTypeDiagnostic } from '../../extension/diagnosticI18n';
 import type { EnrichableDiagnostic, FoldableDiagnostic } from '../../extension/diagnosticI18n';
 
 describe('diagnostic i18n enrichment', () => {
@@ -10,6 +10,24 @@ describe('diagnostic i18n enrichment', () => {
             expect(diagnosticCodeString({ value: 'CW102', target: 'https://example.com' })).to.equal('CW102');
             expect(diagnosticCodeString(undefined)).to.equal(undefined);
             expect(diagnosticCodeString(null)).to.equal(undefined);
+        });
+    });
+
+    describe('unverifiable rule type diagnostics', () => {
+        it('recognizes CW999 unknown-type diagnostics in string and object code form', () => {
+            expect(isUnverifiableRuleTypeDiagnostic({
+                code: 'CW999',
+                message: 'Unknown type referenced agreement_term_value.discrete',
+            })).to.equal(true);
+            expect(isUnverifiableRuleTypeDiagnostic({
+                code: { value: 'CW999' },
+                message: 'Unknown type referenced agreement_term_value_discrete',
+            })).to.equal(true);
+        });
+
+        it('does not classify unrelated diagnostics', () => {
+            expect(isUnverifiableRuleTypeDiagnostic({ code: 'CW240', message: 'Unknown type referenced foo' })).to.equal(false);
+            expect(isUnverifiableRuleTypeDiagnostic({ code: 'CW999', message: 'Something else' })).to.equal(false);
         });
     });
 

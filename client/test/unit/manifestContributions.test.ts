@@ -27,4 +27,12 @@ describe('release manifest contributions', () => {
         }
         expect(dangling).to.deep.equal([]);
     });
+
+    it('runs in the workspace extension host for Remote-SSH', () => {
+        const manifestPath = path.resolve(__dirname, '../../../release/package.json');
+        const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+            extensionKind?: string[];
+        };
+        expect(manifest.extensionKind).to.deep.equal(['workspace']);
+    });
 });

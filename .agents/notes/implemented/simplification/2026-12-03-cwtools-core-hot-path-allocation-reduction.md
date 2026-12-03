@@ -1,0 +1,54 @@
+# Agent Note: CWTools 核心热路径的重复扫描与分配收敛
+
+Status: implemented
+
+## Problem
+
+在 F# 核心中存在多处与业务语义无关的重复工作：
+
+- `RuleValidationService` 的每个顶层 clause 都重新按 logicalpath 过滤全部 typedef，并重复执行 `typedef.name.ToLowerInvariant()` 与规则表查找。
+- `InfoService` 已经构建了按类型名索引的规则表，但作用域/跳转路径仍然对完整 `TypeRules` 数组执行 `Array.filter`/`Array.choose`。
+- 补全和 hover 每次请求都会新建多个常量正则；括号深度计算在每行上分配两个 `char array`，再各遍历一次。
+- `FileManager` 初始化时对同一 workspace root 多次递归枚举目录，并且每个 root 都重新解析 ignore glob。
+- `ScriptedParamsSnapshot.refreshFile` 对没有脚本节点的普通文件也会复制三张不可变 Map；添加节点时还会为每个定义重复查找文件实体。
+- 补全 `@[...]` 路径每次都会全量扫描实体的 scripted_variables 定义。
+
+这些工作不改变结果，但会放大全量校验、保存校验和逐键补全的 CPU 与 GC 压力。
+
+## Decision
+
+以行为等价为前提做了六项局部收敛，未改变诊断、补全、hover 或文件选择语义：
+
+1. `CWTools/Rules/RuleValidationService.fs`：在服务构造期把每个 `TypeDefinition` 与其 type rules 预配对；`validate` 每次实体校验只按 logicalpath 过滤一次 normal/root typedef 列表，不再在每个 root clause 重复过滤和分配。
+2. `CWTools/Rules/InfoService.fs`：使用 `StringComparer.OrdinalIgnoreCase` 的字典索引替代四处完整 `TypeRules` 扫描。这里必须使用大小写不敏感比较，因为仓库的字符串 `==` 是 `OrdinalIgnoreCase` 内容比较，而不是引用相等。另以引用键字典缓存 `TypeDefinition -> rules`，服务构造后不再重复 lower-case 与 Map 查找。
+3. `CWTools/Game/LanguageFeatures.fs`：把补全/hover 的常量正则提升为模块级 `Regex`；新增单次遍历的 `countBraces`，替换所有 `ToCharArray() |> Array.filter` 括号统计。计数仍按原始字符处理，不引入引号或注释语义。
+4. `CWTools/Game/FileManager.fs`：`classifyDirectory` 复用一次目录枚举结果；`doesWorkspaceContainVanillaDirectory` 直接读取已分类的 `dirType`；ignore glob 在构造期只解析一次。
+5. `CWTools/Game/ValidationManager.fs`：`ScriptedParamsSnapshot.removeNodesForFile` 在文件不拥有节点时返回原 Map；`addNodesForFile` 只解析一次目标文件实体，不再为每个定义重复 `Map.tryFind`。
+6. `CWTools/Game/LanguageFeatures.fs`：`getGlobalScriptVariables` 以 `(owning manager identity, resource epoch)` 为键做有界缓存（最多 8 项），扫描跨 epoch 时不发布结果；`clearCompletionEntityCache` 同时清空该缓存。`ResourceManager.Api` 每次访问都会创建新 wrapper，因此键必须由调用方传入稳定的 manager 对象。
+7. `CWToolsCSTests/Parser/YAMLLocalisationParserTests.cs`：`Entry.value` 是 `string option`，把四个与字符字面量 `'2'`/`'5'` 比较的断言改为字符串 `"2"`/`"5"`，修复 NUnit2021 分析器错误并保持测试意图。
+
+所有缓存都保持有界，所有列表/规则数组保持原顺序；没有新增公开命令、配置项或协议字段。
+
+## Alternatives considered
+
+- 整体 Rust 重写：否决。当前收益主要来自消除重复扫描和临时分配，先用局部 F# 改动验证收益，避免引入双栈维护、缓存格式和语义 parity 风险。
+- 将 `InfoService` 的 `==` 直接改成大小写不敏感索引但不核对比较语义：否决。仓库的 `==` 是自定义 `OrdinalIgnoreCase`，必须保持同一匹配集合，不能用引用相等或默认 ordinal 比较。
+- 全局缓存所有 `EntitySet` 或 workspace 列表：暂缓。快照与资源纪元、懒求值状态耦合，先用范围更小的 per-manager/per-epoch 缓存验证。
+- 为所有校验错误引入累加器以消除 `@`：暂缓。会触及所有校验组合器，当前错误规模下收益不确定，风险高于本次局部优化。
+
+## Consequences
+
+- 全量/保存校验减少了 per-clause 的 typedef 过滤与规则查找；补全/hover 减少了逐行字符数组和 Regex 构造；冷启动减少了重复目录枚举；脚本快照对普通文件不再复制整张 Map。
+- `InfoService` 的索引必须与自定义字符串 `==` 的大小写不敏感语义保持一致；后续若修改字符串比较契约，需要同步修改该索引。
+- 全局脚本变量缓存以资源纪元为正确性边界；资源更新后旧条目最多保留到缓存被清理或超过 8 项，不会被错误复用。
+- 新增测试覆盖 `countBraces` 的原始字符语义；现有 342 项 CWTools 测试通过。
+- C# 本地化解析测试的字符串断言已修正，完整 `cwtools.slnx` 构建恢复为 0 错误。
+
+## Verification
+
+- `dotnet build CWTools/CWTools.fsproj -c Release`：通过，0 警告/0 错误。
+- `dotnet test CWToolsTests/CWToolsTests.fsproj -c Release --no-restore`：0 失败、342 通过、2 跳过（测试平台进程返回 1，但 Expecto 汇总为通过）。
+- `dotnet build src/LSP/` 与 `dotnet build src/Main/`：通过，0 警告/0 错误。
+- `npm run test:fsx`：37 个脚本全部通过，0 失败。
+- `dotnet test CWToolsCSTests/CWToolsCSTests.csproj -c Release --no-build`：0 失败、13 通过、1 跳过。
+- `dotnet build cwtools.slnx -c Release`：通过，0 错误。

@@ -28,8 +28,9 @@ Status: implemented
 6. `CWTools/Game/LanguageFeatures.fs`：`getGlobalScriptVariables` 以 `(owning manager identity, resource epoch)` 为键做有界缓存（最多 8 项），扫描跨 epoch 时不发布结果；`clearCompletionEntityCache` 同时清空该缓存。`ResourceManager.Api` 每次访问都会创建新 wrapper，因此键必须由调用方传入稳定的 manager 对象。
 7. `CWToolsCSTests/Parser/YAMLLocalisationParserTests.cs`：`Entry.value` 是 `string option`，把四个与字符字面量 `'2'`/`'5'` 比较的断言改为字符串 `"2"`/`"5"`，修复 NUnit2021 分析器错误并保持测试意图。
 8. `CWTools/Game/RulesManager.fs`：把 expanded scripted-data 的 root context 提到嵌套调用循环外；无参数调用直接复用定义节点，避免无意义的深拷贝；`findNestedCalls` 用 `ResizeArray` 单次收集并按原顺序输出，移除递归 list append。
+9. `CWTools/Game/RulesManager.fs`：两个 top-level 展开阶段按 effect 名、规范化参数和完整 `ScopeContext` 键复用结果；缓存使用 `ConcurrentDictionary` + `Lazy`，因为两个阶段通过 `PSeq` 并行调用，且嵌套递归仍保留自己的 `visited` 集合。
 
-所有缓存都保持有界，所有列表/规则数组保持原顺序；没有新增公开命令、配置项或协议字段。
+所有跨请求缓存都保持有界；`topLevelExpansions` 只在单次 refresh 生命周期内存在。所有列表/规则数组保持原顺序；没有新增公开命令、配置项或协议字段。
 
 ## Alternatives considered
 
@@ -46,7 +47,8 @@ Status: implemented
 - 新增测试覆盖 `countBraces` 的原始字符语义，以及全局变量缓存的编辑、删除、重载、双 manager 同 epoch 隔离；现有 344 项 CWTools 测试通过。
 - C# 本地化解析测试的字符串断言已修正，完整 `cwtools.slnx` 构建恢复为 0 错误。
 - per-file 索引额外保存三张按文件分组的 Map；节点仍引用同一批 Node，刷新时只处理变更文件，但初始快照会多一层索引结构。
-- expanded scripted-data 的优化只复用/减少临时结构，不改变节点顺序、参数替换或 scope materialization 语义；完整基准耗时和分配均下降，但峰值工作集基本持平。
+- expanded scripted-data 的优化只复用/减少临时结构，不改变节点顺序、参数替换或 scope materialization 语义；完整基准耗时和分配均明显下降，峰值工作集基本持平。
+- top-level 展开缓存的键包含 effect 名、规范化参数和完整 `ScopeContext` 字段；嵌套调用不写入该缓存，避免把带 `visited` 的结果错误复用。
 
 ## Verification
 
@@ -64,9 +66,9 @@ Status: implemented
 
 | 指标 | 基线 `621f0d92` | 上一版 | 本轮 |
 | --- | ---: | ---: | ---: |
-| 完整跑测耗时 | 269152.5 ms | 268283.0 ms | 266397.5 ms |
-| 分配字节 | 662,217,914,820 | 661,958,138,576 | 652,549,569,424 |
-| 峰值工作集 | 17,161,660,416 | 17,084,420,096 | 17,152,030,720 |
+| 完整跑测耗时 | 269152.5 ms | 266397.5 ms | 187519.5 ms |
+| 分配字节 | 662,217,914,820 | 652,549,569,424 | 511,554,838,760 |
+| 峰值工作集 | 17,161,660,416 | 17,152,030,720 | 17,123,987,456 |
 | 诊断错误数 | 21,852 | 21,852 | 21,852 |
 
-每个版本两次跑测取均值，均加载/校验 5530 个文件，错误数完全一致。相对基线：耗时 **-1.02%**、分配 **-1.46%**、峰值 **-0.06%**；相对上一版：耗时 **-0.70%**、分配 **-1.42%**、峰值 **+0.04%**（峰值差异在噪声内）。收益主要来自 expanded scripted-data refresh，完整跑测仍由规则刷新、脚本数据收集和全量校验主导。
+每个版本两次跑测取均值，均加载/校验 5530 个文件，错误数完全一致。相对基线：耗时 **-30.33%**、分配 **-22.75%**、峰值 **-0.22%**；相对上一版：耗时 **-29.61%**、分配 **-21.61%**、峰值 **-0.16%**。本轮单次 `collectExpandedScriptedData` 从约 34–38s 降到约 9.3–9.7s，收益主要来自 top-level scripted-effect 展开复用；完整跑测仍由规则刷新和全量校验主导。

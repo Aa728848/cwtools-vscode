@@ -12,6 +12,7 @@ Status: implemented
 - `FileManager` 初始化时对同一 workspace root 多次递归枚举目录，并且每个 root 都重新解析 ignore glob。
 - `ScriptedParamsSnapshot.refreshFile` 对没有脚本节点的普通文件也会复制三张不可变 Map；添加节点时还会为每个定义重复查找文件实体。
 - 补全 `@[...]` 路径每次都会全量扫描实体的 scripted_variables 定义。
+- `RulesManager` 的 expanded scripted-data refresh 在每个嵌套调用中重复计算同一 root context，对无参数调用也深拷贝定义，并用 list append 收集嵌套调用。
 
 这些工作不改变结果，但会放大全量校验、保存校验和逐键补全的 CPU 与 GC 压力。
 
@@ -26,6 +27,7 @@ Status: implemented
 5. `CWTools/Game/ValidationManager.fs`：`ScriptedParamsSnapshot` 为三类脚本节点维护 per-file 索引；`refreshFile` 只移除/插入该文件拥有的键，新增/删除/重载路径不再复制三张全量不可变 Map，节点查找只针对目标文件。
 6. `CWTools/Game/LanguageFeatures.fs`：`getGlobalScriptVariables` 以 `(owning manager identity, resource epoch)` 为键做有界缓存（最多 8 项），扫描跨 epoch 时不发布结果；`clearCompletionEntityCache` 同时清空该缓存。`ResourceManager.Api` 每次访问都会创建新 wrapper，因此键必须由调用方传入稳定的 manager 对象。
 7. `CWToolsCSTests/Parser/YAMLLocalisationParserTests.cs`：`Entry.value` 是 `string option`，把四个与字符字面量 `'2'`/`'5'` 比较的断言改为字符串 `"2"`/`"5"`，修复 NUnit2021 分析器错误并保持测试意图。
+8. `CWTools/Game/RulesManager.fs`：把 expanded scripted-data 的 root context 提到嵌套调用循环外；无参数调用直接复用定义节点，避免无意义的深拷贝；`findNestedCalls` 用 `ResizeArray` 单次收集并按原顺序输出，移除递归 list append。
 
 所有缓存都保持有界，所有列表/规则数组保持原顺序；没有新增公开命令、配置项或协议字段。
 
@@ -44,6 +46,7 @@ Status: implemented
 - 新增测试覆盖 `countBraces` 的原始字符语义，以及全局变量缓存的编辑、删除、重载、双 manager 同 epoch 隔离；现有 344 项 CWTools 测试通过。
 - C# 本地化解析测试的字符串断言已修正，完整 `cwtools.slnx` 构建恢复为 0 错误。
 - per-file 索引额外保存三张按文件分组的 Map；节点仍引用同一批 Node，刷新时只处理变更文件，但初始快照会多一层索引结构。
+- expanded scripted-data 的优化只复用/减少临时结构，不改变节点顺序、参数替换或 scope materialization 语义；完整基准耗时和分配均下降，但峰值工作集基本持平。
 
 ## Verification
 
@@ -59,11 +62,11 @@ Status: implemented
 
 环境：Windows、.NET 10 Release；真实 vanilla `D:/Steam/steamapps/common/Stellaris` + `E:/stellaris mod/mymod/Kuat Ancient Empire`，使用 `submodules/cwtools-stellaris-config/config`。每个版本跑两次取均值；性能 CLI 记录 `GC.GetTotalAllocatedBytes` 的测量区间差和 `Process.PeakWorkingSet64`。
 
-| 指标 | 基线 `621f0d92` | 当前代码 | 变化 |
+| 指标 | 基线 `621f0d92` | 上一版 | 本轮 |
 | --- | ---: | ---: | ---: |
-| 完整跑测耗时 | 269152.5 ms | 268283.0 ms | -0.32% |
-| 分配字节 | 662,217,914,820 | 661,958,138,576 | -0.04% |
-| 峰值工作集 | 17,161,660,416 | 17,084,420,096 | -0.45% |
-| 诊断错误数 | 21,852 | 21,852 | 0 |
+| 完整跑测耗时 | 269152.5 ms | 268283.0 ms | 266397.5 ms |
+| 分配字节 | 662,217,914,820 | 661,958,138,576 | 652,549,569,424 |
+| 峰值工作集 | 17,161,660,416 | 17,084,420,096 | 17,152,030,720 |
+| 诊断错误数 | 21,852 | 21,852 | 21,852 |
 
-两次跑测均加载/校验 5530 个文件，错误数完全一致。完整跑测由规则刷新、脚本数据收集和全量校验主导，因此上述差异接近运行间噪声；它证明没有明显回归，但不能单独量化补全/hover 的交互式提升。
+每个版本两次跑测取均值，均加载/校验 5530 个文件，错误数完全一致。相对基线：耗时 **-1.02%**、分配 **-1.46%**、峰值 **-0.06%**；相对上一版：耗时 **-0.70%**、分配 **-1.42%**、峰值 **+0.04%**（峰值差异在噪声内）。收益主要来自 expanded scripted-data refresh，完整跑测仍由规则刷新、脚本数据收集和全量校验主导。

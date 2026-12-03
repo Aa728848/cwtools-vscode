@@ -1,5 +1,31 @@
 # Changelog
 
+## [3.6.0] - 2026-12-03
+
+### Stellaris 4.6.1 规则同步 / Stellaris 4.6.1 Rules Sync
+
+- **[特性] 补齐 Stellaris 4.6.1 命令、类型契约与 Shader ABI（Add 4.6.1 commands, type contracts, and Shader ABI）**：
+  - 补齐 4 个 Trigger、3 个 Effect、意识形态宿敌迭代器与 `combined_emitter_reach_score` 的 colony limit 契约；`has_free_slot_for_building` 绑定 `<building>`，`ideological_push_mult` 分类改为 `Megastructures, Starbases`，并同步 4.6.1 Shader ABI。
+  - 原版全量诊断由 3,930 条降至 3,917 条，非本地化 Error 由 146 条降至 133 条；差集新增 0 条，移除项均为未注册命令导致的误报。
+  - English: Added the four Stellaris 4.6.1 triggers and three effects, ideological-rival iterators, the colony-scoped `combined_emitter_reach_score` contract, building-typed `has_free_slot_for_building`, corrected `ideological_push_mult` categories, and synchronized the 4.6.1 Shader ABI. Full vanilla diagnostics dropped from 3,930 to 3,917 with zero new findings; non-localisation errors dropped from 146 to 133.
+
+### 性能 / Performance
+
+- **[优化] 核心热路径减少重复扫描与分配（Reduce core hot-path scans and allocations）**：
+  - 规则验证按类型与实体预索引，补全/hover 复用有界正则缓存，目录枚举和脚本快照减少重复复制；真实 Mod 全量基准相对基线耗时 **-30.33%**、分配 **-22.75%**，诊断结果保持一致。
+  - English: Added type/entity indexes to rule validation, reused bounded regex caches for completion and hover, and removed repeated directory enumeration and script-snapshot copying. On the real-mod benchmark, wall time fell **30.33%** and allocation **22.75%** versus baseline, with identical diagnostics.
+
+### Remote-SSH 远程开发 / Remote-SSH
+
+- **[特性] 支持在 Remote-SSH 工作区端运行（Run the extension and language server on the Remote-SSH workspace host）**：
+  - 显式声明工作区扩展，按远端平台/架构选择语言服务端，并新增远端主机、服务端缺失、游戏目录不可读与启动失败的本地化诊断；Linux ARM64 不再静默回退到无法执行的 x64 服务端。
+  - 远端游戏目录必须在该主机上可读；本机桌面目录不会被远端扩展主机读取。远端规则缓存、规则仓库和手动规则目录同样在远端解析。
+  - English: Declared the extension as a workspace extension, selected the language server by remote platform and architecture, and added localized diagnostics for remote host, missing server, unreadable game data, and startup failures. Linux ARM64 no longer silently falls back to an x64 binary it cannot execute. Game data, rules cache, remote rules, and manual rule folders must be readable or resolvable on the remote host; local desktop paths are not visible to the remote extension host.
+
+- **[修复] 缺少可读游戏数据时不再批量误报 CW999（Stop flooding CW999 when readable game data is unavailable）**：
+  - 完整游戏模式的 Mod 工作区没有可读原版目录时，过滤依赖原版类型索引的 `CW999 Unknown type referenced`，并提示在远端选择游戏目录；CWT-only 规则工作区仍保留真实规则类型错误。
+  - English: Full-game mod workspaces without readable vanilla data now filter game-data-dependent `CW999 Unknown type referenced` diagnostics and prompt for a remote-readable game folder. CWT-only rule workspaces continue to surface genuine rule-type errors.
+
 ## [3.5.1] - 2026-12-01
 
 ### 外部 Agent / External Agents

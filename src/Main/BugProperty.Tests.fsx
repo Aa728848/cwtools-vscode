@@ -470,4 +470,25 @@ do
             checkNamed "start offset exact within line" (so = expectedSo)
     h.Pass "[INV-17c] DocumentStoreUtils.findRangeFast clamps coords, CRLF line ends & reversed ranges (400 trials)"
 
+// 16. [INV-18/CWB-v3] Main.Serialize.deserialize rejects legacy unversioned .cwb and invalidates stale .meta.json
+do
+    let tmpDir = Path.Combine(Path.GetTempPath(), $"cwt-cwb-v3-{Guid.NewGuid():N}")
+    Directory.CreateDirectory(tmpDir) |> ignore
+    try
+        checkNamed "cache format version is 3" (CWTools.Serializer.currentCacheFormatVersion = 3)
+        let legacyPath = Path.Combine(tmpDir, "stl.cwb")
+        let metaPath = legacyPath + ".meta.json"
+        File.WriteAllBytes(legacyPath, [| 0x01uy; 0x02uy; 0x03uy; 0x04uy; 0x05uy; 0x06uy; 0x07uy; 0x08uy |])
+        File.WriteAllText(metaPath, """{"schemaVersion":2,"schemaStamp":"vanilla-cache:STL:v2"}""", Encoding.UTF8)
+        let mutable gotInvalidData = false
+        try
+            Main.Serialize.deserialize legacyPath |> ignore
+        with :? InvalidDataException ->
+            gotInvalidData <- true
+        checkNamed "legacy .cwb throws InvalidDataException" gotInvalidData
+        checkNamed "stale .meta.json removed to trigger rebuild" (not (File.Exists metaPath))
+    finally
+        if Directory.Exists tmpDir then Directory.Delete(tmpDir, true)
+    h.Pass "[INV-18/CWB-v3] Main.Serialize.deserialize rejects legacy .cwb & clears stale .meta.json"
+
 h.Summary() |> ignore

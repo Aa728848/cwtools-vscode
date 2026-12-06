@@ -41,26 +41,30 @@ Status: implemented
   - `tools/rules-sync/` 共享 `scanBraceLine`（`-58` 净行）、`vanillaCompare.ts` 抽 `resolveVanillaBlockMatch`（`-28` 净行）、`client/webview/webviewDom.ts` 合并 3 份 `escapeHtml` + 2 份 `truncateText`（`-21` 净行）；
   - `cwtools-mcp`：`PdxTokenParser` 合并 `solarSystemParser.ts`（`-112` 净行）、移除 `vsCodeHostServices.ts` / `readRuleFiles` / 重复 `failure`（`-65` 行）、`symbols.ts`/`pdxBlock.ts`/`toolHandlers.ts` 统一 `findBlockEnd`/`countBraces`/`toFileUri`（`-45` 净行）。
 
-### 3. 零依赖确定性属性测试（累计 **72 组**，Top 25 = 25/25 满贯）
+### 3. 零依赖确定性属性测试（累计 **76 组**，Top 25 = 25/25 满贯）
 
-- `submodules/cwtools/CWToolsTests/BugPropertyTests.fs`：**36 组**（一阶段 24 + 二阶段 12）
-- `src/Main/BugProperty.Tests.fsx`：**15 组**（一阶段 10 + 二阶段 5）
+- `submodules/cwtools/CWToolsTests/BugPropertyTests.fs`：**39 组**（一阶段 24 + 二阶段 12 + CWB v3 / `INV-18` 3）
+- `src/Main/BugProperty.Tests.fsx`：**16 组**（一阶段 10 + 二阶段 5 + CWB v3 旧缓存失效清理 1）
 - `client/test/unit/bugPropertyTests.test.ts`：**4 组**
 - `tools/rules-sync/optional-fields.test.ts`：**3 组**（一阶段 1 + 二阶段 2）
 - `submodules/cwtools-mcp/packages/cwtools-shared/src/test/bugProperty.contract.test.ts`：**12 组**（一阶段 7 + 二阶段 5）
 - `submodules/cwtools-mcp/packages/cwtools-node/src/test/bugProperty.node.contract.test.ts`：**2 组**（一阶段 1 + 二阶段 1，含真实 Windows junction 逃逸测试）
 
-### 4. 隐式不变量修复与穷举/BMC 验证（30 条清单，**15 PROVED / 10 REFUTED**，**35 处独立反例修复**）
+### 4. 隐式不变量修复与穷举/BMC 验证（30 条清单，**17 PROVED / 10 REFUTED**，**38 处独立反例修复**）
 
-- **一阶段修复（23 处）**：`INV-01`、`INV-02a/b`、`INV-03`（`CwtProjectIndex`）、`INV-05`、`INV-09a/b/c`、`INV-11`、`INV-12`（BOM）、`INV-14`（`immediateId`）、`INV-16`、`INV-18b`、`INV-19`、`INV-20e`、`INV-21a`、`INV-23`、`INV-24a/c`、`INV-27a`、`INV-28a/b/c`。
-- **二阶段新增修复（12+ 处）**：`INV-03`（`NodeFilesystemHost` 最近存在祖先 `realpathSync` + `INLINE_SCRIPT` 拒止前导 `/`、`.`、`..`）、`INV-04`（`PosHelper.filePathToUri` `%`/`#`/`?`/UNC 5 斜杠 + 统一 `pdxWrites`/`symbols`/`toolHandlers` 3 处 `toFileUri` 补 `? → %3F`）、`INV-06`（`CandidateTransaction` `stageRevision` TOCTOU 防护、rollback 保留原始 BOM/0 字节文件、多重集 `diffSnapshots`）、`INV-08b`（`RefreshCoordinator` 覆写不同 identity `wake` 递增 `generations`）、`INV-12b`（`YAMLLocalisationService.GetDesc` last-wins）、`INV-14`（单行 `appendEntry` + `braceDepthBeforeCursor` 行尾重置 `escaped`）、`INV-15a/b`（`cleanDslText` 嵌套 `[[...]]` + `PdxShaderSyntax.lex` CRLF 续行）、`INV-16b`（`defined(X) == / != int`）、`INV-17`（`Tokenizer.parseHeader` `Int32.TryParse`+128 MiB 上限 & 字节级 `readLine` + `DocumentStore.findRangeFast` clamp + `pos.Column` clamp）、`INV-21b`（长度前缀 `canonicalParams` 严格单射）、**`INV-29`（新增：`ValueClause.SecondKey` `_keys.Length > 1` 修单键越界）**。
+- **一阶段修复（23 处）**：`INV-01`、`INV-02a/b`、`INV-03`（`CwtProjectIndex`）、`INV-05`、`INV-09a/b/c`、`INV-11`、`INV-12`（BOM）、`INV-14`（`immediateId`）、`INV-16`、`INV-18b`（缓存层）、`INV-19`、`INV-20e`、`INV-21a`、`INV-23`、`INV-24a/c`、`INV-27a`、`INV-28a/b/c`。
+- **二阶段新增修复（12 处）**：`INV-03`（`NodeFilesystemHost` 最近存在祖先 `realpathSync` + `INLINE_SCRIPT` 拒止前导 `/`、`.`、`..`）、`INV-04`（`PosHelper.filePathToUri` `%`/`#`/`?`/UNC 5 斜杠 + 统一 `pdxWrites`/`symbols`/`toolHandlers` 3 处 `toFileUri` 补 `? → %3F`）、`INV-06`（`CandidateTransaction` `stageRevision` TOCTOU 防护、rollback 保留原始 BOM/0 字节文件、多重集 `diffSnapshots`）、`INV-08b`（`RefreshCoordinator` 覆写不同 identity `wake` 递增 `generations`）、`INV-12b`（`YAMLLocalisationService.GetDesc` last-wins）、`INV-14`（单行 `appendEntry` + `braceDepthBeforeCursor` 行尾重置 `escaped`）、`INV-15a/b`（`cleanDslText` 嵌套 `[[...]]` + `PdxShaderSyntax.lex` CRLF 续行）、`INV-16b`（`defined(X) == / != int`）、`INV-17`（`Tokenizer.parseHeader` `Int32.TryParse`+128 MiB 上限 & 字节级 `readLine` + `DocumentStore.findRangeFast` clamp + `pos.Column` clamp）、`INV-21b`（长度前缀 `canonicalParams` 严格单射）、**`INV-29`（新增：`ValueClause.SecondKey` `_keys.Length > 1` 修单键越界）**。
+- **CWB v3 升级根治（3 处，获用户批准升级 `.cwb`）**：
+  - `CWTools/Utilities/Position.fs`：将 `range` 升级为**精确 16 字节（0 内存增长，利用原 6 字节对齐 padding）128-bit 零跨字对称布局**：`codeLo` 存 `StartLine` (22 bit, 4,194,303) | `StartColumn` (21 bit, 2,097,151) | `EndColumn` (21 bit, 2,097,151)；`codeHi` 存 `FileIndex` (31 bit, 2,147,483,647) | `Height` (22 bit) | `reserved` (10 bit) | `IsSynthetic` (1 bit)；全字段饱和 clamp、移除 `fileIndexOfFile` `% 65535` 静默回绕（`FileIndexTable` 达 `Int32.MaxValue` 抛 `InvalidOperationException`）；`pos` 同步升级为 `22+21` bit 饱和 clamp；`maxLine`/`maxColumn`/`maxFileIndex` 不标 `[<Literal>]` 以免在 `open Position` 文件中触发 `FS3190` 模式遮蔽告警。
+  - `INV-18b` 全局根治：`range.Equals` / `IEquatable<range>` 比较完整 `(codeLo, codeHi)`，`GetHashCode` 使用 `HashCode.Combine(codeLo, codeHi)`；`RulesParser.fs` 改用 `Equals`，`RulesManager.fs` 改用 `HashSet<range>`（进一步降低 GC 分配）。
+  - `CWTools/Serialization/Serializer.fs` & `src/Main/Program.fs`：引入 `currentCacheFormatVersion = 3` 与 8 字节显式版本信封（`"CWB\0"` / `"CWV\0"` + uint32 LE 版本号），旧版无头/错版缓存立即抛 `InvalidDataException`（`Main.Serialize.deserialize` 自动删除 `.meta.json`）；修复 `mkConcurrentDictionaryPickler` 反序列化 `ConcurrentDictionary<string, StringTokens>` 缺失 `StringComparer.Ordinal` 导致 `.NET 10` `GetAlternateLookup<ReadOnlySpan<char>>()` 崩溃的隐患；`Program.fs` `vanillaCacheSchemaVersion` 改为引用 `CWTools.Serializer.currentCacheFormatVersion`（单一事实来源，启动时自动识别旧 v2 并重建）。
 - **保留既有显式契约**：`PathIdentity.isUnderRootFor Unix _ "/"` → `false`、`DiagnosticInvalidation` `NonLocalisation` 忽略 `localisationEpoch`、`sanitizeLocalisationValue` 输出裸 `"`、`LanguageFeatures.countBraces` 原始字符计数。
 - **记录已知词法边界**：`pdxWriteCore.scanBlocks` 同行标量跳至行尾（保护 `rgb { ... }`，故不解析同行后续子块，`INV-14d`）；`PdxShaderPreprocessor` 词法器仅扫无符号数字（`-1` 保守退化为 `ConditionUnknown`）。
 
 ## Alternatives considered
 
-- **直接下线 Webview 编辑器（~61k ne）或 MCP 套件（~21k ne）以达 `-50%`**：纯保功能物理下限约 `6%–10%`（~13k–22k ne），未经用户授权绝不破坏产品功能面。
-- **修改 `Position.range` 二进制位域（`INV-18`）或全局 `range.Equals`**：会破坏 `.cwb` 缓存格式与既有相等假设，暂在缓存层用 `Node` 引用相等规避。
+- **直接下线 Webview 编辑器（~61k ne）或 MCP 套件（~21k ne）以达 `-50%`**：用户明确确认不裁剪产品面，严守零功能破坏。
+- **使用 24-bit×4 跨字 `range` 布局**：跨 64 位边界会增加解码移位/拼接指令；改用 `22+21+21` / `31+22+1` 零跨字对称布局，仍严格保持 16 字节、单指令解码且行/列上限达 4.19M / 2.09M（原列上限的 1,024×）。
 - **在 `pdxWriteCore.scanBlocks` 仅跳过单个标量 token**：可能误把 `rgb { 1 2 3 }` 识别为子块，保留现状并记录 `INV-14d`。
 - **执行 `dotnet publish` 覆盖 `release/bin/server/`**：避免在实验分支提交大体积跨平台二进制产物；4 套 VS Code Host 集成测试明确注明拉起的是预打包 `CWTools Server.exe`，最新 F# 后端代码已由 `CWToolsTests`/`CWToolsCSTests`/`test:fsx`/`CWToolsPerformanceCLI` 直接全量验证。
 
@@ -68,5 +72,5 @@ Status: implemented
 
 - **性能**：真实 Mod 双次均值 **`204,824 ms → 34,421.5 ms`（`5.95×`，`-83.2%`；R1 `34,487` / R2 `34,356 ms`）**，GC 分配 **`509.81 GB → 59.98 GB`（`-88.2%`，`8.50×`）**，峰值 RSS **`17.13 GB → 5.92 GB`（`-65.4%`，Batch 10 低点 `5.61 GB` / `-67.2%`）**，`Errors` 严格 **`21,852`**；独立本地化 **`1,712 ms → 887 ms`（`1.93×`）**；`test:fsx` **`65.64 s → 10.34 s`（`6.35×`）**。
 - **代码规模**：相对基线三仓全量 `git diff --numstat`（含未跟踪源码）：**纯生产源码净 `-4,360` 行**（`+8,593 / -12,953`），测试源码净 `+2,324` 行（`+2,532 / -208`），全部源码 **`+11,125 / -13,161`（净 `-2,036`，`245,840 → 243,804`，`-0.83%`） / `-9` 文件（`698 → 689`）**。
-- **验证门禁**：`verify_invariants.py`（`15 PROVED / 10 REFUTED`）、`CWToolsTests`（380 passed / 0 failed / 2 skipped，直跑 `CWToolsTests.exe` exit 0）、`CWToolsCSTests`（13 passed / 1 skipped）、`dotnet build src/LSP & src/Main`（0 warnings）、`test:fsx`（38/38）、`cwtools-mcp`（268 passing）、`check:mcp-detection`、`npm run verify`（`eslint` 0 warnings、unit 923、rules-sync 63、perf 7、`check:release`）、4 套 VS Code 1.93.1 Host 集成测试（`main` 20+1 pending / `shader-lsp` 4 / `cwt-lsp` 10 / `cwt-game-lsp` 7）及三仓 `git diff --check` 全部通过。
-- **客观边界**：端到端未达 `100×`、未砍功能故未达 `-50%`、未对全库做 SMT/定理证明器机械证明；`INV-07`/`INV-18`/`INV-22`/`INV-26` 留待后续专项 PR。
+- **验证门禁**：`verify_invariants.py`（`27 checks | PROVED=17 | REFUTED=10`，10/10 反例获证）、`CWToolsTests`（383 passed / 0 failed / 2 skipped）、`CWToolsCSTests`（13 passed / 1 skipped）、`dotnet build src/LSP & src/Main`（0 warnings）、`test:fsx`（38/38，10.45s）、`cwtools-mcp`（268 passing）、`check:mcp-detection`、`npm run verify`（`eslint` 0 warnings、unit 923、rules-sync 63、perf 7、`check:release`）、4 套 VS Code 1.93.1 Host 集成测试（`main` 20+1 pending / `shader-lsp` 4 / `cwt-lsp` 10 / `cwt-game-lsp` 7，预打包 server）及三仓 `git diff --check` 全部通过；CWB v3 升级后 Mod 基准复测 `34,871 ms`（`5.87×`）、`Allocated 57,158.26 MiB`（**`-88.2%`，`8.51×`，新低**）、`Peak Working Set 5,403.63 MiB`（`-66.9%`）、`Parsed files 4,339 ms`（新低）、`Loc updated 946 ms`（新低）、`Errors = 21,852`（0 差异）。
+- **客观边界**：端到端未达 `100×`、不裁剪产品面故未达 `-50%`、未对全库做 SMT/定理证明器机械证明；`INV-07`/`INV-22`/`INV-26` 留待后续专项 PR。

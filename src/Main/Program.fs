@@ -6418,9 +6418,8 @@ type Server(client: ILanguageClient) =
                 lastError = None })
         generation, cachePath, remoteRepoPath, useManualRules, rulesChannel, activeGame
 
-    /// Bump this when the serialized vanilla cache format or serializer inputs
-    /// become incompatible with caches produced by older extension builds.
-    let vanillaCacheSchemaVersion = 2
+    /// Single source of truth synced with `CWTools.Serializer.currentCacheFormatVersion`.
+    let vanillaCacheSchemaVersion = CWTools.Serializer.currentCacheFormatVersion
 
     let vanillaCacheMetadataPath (cacheFilePath: string) =
         cacheFilePath + ".meta.json"

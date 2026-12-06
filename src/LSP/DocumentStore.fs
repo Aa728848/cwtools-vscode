@@ -86,18 +86,27 @@ module DocumentStoreUtils =
         offsets
 
     /// O(1) range-to-offset conversion via direct index lookup into the pre-built
-    /// `lineOffsets` array, clamping out-of-range lines and columns to `text.Length`.
+    /// `lineOffsets` array, clamping negative lines/columns to 0, out-of-range columns
+    /// to the end of the target line (never spilling across `\n`), and reversed ranges.
     let findRangeFast (text: StringBuilder, lineOffsets: int[], range: Range) : struct (int * int) =
-        let lineStart (line: int) =
-            if line < lineOffsets.Length then lineOffsets.[line]
-            else text.Length  // clamp past-end lines
-
         let posToOffset (line: int) (col: int) =
-            let ls = lineStart line
-            min (ls + col) text.Length
+            if line < 0 then
+                0
+            elif line >= lineOffsets.Length then
+                text.Length
+            else
+                let ls = lineOffsets.[line]
+                let lineEnd =
+                    if line + 1 < lineOffsets.Length then
+                        let beforeLf = lineOffsets.[line + 1] - 1
+                        if beforeLf > ls && text.[beforeLf - 1] = '\r' then beforeLf - 1 else beforeLf
+                    else
+                        text.Length
+                let safeCol = max 0 col
+                min (ls + safeCol) lineEnd
 
         let startOffset = posToOffset range.start.line range.start.character
-        let endOffset   = posToOffset range.``end``.line range.``end``.character
+        let endOffset   = max startOffset (posToOffset range.``end``.line range.``end``.character)
         struct (startOffset, endOffset)
 
 open DocumentStoreUtils

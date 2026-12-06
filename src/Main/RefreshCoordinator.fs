@@ -55,6 +55,11 @@ type Coordinator<'Identity when 'Identity: equality>() =
             let ticket = makeTicket identity
             match running with
             | Some _ ->
+                // Supersede any queued wake for a different identity so IsCurrent(dropped) becomes false.
+                match wake with
+                | Some dropped when dropped.Identity <> identity ->
+                    generations[dropped.Identity] <- dropped.IdentityGeneration + 1L
+                | _ -> ()
                 wake <- Some ticket
                 Idle
             | None ->

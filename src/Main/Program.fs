@@ -377,11 +377,6 @@ let private tryFindDefinitionInjectionTarget (game: IGame) (target: string) =
     |> Seq.sortBy (fun (typeName, tdi) -> tdi.range.FileName, typeName)
     |> Seq.tryHead
 
-let private paradoxColorPattern =
-    System.Text.RegularExpressions.Regex(
-        @"§[RGBYWHETLMSP!]",
-        System.Text.RegularExpressions.RegexOptions.IgnoreCase ||| System.Text.RegularExpressions.RegexOptions.Compiled)
-
 let private scriptedParamRegex =
     System.Text.RegularExpressions.Regex(
         @"\$([A-Za-z_][A-Za-z0-9_]*)\$",
@@ -7592,31 +7587,6 @@ type Server(client: ILanguageClient) =
             if startLine > endLine then None
             else [ startLine .. endLine ] |> List.tryPick tryFindOnLine
 
-    let tryFindIdentifierRangeAtPosition filePath (text: string) (position: pos) =
-        let lines = text.Split('\n')
-        let lineIndex = int position.Line - 1
-        if lineIndex < 0 || lineIndex >= lines.Length then None
-        else
-            let line = lines.[lineIndex].TrimEnd('\r')
-            let column = position.Column |> int |> max 0 |> min line.Length
-
-            let seedIndex =
-                if column < line.Length && isIdentifierChar line.[column] then Some column
-                elif column > 0 && isIdentifierChar line.[column - 1] then Some(column - 1)
-                else None
-
-            seedIndex
-            |> Option.map (fun index ->
-                let mutable startIndex = index
-                while startIndex > 0 && isIdentifierChar line.[startIndex - 1] do
-                    startIndex <- startIndex - 1
-
-                let mutable endIndex = index + 1
-                while endIndex < line.Length && isIdentifierChar line.[endIndex] do
-                    endIndex <- endIndex + 1
-
-                mkRange filePath (mkPos (lineIndex + 1) startIndex) (mkPos (lineIndex + 1) endIndex))
-
     let tryFindLocalisationKeyRange (entry: Entry) (expectedKey: string) =
         let text = readDocumentText entry.position.FileName
         let lines = text.Split('\n')
@@ -8772,18 +8742,6 @@ type Server(client: ILanguageClient) =
                 elif t.Contains("building") || t.Contains("district") then SymbolKind.Constructor
                 elif t.Contains("flag") || t.Contains("value") then SymbolKind.Constant
                 else SymbolKind.Class
-
-            let createDocumentSymbol name detail kind range =
-                let range = convRangeToLSPRange range
-                let name = if String.IsNullOrWhiteSpace name then "unnamed" else name
-
-                { name = name
-                  detail = detail
-                  kind = kind
-                  deprecated = false
-                  range = range
-                  selectionRange = range
-                  children = [] }
 
             async {
                 return

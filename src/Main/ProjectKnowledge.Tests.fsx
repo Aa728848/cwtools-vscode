@@ -38,8 +38,8 @@ let insertMetadata (connection: Microsoft.Data.Sqlite.SqliteConnection) (entries
 // Full and incremental export use separate transaction bodies. Guard the full
 // writer against adding event-edge columns without binding their parameters.
 let projectKnowledgeSource = File.ReadAllText(Path.Combine(__SOURCE_DIRECTORY__, "ProjectKnowledge.fs"))
-let fullEventEdgeStart = projectKnowledgeSource.IndexOf("    use eventEdgeCommand = connection.CreateCommand()", StringComparison.Ordinal)
-let fullEventEdgeEnd = projectKnowledgeSource.IndexOf("    use eventLogicCommand = connection.CreateCommand()", fullEventEdgeStart, StringComparison.Ordinal)
+let fullEventEdgeStart = projectKnowledgeSource.IndexOf("    use eventEdgeCommand = ", StringComparison.Ordinal)
+let fullEventEdgeEnd = projectKnowledgeSource.IndexOf("    use eventLogicCommand = ", fullEventEdgeStart, StringComparison.Ordinal)
 assertTrue "full event-edge writer block is present" (fullEventEdgeStart >= 0 && fullEventEdgeEnd > fullEventEdgeStart)
 let fullEventEdgeWriter = projectKnowledgeSource.Substring(fullEventEdgeStart, fullEventEdgeEnd - fullEventEdgeStart)
 for parameter in [ "$callOperator"; "$phase"; "$delay"; "$conditionPath"; "$scopeMap"; "$sourceScope"; "$targetScope" ] do

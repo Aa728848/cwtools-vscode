@@ -30,12 +30,18 @@ module LspConvert =
         mkPos (p.line + 1) p.character
 
     let filePathToUri (path: string) : Uri =
-        try
-            if path.StartsWith("file://", StringComparison.OrdinalIgnoreCase) then
-                Uri(path)
+        if path.StartsWith("file://", StringComparison.OrdinalIgnoreCase) then
+            Uri(path)
+        else
+            let slashed = path.Replace('\\', '/')
+            let escaped =
+                slashed
+                    .Replace("%", "%25")
+                    .Replace("#", "%23")
+                    .Replace("?", "%3F")
+            if slashed.StartsWith("//", StringComparison.Ordinal) then
+                Uri("file:" + escaped)
+            elif slashed.StartsWith('/') then
+                Uri("file://" + escaped)
             else
-                let filePrefix = if path.StartsWith('/') then "file://" else "file:///"
-                Uri(filePrefix + path.Replace('\\', '/'))
-        with _ ->
-            let filePrefix = if path.StartsWith('/') then "file://" else "file:///"
-            Uri(filePrefix + path.Replace('\\', '/'))
+                Uri("file:///" + escaped)

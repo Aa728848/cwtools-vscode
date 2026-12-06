@@ -145,7 +145,10 @@ describe('webview smoke checks', () => {
     });
 
     it('static galaxy css uses theme variables and honors reduced motion', () => {
-        const css = fs.readFileSync(path.join(root, 'client/webview/staticGalaxyPreview.css'), 'utf8');
+        const css =
+            fs.readFileSync(path.join(root, 'client/webview/mapPreviewCommon.css'), 'utf8') +
+            '\n' +
+            fs.readFileSync(path.join(root, 'client/webview/staticGalaxyPreview.css'), 'utf8');
 
         expect(css).to.include('var(--vscode-editor-background)');
         expect(css).to.include('var(--vscode-focusBorder)');
@@ -166,7 +169,7 @@ describe('webview smoke checks', () => {
         const rollup = fs.readFileSync(path.join(root, 'rollup.config.mjs'), 'utf8');
         expect(rollup).to.include("./client/webview/staticGalaxyPreview.ts");
         expect(rollup).to.include('staticGalaxyPreview.js');
-        expect(rollup).to.include("copyFile('client/webview/staticGalaxyPreview.css'");
+        expect(rollup).to.include("'client/webview/mapPreviewCommon.css', 'client/webview/staticGalaxyPreview.css'");
 
         const bundle = path.join(root, 'release/bin/client/webview/staticGalaxyPreview.js');
         const cssOut = path.join(root, 'release/bin/client/webview/staticGalaxyPreview.css');
@@ -212,7 +215,10 @@ describe('webview smoke checks', () => {
         const provider = fs.readFileSync(path.join(root, 'client/extension/staticGalaxyEditorProvider.ts'), 'utf8');
         expect(provider).to.include('Right-click a system to draw lanes');
 
-        const css = fs.readFileSync(path.join(root, 'client/webview/staticGalaxyPreview.css'), 'utf8');
+        const css =
+            fs.readFileSync(path.join(root, 'client/webview/mapPreviewCommon.css'), 'utf8') +
+            '\n' +
+            fs.readFileSync(path.join(root, 'client/webview/staticGalaxyPreview.css'), 'utf8');
         expect(css).to.include('#viewport.linking');
     });
 
@@ -287,7 +293,10 @@ describe('webview smoke checks', () => {
         expect(provider).to.include('id="brush-radius"');
         expect(provider).to.include('StaticGalaxyInitializerIndex');
 
-        const css = fs.readFileSync(path.join(root, 'client/webview/staticGalaxyPreview.css'), 'utf8');
+        const css =
+            fs.readFileSync(path.join(root, 'client/webview/mapPreviewCommon.css'), 'utf8') +
+            '\n' +
+            fs.readFileSync(path.join(root, 'client/webview/staticGalaxyPreview.css'), 'utf8');
         expect(css).to.include('#viewport.painting');
     });
 

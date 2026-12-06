@@ -1948,6 +1948,16 @@ CREATE INDEX idx_inline_expansions_symbol ON inline_expansions(expanded_symbol_i
 CREATE INDEX idx_inline_generated_value ON inline_generated_references(reference_kind, expanded_value COLLATE NOCASE);
 """
 
+let private createCommand (connection: SqliteConnection) (sql: string) =
+    let cmd = connection.CreateCommand()
+    cmd.CommandText <- sql
+    cmd
+
+let private createTxCommand (connection: SqliteConnection) (transaction: SqliteTransaction) (sql: string) =
+    let cmd = createCommand connection sql
+    cmd.Transaction <- transaction
+    cmd
+
 let private setCommandParameters (command: SqliteCommand) values =
     command.Parameters.Clear()
     values |> List.iter (fun (name, value) -> addParameter command name value)
@@ -2011,9 +2021,7 @@ let private writeKnowledgeDatabase (databasePath: string) (activeGame: string) (
     use transaction = connection.BeginTransaction()
 
     let insertMetadata key value =
-        use command = connection.CreateCommand()
-        command.Transaction <- transaction
-        command.CommandText <- "INSERT INTO metadata(key, value) VALUES ($key, $value)"
+        use command = createTxCommand connection transaction "INSERT INTO metadata(key, value) VALUES ($key, $value)"
         addParameter command "$key" key
         addParameter command "$value" value
         command.ExecuteNonQuery() |> ignore
@@ -2051,9 +2059,7 @@ let private writeKnowledgeDatabase (databasePath: string) (activeGame: string) (
     insertMetadata "event_edge_count" (eventGraph.edges.Length.ToString())
     insertMetadata "event_logic_count" ((eventLogicFactCount eventGraph).ToString())
 
-    use domainCommand = connection.CreateCommand()
-    domainCommand.Transaction <- transaction
-    domainCommand.CommandText <- "INSERT INTO domains(id, definition_count, workspace_count, vanilla_count, entity_types_json, directories_json) VALUES ($id, $count, $workspace, $vanilla, $types, $directories)"
+    use domainCommand = createTxCommand connection transaction "INSERT INTO domains(id, definition_count, workspace_count, vanilla_count, entity_types_json, directories_json) VALUES ($id, $count, $workspace, $vanilla, $types, $directories)"
     let allDomains =
         Seq.append (definitions |> Seq.map (fun item -> item.domain)) (topology.files |> Seq.map (fun item -> item.domain))
         |> Seq.distinct
@@ -2072,25 +2078,19 @@ let private writeKnowledgeDatabase (databasePath: string) (activeGame: string) (
               "$directories", box (directories.ToString(JsonSaveOptions.DisableFormatting)) ]
         domainCommand.ExecuteNonQuery() |> ignore
 
-    use fileCommand = connection.CreateCommand()
-    fileCommand.Transaction <- transaction
-    fileCommand.CommandText <- "INSERT OR IGNORE INTO files(path, logical_path, domain, origin) VALUES ($path, $logical, $domain, $origin)"
+    use fileCommand = createTxCommand connection transaction "INSERT OR IGNORE INTO files(path, logical_path, domain, origin) VALUES ($path, $logical, $domain, $origin)"
     for item in topology.files do
         setCommandParameters fileCommand [ "$path", box item.file; "$logical", box item.logicalPath; "$domain", box item.domain; "$origin", box item.origin ]
         fileCommand.ExecuteNonQuery() |> ignore
 
-    use definitionCommand = connection.CreateCommand()
-    definitionCommand.Transaction <- transaction
-    definitionCommand.CommandText <- "INSERT INTO definitions(symbol_id, entity_type, file_path, logical_path, line, end_line, origin, validate, overwrite_state, resource_scope, domain, override_path, override_strategy, provenance_kind, source_file, source_line, source_end_line, template_file, template_line, invocation_file, invocation_line, has_real_range, confidence) VALUES ($symbol, $type, $file, $logical, $line, $end, $origin, $validate, $overwrite, $scope, $domain, $overridePath, $overrideStrategy, $provenance, $sourceFile, $sourceLine, $sourceEndLine, $templateFile, $templateLine, $invocationFile, $invocationLine, $hasRealRange, $confidence) RETURNING id"
+    use definitionCommand = createTxCommand connection transaction "INSERT INTO definitions(symbol_id, entity_type, file_path, logical_path, line, end_line, origin, validate, overwrite_state, resource_scope, domain, override_path, override_strategy, provenance_kind, source_file, source_line, source_end_line, template_file, template_line, invocation_file, invocation_line, has_real_range, confidence) VALUES ($symbol, $type, $file, $logical, $line, $end, $origin, $validate, $overwrite, $scope, $domain, $overridePath, $overrideStrategy, $provenance, $sourceFile, $sourceLine, $sourceEndLine, $templateFile, $templateLine, $invocationFile, $invocationLine, $hasRealRange, $confidence) RETURNING id"
     prepareCommandParameters definitionCommand
         [ "$symbol", box ""; "$type", box ""; "$file", box ""; "$logical", box ""; "$line", box 0; "$end", box 0
           "$origin", box ""; "$validate", box 0; "$overwrite", box ""; "$scope", box ""; "$domain", box ""
           "$overridePath", box ""; "$overrideStrategy", box ""; "$provenance", box ""; "$sourceFile", box ""
           "$sourceLine", box 0; "$sourceEndLine", box 0; "$templateFile", box ""; "$templateLine", box 0
           "$invocationFile", box ""; "$invocationLine", box 0; "$hasRealRange", box 0; "$confidence", box "" ]
-    use subtypeCommand = connection.CreateCommand()
-    subtypeCommand.Transaction <- transaction
-    subtypeCommand.CommandText <- "INSERT OR IGNORE INTO definition_subtypes(definition_id, subtype) VALUES ($definition, $subtype)"
+    use subtypeCommand = createTxCommand connection transaction "INSERT OR IGNORE INTO definition_subtypes(definition_id, subtype) VALUES ($definition, $subtype)"
     prepareCommandParameters subtypeCommand [ "$definition", box 0L; "$subtype", box "" ]
     let definitionIds = Dictionary<string, int64>(StringComparer.OrdinalIgnoreCase)
     let definitionKey definition = String.Join("|", [| definition.entityType; definition.id; normalizePath definition.file; string definition.line |])
@@ -2112,15 +2112,9 @@ let private writeKnowledgeDatabase (databasePath: string) (activeGame: string) (
             setPreparedCommandParameters subtypeCommand [ "$definition", box definitionId; "$subtype", box subtype ]
             subtypeCommand.ExecuteNonQuery() |> ignore
 
-    use stackCommand = connection.CreateCommand()
-    stackCommand.Transaction <- transaction
-    stackCommand.CommandText <- "INSERT INTO definition_stacks(entity_type, symbol_id, resolution) VALUES ($type, $symbol, $resolution) RETURNING id"
-    use candidateCommand = connection.CreateCommand()
-    candidateCommand.Transaction <- transaction
-    candidateCommand.CommandText <- "INSERT OR IGNORE INTO stack_candidates(stack_id, definition_id, is_active, candidate_order, origin, logical_path, override_strategy) VALUES ($stack, $definition, $active, $order, $origin, $logical, $strategy)"
-    use unresolvedCommand = connection.CreateCommand()
-    unresolvedCommand.Transaction <- transaction
-    unresolvedCommand.CommandText <- "INSERT INTO unresolved(kind, entity_type, symbol_id, resolution, message) VALUES ($kind, $type, $symbol, $resolution, $message)"
+    use stackCommand = createTxCommand connection transaction "INSERT INTO definition_stacks(entity_type, symbol_id, resolution) VALUES ($type, $symbol, $resolution) RETURNING id"
+    use candidateCommand = createTxCommand connection transaction "INSERT OR IGNORE INTO stack_candidates(stack_id, definition_id, is_active, candidate_order, origin, logical_path, override_strategy) VALUES ($stack, $definition, $active, $order, $origin, $logical, $strategy)"
+    use unresolvedCommand = createTxCommand connection transaction "INSERT INTO unresolved(kind, entity_type, symbol_id, resolution, message) VALUES ($kind, $type, $symbol, $resolution, $message)"
     for ((_typeKey, _idKey), values) in definitions |> Seq.groupBy (fun item -> item.entityType.ToLowerInvariant(), item.id.ToLowerInvariant()) do
         let items = values |> Seq.toList
         if items.Length > 1 then
@@ -2142,9 +2136,7 @@ let private writeKnowledgeDatabase (databasePath: string) (activeGame: string) (
                       "$message", box (resolved.ambiguousReason |> Option.defaultValue "The effective definition remains ambiguous.") ]
                 unresolvedCommand.ExecuteNonQuery() |> ignore
 
-    use archetypeCommand = connection.CreateCommand()
-    archetypeCommand.Transaction <- transaction
-    archetypeCommand.CommandText <- "INSERT OR IGNORE INTO archetypes(definition_id, domain, origin, rank, role) VALUES ($definition, $domain, $origin, $rank, $role)"
+    use archetypeCommand = createTxCommand connection transaction "INSERT OR IGNORE INTO archetypes(definition_id, domain, origin, rank, role) VALUES ($definition, $domain, $origin, $rank, $role)"
     for domain in allDomains do
         let addArchetypes role origin limit =
             definitions
@@ -2161,9 +2153,7 @@ let private writeKnowledgeDatabase (databasePath: string) (activeGame: string) (
         addArchetypes "project_pattern" "workspace" 12
         addArchetypes "vanilla_archetype" "vanilla" options.archetypesPerDomain
 
-    use referenceCommand = connection.CreateCommand()
-    referenceCommand.Transaction <- transaction
-    referenceCommand.CommandText <- "INSERT INTO references_graph(source_file, source_logical_path, target_id, type_group, line, is_outgoing, reference_type, label, associated_type, domain) VALUES ($file, $logical, $target, $group, $line, $outgoing, $referenceType, $label, $associated, $domain)"
+    use referenceCommand = createTxCommand connection transaction "INSERT INTO references_graph(source_file, source_logical_path, target_id, type_group, line, is_outgoing, reference_type, label, associated_type, domain) VALUES ($file, $logical, $target, $group, $line, $outgoing, $referenceType, $label, $associated, $domain)"
     prepareCommandParameters referenceCommand
         [ "$file", box ""; "$logical", box ""; "$target", box ""; "$group", box ""; "$line", box 0; "$outgoing", box 0
           "$referenceType", box ""; "$label", box ""; "$associated", box ""; "$domain", box "" ]
@@ -2174,22 +2164,16 @@ let private writeKnowledgeDatabase (databasePath: string) (activeGame: string) (
               "$label", box (reference.label |> Option.toObj); "$associated", box (reference.associatedType |> Option.toObj); "$domain", box reference.domain ]
         referenceCommand.ExecuteNonQuery() |> ignore
 
-    use overrideCommand = connection.CreateCommand()
-    overrideCommand.Transaction <- transaction
-    overrideCommand.CommandText <- "INSERT OR REPLACE INTO override_modes(path, strategy) VALUES ($path, $strategy)"
+    use overrideCommand = createTxCommand connection transaction "INSERT OR REPLACE INTO override_modes(path, strategy) VALUES ($path, $strategy)"
     for item in game.OverrideModes() do
         setCommandParameters overrideCommand [ "$path", box item.path; "$strategy", box item.strategy ]
         overrideCommand.ExecuteNonQuery() |> ignore
-    use overrideInfoCommand = connection.CreateCommand()
-    overrideInfoCommand.Transaction <- transaction
-    overrideInfoCommand.CommandText <- "INSERT OR REPLACE INTO override_mode_info(id, name, description) VALUES ($id, $name, $description)"
+    use overrideInfoCommand = createTxCommand connection transaction "INSERT OR REPLACE INTO override_mode_info(id, name, description) VALUES ($id, $name, $description)"
     for item in game.OverrideModesInfo() do
         setCommandParameters overrideInfoCommand [ "$id", box item.id; "$name", box (item.name |> Option.toObj); "$description", box (item.description |> Option.toObj) ]
         overrideInfoCommand.ExecuteNonQuery() |> ignore
 
-    use eventNodeCommand = connection.CreateCommand()
-    eventNodeCommand.Transaction <- transaction
-    eventNodeCommand.CommandText <- "INSERT INTO event_nodes(event_id, event_type, title, file_path, logical_path, line, end_line, origin, is_triggered_only, is_hidden, has_mtth, facts_known) VALUES ($id, $type, $title, $file, $logical, $line, $end, $origin, $triggered, $hidden, $mtth, $factsKnown)"
+    use eventNodeCommand = createTxCommand connection transaction "INSERT INTO event_nodes(event_id, event_type, title, file_path, logical_path, line, end_line, origin, is_triggered_only, is_hidden, has_mtth, facts_known) VALUES ($id, $type, $title, $file, $logical, $line, $end, $origin, $triggered, $hidden, $mtth, $factsKnown)"
     prepareCommandParameters eventNodeCommand
         [ "$id", box ""; "$type", box ""; "$title", box ""; "$file", box ""; "$logical", box ""; "$line", box 0
           "$end", box 0; "$origin", box ""; "$triggered", box 0; "$hidden", box 0; "$mtth", box 0; "$factsKnown", box 0 ]
@@ -2200,9 +2184,7 @@ let private writeKnowledgeDatabase (databasePath: string) (activeGame: string) (
               "$triggered", box (if node.isTriggeredOnly then 1 else 0); "$hidden", box (if node.isHidden then 1 else 0)
               "$mtth", box (if node.hasMeanTimeToHappen then 1 else 0); "$factsKnown", box (if node.factsKnown then 1 else 0) ]
         eventNodeCommand.ExecuteNonQuery() |> ignore
-    use eventEdgeCommand = connection.CreateCommand()
-    eventEdgeCommand.Transaction <- transaction
-    eventEdgeCommand.CommandText <- "INSERT INTO event_edges(source_kind, source_id, target_event_id, edge_type, label, source_file, line, confidence, call_operator, phase, delay, condition_path, scope_map, source_scope, target_scope) VALUES ($kind, $source, $target, $type, $label, $file, $line, $confidence, $callOperator, $phase, $delay, $conditionPath, $scopeMap, $sourceScope, $targetScope)"
+    use eventEdgeCommand = createTxCommand connection transaction "INSERT INTO event_edges(source_kind, source_id, target_event_id, edge_type, label, source_file, line, confidence, call_operator, phase, delay, condition_path, scope_map, source_scope, target_scope) VALUES ($kind, $source, $target, $type, $label, $file, $line, $confidence, $callOperator, $phase, $delay, $conditionPath, $scopeMap, $sourceScope, $targetScope)"
     prepareCommandParameters eventEdgeCommand
         [ "$kind", box ""; "$source", box ""; "$target", box ""; "$type", box ""; "$label", box ""; "$file", box ""
           "$line", box 0; "$confidence", box ""; "$callOperator", box ""; "$phase", box ""; "$delay", box ""
@@ -2216,9 +2198,7 @@ let private writeKnowledgeDatabase (databasePath: string) (activeGame: string) (
               "$scopeMap", box (edge.scopeMap |> Option.toObj); "$sourceScope", box (edge.sourceScope |> Option.toObj)
               "$targetScope", box (edge.targetScope |> Option.toObj) ]
         eventEdgeCommand.ExecuteNonQuery() |> ignore
-    use eventLogicCommand = connection.CreateCommand()
-    eventLogicCommand.Transaction <- transaction
-    eventLogicCommand.CommandText <- "INSERT INTO event_logic(event_id, relation_type, subject, scope, phase, source_file, line, details) VALUES ($event, $type, $subject, $scope, $phase, $file, $line, $details)"
+    use eventLogicCommand = createTxCommand connection transaction "INSERT INTO event_logic(event_id, relation_type, subject, scope, phase, source_file, line, details) VALUES ($event, $type, $subject, $scope, $phase, $file, $line, $details)"
     prepareCommandParameters eventLogicCommand
         [ "$event", box ""; "$type", box ""; "$subject", box ""; "$scope", box ""; "$phase", box ""; "$file", box ""
           "$line", box 0; "$details", box "" ]
@@ -2234,9 +2214,7 @@ let private writeKnowledgeDatabase (databasePath: string) (activeGame: string) (
         eventLogicCommand.ExecuteNonQuery() |> ignore
 
     // Inline-script instantiation graph (current schema).
-    use inlineTemplateCommand = connection.CreateCommand()
-    inlineTemplateCommand.Transaction <- transaction
-    inlineTemplateCommand.CommandText <- "INSERT OR REPLACE INTO inline_templates(template_id, logical_path, file, line, content_hash) VALUES ($id, $logical, $file, $line, $hash)"
+    use inlineTemplateCommand = createTxCommand connection transaction "INSERT OR REPLACE INTO inline_templates(template_id, logical_path, file, line, content_hash) VALUES ($id, $logical, $file, $line, $hash)"
     prepareCommandParameters inlineTemplateCommand
         [ "$id", box ""; "$logical", box ""; "$file", box ""; "$line", box 0; "$hash", box "" ]
     for template in inlineGraph.templates do
@@ -2244,9 +2222,7 @@ let private writeKnowledgeDatabase (databasePath: string) (activeGame: string) (
             [ "$id", box template.templateId; "$logical", box template.logicalPath; "$file", box template.file
               "$line", box template.line; "$hash", box template.contentHash ]
         inlineTemplateCommand.ExecuteNonQuery() |> ignore
-    use inlineParameterCommand = connection.CreateCommand()
-    inlineParameterCommand.Transaction <- transaction
-    inlineParameterCommand.CommandText <- "INSERT OR REPLACE INTO inline_parameters(template_id, name, usage_kind, usage_kinds, inferred_type, required, occurrences) VALUES ($id, $name, $kind, $kinds, $inferred, $required, $occurrences)"
+    use inlineParameterCommand = createTxCommand connection transaction "INSERT OR REPLACE INTO inline_parameters(template_id, name, usage_kind, usage_kinds, inferred_type, required, occurrences) VALUES ($id, $name, $kind, $kinds, $inferred, $required, $occurrences)"
     prepareCommandParameters inlineParameterCommand
         [ "$id", box ""; "$name", box ""; "$kind", box ""; "$kinds", box ""; "$inferred", box ""; "$required", box 0; "$occurrences", box 0 ]
     for parameter in inlineGraph.parameters do
@@ -2255,9 +2231,7 @@ let private writeKnowledgeDatabase (databasePath: string) (activeGame: string) (
               "$kinds", box (String.concat "|" parameter.usageKinds); "$inferred", box parameter.inferredType
               "$required", box (if parameter.required then 1 else 0); "$occurrences", box parameter.occurrences ]
         inlineParameterCommand.ExecuteNonQuery() |> ignore
-    use inlineInvocationCommand = connection.CreateCommand()
-    inlineInvocationCommand.Transaction <- transaction
-    inlineInvocationCommand.CommandText <- "INSERT OR REPLACE INTO inline_invocations(invocation_id, caller_file, caller_line, template_id, enclosing_definition) VALUES ($id, $file, $line, $template, $enclosing)"
+    use inlineInvocationCommand = createTxCommand connection transaction "INSERT OR REPLACE INTO inline_invocations(invocation_id, caller_file, caller_line, template_id, enclosing_definition) VALUES ($id, $file, $line, $template, $enclosing)"
     prepareCommandParameters inlineInvocationCommand
         [ "$id", box ""; "$file", box ""; "$line", box 0; "$template", box ""; "$enclosing", box "" ]
     for invocation in inlineGraph.invocations do
@@ -2265,9 +2239,7 @@ let private writeKnowledgeDatabase (databasePath: string) (activeGame: string) (
             [ "$id", box invocation.invocationId; "$file", box invocation.callerFile; "$line", box invocation.callerLine
               "$template", box invocation.templateId; "$enclosing", box (invocation.enclosingDefinition |> Option.toObj) ]
         inlineInvocationCommand.ExecuteNonQuery() |> ignore
-    use inlineArgumentCommand = connection.CreateCommand()
-    inlineArgumentCommand.Transaction <- transaction
-    inlineArgumentCommand.CommandText <- "INSERT OR REPLACE INTO inline_arguments(invocation_id, name, raw_value, resolved_value, value_kind) VALUES ($id, $name, $raw, $resolved, $kind)"
+    use inlineArgumentCommand = createTxCommand connection transaction "INSERT OR REPLACE INTO inline_arguments(invocation_id, name, raw_value, resolved_value, value_kind) VALUES ($id, $name, $raw, $resolved, $kind)"
     prepareCommandParameters inlineArgumentCommand
         [ "$id", box ""; "$name", box ""; "$raw", box ""; "$resolved", box ""; "$kind", box "" ]
     for argument in inlineGraph.arguments do
@@ -2275,9 +2247,7 @@ let private writeKnowledgeDatabase (databasePath: string) (activeGame: string) (
             [ "$id", box argument.invocationId; "$name", box argument.name; "$raw", box argument.rawValue
               "$resolved", box argument.resolvedValue; "$kind", box argument.valueKind ]
         inlineArgumentCommand.ExecuteNonQuery() |> ignore
-    use inlineExpansionCommand = connection.CreateCommand()
-    inlineExpansionCommand.Transaction <- transaction
-    inlineExpansionCommand.CommandText <- "INSERT OR REPLACE INTO inline_expansions(invocation_id, expanded_symbol_id, entity_type, template_file, caller_file, template_line, generated_line, confidence) VALUES ($id, $symbol, $type, $templateFile, $callerFile, $templateLine, $generatedLine, $confidence)"
+    use inlineExpansionCommand = createTxCommand connection transaction "INSERT OR REPLACE INTO inline_expansions(invocation_id, expanded_symbol_id, entity_type, template_file, caller_file, template_line, generated_line, confidence) VALUES ($id, $symbol, $type, $templateFile, $callerFile, $templateLine, $generatedLine, $confidence)"
     prepareCommandParameters inlineExpansionCommand
         [ "$id", box ""; "$symbol", box ""; "$type", box ""; "$templateFile", box ""; "$callerFile", box ""; "$templateLine", box 0; "$generatedLine", box 0; "$confidence", box "" ]
     for expansion in inlineGraph.expansions do
@@ -2286,9 +2256,7 @@ let private writeKnowledgeDatabase (databasePath: string) (activeGame: string) (
               "$templateFile", box expansion.templateFile; "$callerFile", box expansion.callerFile
               "$templateLine", box expansion.templateLine; "$generatedLine", box expansion.generatedLine; "$confidence", box expansion.confidence ]
         inlineExpansionCommand.ExecuteNonQuery() |> ignore
-    use inlineGeneratedReferenceCommand = connection.CreateCommand()
-    inlineGeneratedReferenceCommand.Transaction <- transaction
-    inlineGeneratedReferenceCommand.CommandText <- "INSERT OR REPLACE INTO inline_generated_references(invocation_id, reference_kind, expanded_value, template_file, caller_file, template_line, generated_line, confidence) VALUES ($id, $kind, $value, $templateFile, $callerFile, $templateLine, $generatedLine, $confidence)"
+    use inlineGeneratedReferenceCommand = createTxCommand connection transaction "INSERT OR REPLACE INTO inline_generated_references(invocation_id, reference_kind, expanded_value, template_file, caller_file, template_line, generated_line, confidence) VALUES ($id, $kind, $value, $templateFile, $callerFile, $templateLine, $generatedLine, $confidence)"
     prepareCommandParameters inlineGeneratedReferenceCommand
         [ "$id", box ""; "$kind", box ""; "$value", box ""; "$templateFile", box ""; "$callerFile", box ""; "$templateLine", box 0; "$generatedLine", box 0; "$confidence", box "" ]
     for reference in inlineGraph.generatedReferences do
@@ -2297,9 +2265,7 @@ let private writeKnowledgeDatabase (databasePath: string) (activeGame: string) (
               "$templateFile", box reference.templateFile; "$callerFile", box reference.callerFile
               "$templateLine", box reference.templateLine; "$generatedLine", box reference.generatedLine; "$confidence", box reference.confidence ]
         inlineGeneratedReferenceCommand.ExecuteNonQuery() |> ignore
-    use inlineProblemCommand = connection.CreateCommand()
-    inlineProblemCommand.Transaction <- transaction
-    inlineProblemCommand.CommandText <- "INSERT OR REPLACE INTO inline_problems(invocation_id, kind, message, line) VALUES ($id, $kind, $message, $line)"
+    use inlineProblemCommand = createTxCommand connection transaction "INSERT OR REPLACE INTO inline_problems(invocation_id, kind, message, line) VALUES ($id, $kind, $message, $line)"
     prepareCommandParameters inlineProblemCommand
         [ "$id", box ""; "$kind", box ""; "$message", box ""; "$line", box 0 ]
     for problem in inlineGraph.problems do
@@ -2315,16 +2281,14 @@ let private writeKnowledgeDatabase (databasePath: string) (activeGame: string) (
         try
             if File.Exists temporary then FileInfo(temporary).Length else 0L
         with _ -> 0L
-    use baselineCommand = connection.CreateCommand()
-    baselineCommand.CommandText <- "INSERT OR REPLACE INTO metadata(key, value) VALUES ('baseline', $value)"
+    use baselineCommand = createCommand connection "INSERT OR REPLACE INTO metadata(key, value) VALUES ('baseline', $value)"
     baselineCommand.Parameters.AddWithValue("$value", string databaseSizeBytes) |> ignore
     baselineCommand.ExecuteNonQuery() |> ignore
     publishDatabase <- true
     target, generatedAt
 
 let private readMetadata (connection: SqliteConnection) =
-    use command = connection.CreateCommand()
-    command.CommandText <- "SELECT key, value FROM metadata"
+    use command = createCommand connection "SELECT key, value FROM metadata"
     use reader = command.ExecuteReader()
     let values = Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     while reader.Read() do values.[reader.GetString(0)] <- reader.GetString(1)
@@ -2349,8 +2313,7 @@ let private readRetainedKnowledgeDatabase (databasePath: string) (excludedDomain
                 | _ -> false
 
             let subtypes = Dictionary<int64, ResizeArray<string>>()
-            use subtypeCommand = connection.CreateCommand()
-            subtypeCommand.CommandText <- "SELECT definition_id, subtype FROM definition_subtypes ORDER BY definition_id, subtype"
+            use subtypeCommand = createCommand connection "SELECT definition_id, subtype FROM definition_subtypes ORDER BY definition_id, subtype"
             use subtypeReader = subtypeCommand.ExecuteReader()
             while subtypeReader.Read() do
                 let definitionId = subtypeReader.GetInt64 0
@@ -2364,8 +2327,7 @@ let private readRetainedKnowledgeDatabase (databasePath: string) (excludedDomain
                 values.Add(subtypeReader.GetString 1)
 
             let definitions = ResizeArray<DefinitionFact>()
-            use definitionCommand = connection.CreateCommand()
-            definitionCommand.CommandText <- "SELECT id, symbol_id, entity_type, file_path, logical_path, line, end_line, origin, validate, overwrite_state, resource_scope, domain, override_path, override_strategy, provenance_kind, source_file, source_line, source_end_line, template_file, template_line, invocation_file, invocation_line, has_real_range, confidence FROM definitions"
+            use definitionCommand = createCommand connection "SELECT id, symbol_id, entity_type, file_path, logical_path, line, end_line, origin, validate, overwrite_state, resource_scope, domain, override_path, override_strategy, provenance_kind, source_file, source_line, source_end_line, template_file, template_line, invocation_file, invocation_line, has_real_range, confidence FROM definitions"
             use definitionReader = definitionCommand.ExecuteReader()
             while definitionReader.Read() do
                 let domain = definitionReader.GetString 11
@@ -2416,8 +2378,7 @@ let private readRetainedKnowledgeDatabase (databasePath: string) (excludedDomain
                           confidence = confidence }
 
             let files = ResizeArray<FileFact>()
-            use fileCommand = connection.CreateCommand()
-            fileCommand.CommandText <- "SELECT path, logical_path, domain, origin FROM files"
+            use fileCommand = createCommand connection "SELECT path, logical_path, domain, origin FROM files"
             use fileReader = fileCommand.ExecuteReader()
             while fileReader.Read() do
                 let domain = fileReader.GetString 2
@@ -2430,8 +2391,7 @@ let private readRetainedKnowledgeDatabase (databasePath: string) (excludedDomain
                           origin = fileReader.GetString 3 }
 
             let edges = ResizeArray<ReferenceFact>()
-            use edgeCommand = connection.CreateCommand()
-            edgeCommand.CommandText <- "SELECT source_file, source_logical_path, target_id, type_group, line, is_outgoing, reference_type, label, associated_type, domain FROM references_graph"
+            use edgeCommand = createCommand connection "SELECT source_file, source_logical_path, target_id, type_group, line, is_outgoing, reference_type, label, associated_type, domain FROM references_graph"
             use edgeReader = edgeCommand.ExecuteReader()
             while edgeReader.Read() do
                 let domain = edgeReader.GetString 9
@@ -2565,8 +2525,7 @@ let private queryCurrentProjectKnowledgeDatabase (options: QueryOptions) =
         let allowedDomain (domain: string) = requestedDomains.IsEmpty || requestedDomains |> List.contains (domain.ToLowerInvariant())
 
         let capabilities = ResizeArray<JsonValue>()
-        use domainCommand = connection.CreateCommand()
-        domainCommand.CommandText <- "SELECT id, definition_count, workspace_count, vanilla_count, entity_types_json, directories_json FROM domains ORDER BY id"
+        use domainCommand = createCommand connection "SELECT id, definition_count, workspace_count, vanilla_count, entity_types_json, directories_json FROM domains ORDER BY id"
         use domainReader = domainCommand.ExecuteReader()
         while domainReader.Read() do
             let domain = domainReader.GetString 0
@@ -3058,8 +3017,7 @@ let private queryCurrentProjectKnowledgeDatabase (options: QueryOptions) =
 
         let unresolved = ResizeArray<JsonValue>()
         if options.includeUnresolved then
-            use unresolvedCommand = connection.CreateCommand()
-            unresolvedCommand.CommandText <- "SELECT kind, entity_type, symbol_id, resolution, message FROM unresolved LIMIT 100"
+            use unresolvedCommand = createCommand connection "SELECT kind, entity_type, symbol_id, resolution, message FROM unresolved LIMIT 100"
             use unresolvedReader = unresolvedCommand.ExecuteReader()
             while unresolvedReader.Read() do
                 unresolved.Add(
@@ -3505,8 +3463,7 @@ let incrementalKnowledgeUnchanged
             | _ -> false))
 
 let private readCompactKnowledgeDomains (connection: SqliteConnection) =
-    use command = connection.CreateCommand()
-    command.CommandText <- "SELECT id, definition_count, workspace_count, vanilla_count, entity_types_json FROM domains ORDER BY id"
+    use command = createCommand connection "SELECT id, definition_count, workspace_count, vanilla_count, entity_types_json FROM domains ORDER BY id"
     use reader = command.ExecuteReader()
     let values = ResizeArray<JsonValue>()
     while reader.Read() do
@@ -3621,8 +3578,7 @@ let private tryIncrementalProjectKnowledgeExport
                         Some(obsoleteKnowledgeSchemaError foundVersion)
                     else
                         let knownEventIds =
-                            use command = connection.CreateCommand()
-                            command.CommandText <- "SELECT DISTINCT lower(symbol_id) FROM definitions WHERE entity_type = 'event' COLLATE NOCASE"
+                            use command = createCommand connection "SELECT DISTINCT lower(symbol_id) FROM definitions WHERE entity_type = 'event' COLLATE NOCASE"
                             use reader = command.ExecuteReader()
                             let values = ResizeArray<string>()
                             while reader.Read() do values.Add(reader.GetString 0)
@@ -3703,9 +3659,7 @@ let private tryIncrementalProjectKnowledgeExport
     CREATE TEMP TABLE affected_event_ids(event_id TEXT PRIMARY KEY);
     CREATE TEMP TABLE fresh_event_ids(event_id TEXT PRIMARY KEY);
     """
-                            use changedPathCommand = connection.CreateCommand()
-                            changedPathCommand.Transaction <- transaction
-                            changedPathCommand.CommandText <- "INSERT OR IGNORE INTO changed_paths(path) VALUES ($path)"
+                            use changedPathCommand = createTxCommand connection transaction "INSERT OR IGNORE INTO changed_paths(path) VALUES ($path)"
                             prepareCommandParameters changedPathCommand [ "$path", box "" ]
                             for file in changedFiles do
                                 setPreparedCommandParameters changedPathCommand [ "$path", box file ]
@@ -3728,18 +3682,12 @@ let private tryIncrementalProjectKnowledgeExport
     FROM definitions d JOIN changed_paths c ON d.file_path = c.path {pathComparison}
     WHERE lower(d.entity_type) = 'event';
     """
-                            use affectedSymbolCommand = connection.CreateCommand()
-                            affectedSymbolCommand.Transaction <- transaction
-                            affectedSymbolCommand.CommandText <- "INSERT OR IGNORE INTO affected_symbols(entity_type_key, symbol_id_key, entity_type, symbol_id) VALUES ($typeKey, $symbolKey, $type, $symbol)"
+                            use affectedSymbolCommand = createTxCommand connection transaction "INSERT OR IGNORE INTO affected_symbols(entity_type_key, symbol_id_key, entity_type, symbol_id) VALUES ($typeKey, $symbolKey, $type, $symbol)"
                             prepareCommandParameters affectedSymbolCommand
                                 [ "$typeKey", box ""; "$symbolKey", box ""; "$type", box ""; "$symbol", box "" ]
-                            use affectedDomainCommand = connection.CreateCommand()
-                            affectedDomainCommand.Transaction <- transaction
-                            affectedDomainCommand.CommandText <- "INSERT OR IGNORE INTO affected_domains(domain) VALUES ($domain)"
+                            use affectedDomainCommand = createTxCommand connection transaction "INSERT OR IGNORE INTO affected_domains(domain) VALUES ($domain)"
                             prepareCommandParameters affectedDomainCommand [ "$domain", box "" ]
-                            use freshEventIdCommand = connection.CreateCommand()
-                            freshEventIdCommand.Transaction <- transaction
-                            freshEventIdCommand.CommandText <- "INSERT OR IGNORE INTO fresh_event_ids(event_id) VALUES ($event)"
+                            use freshEventIdCommand = createTxCommand connection transaction "INSERT OR IGNORE INTO fresh_event_ids(event_id) VALUES ($event)"
                             prepareCommandParameters freshEventIdCommand [ "$event", box "" ]
                             for definition in freshDefinitions do
                                 setPreparedCommandParameters affectedSymbolCommand
@@ -3761,17 +3709,13 @@ let private tryIncrementalProjectKnowledgeExport
     CREATE TEMP TABLE affected_inline_templates(template_id TEXT PRIMARY KEY COLLATE NOCASE);
     CREATE TEMP TABLE affected_inline_invocations(invocation_id TEXT PRIMARY KEY COLLATE NOCASE);
     """
-                            use affectedInlineTemplateCommand = connection.CreateCommand()
-                            affectedInlineTemplateCommand.Transaction <- transaction
-                            affectedInlineTemplateCommand.CommandText <- "INSERT OR IGNORE INTO affected_inline_templates(template_id) VALUES ($template)"
+                            use affectedInlineTemplateCommand = createTxCommand connection transaction "INSERT OR IGNORE INTO affected_inline_templates(template_id) VALUES ($template)"
                             prepareCommandParameters affectedInlineTemplateCommand [ "$template", box "" ]
                             let freshChangedTemplates =
                                 freshInlineGraph.templates
                                 |> List.filter (fun template -> changedFiles |> List.exists (fun file -> normalizeFileKey file = normalizeFileKey template.file))
                             let freshChangedById = freshChangedTemplates |> Seq.map (fun template -> template.templateId, template) |> dict
-                            use oldInlineTemplateCommand = connection.CreateCommand()
-                            oldInlineTemplateCommand.Transaction <- transaction
-                            oldInlineTemplateCommand.CommandText <- $"SELECT t.template_id, t.content_hash FROM inline_templates t JOIN changed_paths c ON t.file = c.path {pathComparison}"
+                            use oldInlineTemplateCommand = createTxCommand connection transaction ($"SELECT t.template_id, t.content_hash FROM inline_templates t JOIN changed_paths c ON t.file = c.path {pathComparison}")
                             use oldInlineTemplateReader = oldInlineTemplateCommand.ExecuteReader()
                             let oldChangedTemplates = ResizeArray<string * string>()
                             while oldInlineTemplateReader.Read() do
@@ -3845,18 +3789,14 @@ let private tryIncrementalProjectKnowledgeExport
       WHERE event_id NOT IN (SELECT event_id FROM fresh_event_ids)
     );
     """
-                            use definitionCommand = connection.CreateCommand()
-                            definitionCommand.Transaction <- transaction
-                            definitionCommand.CommandText <- "INSERT INTO definitions(symbol_id, entity_type, file_path, logical_path, line, end_line, origin, validate, overwrite_state, resource_scope, domain, override_path, override_strategy, provenance_kind, source_file, source_line, source_end_line, template_file, template_line, invocation_file, invocation_line, has_real_range, confidence) VALUES ($symbol, $type, $file, $logical, $line, $end, $origin, $validate, $overwrite, $scope, $domain, $overridePath, $overrideStrategy, $provenance, $sourceFile, $sourceLine, $sourceEndLine, $templateFile, $templateLine, $invocationFile, $invocationLine, $hasRealRange, $confidence) RETURNING id"
+                            use definitionCommand = createTxCommand connection transaction "INSERT INTO definitions(symbol_id, entity_type, file_path, logical_path, line, end_line, origin, validate, overwrite_state, resource_scope, domain, override_path, override_strategy, provenance_kind, source_file, source_line, source_end_line, template_file, template_line, invocation_file, invocation_line, has_real_range, confidence) VALUES ($symbol, $type, $file, $logical, $line, $end, $origin, $validate, $overwrite, $scope, $domain, $overridePath, $overrideStrategy, $provenance, $sourceFile, $sourceLine, $sourceEndLine, $templateFile, $templateLine, $invocationFile, $invocationLine, $hasRealRange, $confidence) RETURNING id"
                             prepareCommandParameters definitionCommand
                                 [ "$symbol", box ""; "$type", box ""; "$file", box ""; "$logical", box ""; "$line", box 0; "$end", box 0
                                   "$origin", box ""; "$validate", box 0; "$overwrite", box ""; "$scope", box ""; "$domain", box ""
                                   "$overridePath", box ""; "$overrideStrategy", box ""; "$provenance", box ""; "$sourceFile", box ""
                                   "$sourceLine", box 0; "$sourceEndLine", box 0; "$templateFile", box ""; "$templateLine", box 0
                                   "$invocationFile", box ""; "$invocationLine", box 0; "$hasRealRange", box 0; "$confidence", box "" ]
-                            use subtypeCommand = connection.CreateCommand()
-                            subtypeCommand.Transaction <- transaction
-                            subtypeCommand.CommandText <- "INSERT OR IGNORE INTO definition_subtypes(definition_id, subtype) VALUES ($definition, $subtype)"
+                            use subtypeCommand = createTxCommand connection transaction "INSERT OR IGNORE INTO definition_subtypes(definition_id, subtype) VALUES ($definition, $subtype)"
                             prepareCommandParameters subtypeCommand [ "$definition", box 0L; "$subtype", box "" ]
                             for definition in freshDefinitions do
                                 setPreparedCommandParameters definitionCommand
@@ -3875,18 +3815,14 @@ let private tryIncrementalProjectKnowledgeExport
                                     setPreparedCommandParameters subtypeCommand [ "$definition", box definitionId; "$subtype", box subtype ]
                                     subtypeCommand.ExecuteNonQuery() |> ignore
 
-                            use fileCommand = connection.CreateCommand()
-                            fileCommand.Transaction <- transaction
-                            fileCommand.CommandText <- "INSERT OR REPLACE INTO files(path, logical_path, domain, origin) VALUES ($path, $logical, $domain, $origin)"
+                            use fileCommand = createTxCommand connection transaction "INSERT OR REPLACE INTO files(path, logical_path, domain, origin) VALUES ($path, $logical, $domain, $origin)"
                             prepareCommandParameters fileCommand [ "$path", box ""; "$logical", box ""; "$domain", box ""; "$origin", box "" ]
                             for item in freshTopology.files do
                                 setPreparedCommandParameters fileCommand
                                     [ "$path", box item.file; "$logical", box item.logicalPath; "$domain", box item.domain; "$origin", box item.origin ]
                                 fileCommand.ExecuteNonQuery() |> ignore
 
-                            use referenceCommand = connection.CreateCommand()
-                            referenceCommand.Transaction <- transaction
-                            referenceCommand.CommandText <- "INSERT INTO references_graph(source_file, source_logical_path, target_id, type_group, line, is_outgoing, reference_type, label, associated_type, domain) VALUES ($file, $logical, $target, $group, $line, $outgoing, $referenceType, $label, $associated, $domain)"
+                            use referenceCommand = createTxCommand connection transaction "INSERT INTO references_graph(source_file, source_logical_path, target_id, type_group, line, is_outgoing, reference_type, label, associated_type, domain) VALUES ($file, $logical, $target, $group, $line, $outgoing, $referenceType, $label, $associated, $domain)"
                             prepareCommandParameters referenceCommand
                                 [ "$file", box ""; "$logical", box ""; "$target", box ""; "$group", box ""; "$line", box 0; "$outgoing", box 0
                                   "$referenceType", box ""; "$label", box ""; "$associated", box ""; "$domain", box "" ]
@@ -3898,9 +3834,7 @@ let private tryIncrementalProjectKnowledgeExport
                                       "$associated", box (reference.associatedType |> Option.toObj); "$domain", box reference.domain ]
                                 referenceCommand.ExecuteNonQuery() |> ignore
 
-                            use eventNodeCommand = connection.CreateCommand()
-                            eventNodeCommand.Transaction <- transaction
-                            eventNodeCommand.CommandText <- "INSERT INTO event_nodes(event_id, event_type, title, file_path, logical_path, line, end_line, origin, is_triggered_only, is_hidden, has_mtth, facts_known) VALUES ($id, $type, $title, $file, $logical, $line, $end, $origin, $triggered, $hidden, $mtth, $factsKnown)"
+                            use eventNodeCommand = createTxCommand connection transaction "INSERT INTO event_nodes(event_id, event_type, title, file_path, logical_path, line, end_line, origin, is_triggered_only, is_hidden, has_mtth, facts_known) VALUES ($id, $type, $title, $file, $logical, $line, $end, $origin, $triggered, $hidden, $mtth, $factsKnown)"
                             prepareCommandParameters eventNodeCommand
                                 [ "$id", box ""; "$type", box ""; "$title", box ""; "$file", box ""; "$logical", box ""; "$line", box 0
                                   "$end", box 0; "$origin", box ""; "$triggered", box 0; "$hidden", box 0; "$mtth", box 0; "$factsKnown", box 0 ]
@@ -3912,9 +3846,7 @@ let private tryIncrementalProjectKnowledgeExport
                                       "$hidden", box (if node.isHidden then 1 else 0); "$mtth", box (if node.hasMeanTimeToHappen then 1 else 0)
                                       "$factsKnown", box (if node.factsKnown then 1 else 0) ]
                                 eventNodeCommand.ExecuteNonQuery() |> ignore
-                            use eventEdgeCommand = connection.CreateCommand()
-                            eventEdgeCommand.Transaction <- transaction
-                            eventEdgeCommand.CommandText <- "INSERT INTO event_edges(source_kind, source_id, target_event_id, edge_type, label, source_file, line, confidence, call_operator, phase, delay, condition_path, scope_map, source_scope, target_scope) VALUES ($kind, $source, $target, $type, $label, $file, $line, $confidence, $callOperator, $phase, $delay, $conditionPath, $scopeMap, $sourceScope, $targetScope)"
+                            use eventEdgeCommand = createTxCommand connection transaction "INSERT INTO event_edges(source_kind, source_id, target_event_id, edge_type, label, source_file, line, confidence, call_operator, phase, delay, condition_path, scope_map, source_scope, target_scope) VALUES ($kind, $source, $target, $type, $label, $file, $line, $confidence, $callOperator, $phase, $delay, $conditionPath, $scopeMap, $sourceScope, $targetScope)"
                             prepareCommandParameters eventEdgeCommand
                                 [ "$kind", box ""; "$source", box ""; "$target", box ""; "$type", box ""; "$label", box ""; "$file", box ""
                                   "$line", box 0; "$confidence", box ""; "$callOperator", box ""; "$phase", box ""; "$delay", box ""
@@ -3929,9 +3861,7 @@ let private tryIncrementalProjectKnowledgeExport
                                       "$scopeMap", box (edge.scopeMap |> Option.toObj); "$sourceScope", box (edge.sourceScope |> Option.toObj)
                                       "$targetScope", box (edge.targetScope |> Option.toObj) ]
                                 eventEdgeCommand.ExecuteNonQuery() |> ignore
-                            use eventLogicCommand = connection.CreateCommand()
-                            eventLogicCommand.Transaction <- transaction
-                            eventLogicCommand.CommandText <- "INSERT INTO event_logic(event_id, relation_type, subject, scope, phase, source_file, line, details) VALUES ($event, $type, $subject, $scope, $phase, $file, $line, $details)"
+                            use eventLogicCommand = createTxCommand connection transaction "INSERT INTO event_logic(event_id, relation_type, subject, scope, phase, source_file, line, details) VALUES ($event, $type, $subject, $scope, $phase, $file, $line, $details)"
                             prepareCommandParameters eventLogicCommand
                                 [ "$event", box ""; "$type", box ""; "$subject", box ""; "$scope", box ""; "$phase", box ""; "$file", box ""
                                   "$line", box 0; "$details", box "" ]
@@ -3977,9 +3907,7 @@ let private tryIncrementalProjectKnowledgeExport
 
                             // Refresh only the changed template/caller reverse closure.
                             // Unrelated inline facts retain their rows and hashes.
-                            use inlineTemplateCommand = connection.CreateCommand()
-                            inlineTemplateCommand.Transaction <- transaction
-                            inlineTemplateCommand.CommandText <- "INSERT OR REPLACE INTO inline_templates(template_id, logical_path, file, line, content_hash) VALUES ($id, $logical, $file, $line, $hash)"
+                            use inlineTemplateCommand = createTxCommand connection transaction "INSERT OR REPLACE INTO inline_templates(template_id, logical_path, file, line, content_hash) VALUES ($id, $logical, $file, $line, $hash)"
                             prepareCommandParameters inlineTemplateCommand
                                 [ "$id", box ""; "$logical", box ""; "$file", box ""; "$line", box 0; "$hash", box "" ]
                             for template in freshInlineGraph.templates |> Seq.filter (fun template -> affectedInlineTemplates.Contains template.templateId) do
@@ -3987,9 +3915,7 @@ let private tryIncrementalProjectKnowledgeExport
                                     [ "$id", box template.templateId; "$logical", box template.logicalPath; "$file", box template.file
                                       "$line", box template.line; "$hash", box template.contentHash ]
                                 inlineTemplateCommand.ExecuteNonQuery() |> ignore
-                            use inlineParameterCommand = connection.CreateCommand()
-                            inlineParameterCommand.Transaction <- transaction
-                            inlineParameterCommand.CommandText <- "INSERT OR REPLACE INTO inline_parameters(template_id, name, usage_kind, usage_kinds, inferred_type, required, occurrences) VALUES ($id, $name, $kind, $kinds, $inferred, $required, $occurrences)"
+                            use inlineParameterCommand = createTxCommand connection transaction "INSERT OR REPLACE INTO inline_parameters(template_id, name, usage_kind, usage_kinds, inferred_type, required, occurrences) VALUES ($id, $name, $kind, $kinds, $inferred, $required, $occurrences)"
                             prepareCommandParameters inlineParameterCommand
                                 [ "$id", box ""; "$name", box ""; "$kind", box ""; "$kinds", box ""; "$inferred", box ""; "$required", box 0; "$occurrences", box 0 ]
                             for parameter in freshInlineGraph.parameters |> Seq.filter (fun parameter -> affectedInlineTemplates.Contains parameter.templateId) do
@@ -3998,9 +3924,7 @@ let private tryIncrementalProjectKnowledgeExport
                                       "$kinds", box (String.concat "|" parameter.usageKinds); "$inferred", box parameter.inferredType
                                       "$required", box (if parameter.required then 1 else 0); "$occurrences", box parameter.occurrences ]
                                 inlineParameterCommand.ExecuteNonQuery() |> ignore
-                            use inlineInvocationCommand = connection.CreateCommand()
-                            inlineInvocationCommand.Transaction <- transaction
-                            inlineInvocationCommand.CommandText <- "INSERT OR REPLACE INTO inline_invocations(invocation_id, caller_file, caller_line, template_id, enclosing_definition) VALUES ($id, $file, $line, $template, $enclosing)"
+                            use inlineInvocationCommand = createTxCommand connection transaction "INSERT OR REPLACE INTO inline_invocations(invocation_id, caller_file, caller_line, template_id, enclosing_definition) VALUES ($id, $file, $line, $template, $enclosing)"
                             prepareCommandParameters inlineInvocationCommand
                                 [ "$id", box ""; "$file", box ""; "$line", box 0; "$template", box ""; "$enclosing", box "" ]
                             for invocation in freshInlineGraph.invocations |> Seq.filter invocationAffected do
@@ -4008,9 +3932,7 @@ let private tryIncrementalProjectKnowledgeExport
                                     [ "$id", box invocation.invocationId; "$file", box invocation.callerFile; "$line", box invocation.callerLine
                                       "$template", box invocation.templateId; "$enclosing", box (invocation.enclosingDefinition |> Option.toObj) ]
                                 inlineInvocationCommand.ExecuteNonQuery() |> ignore
-                            use inlineArgumentCommand = connection.CreateCommand()
-                            inlineArgumentCommand.Transaction <- transaction
-                            inlineArgumentCommand.CommandText <- "INSERT OR REPLACE INTO inline_arguments(invocation_id, name, raw_value, resolved_value, value_kind) VALUES ($id, $name, $raw, $resolved, $kind)"
+                            use inlineArgumentCommand = createTxCommand connection transaction "INSERT OR REPLACE INTO inline_arguments(invocation_id, name, raw_value, resolved_value, value_kind) VALUES ($id, $name, $raw, $resolved, $kind)"
                             prepareCommandParameters inlineArgumentCommand
                                 [ "$id", box ""; "$name", box ""; "$raw", box ""; "$resolved", box ""; "$kind", box "" ]
                             for argument in freshInlineGraph.arguments |> Seq.filter (fun argument -> affectedFreshInvocationIds.Contains argument.invocationId) do
@@ -4018,9 +3940,7 @@ let private tryIncrementalProjectKnowledgeExport
                                     [ "$id", box argument.invocationId; "$name", box argument.name; "$raw", box argument.rawValue
                                       "$resolved", box argument.resolvedValue; "$kind", box argument.valueKind ]
                                 inlineArgumentCommand.ExecuteNonQuery() |> ignore
-                            use inlineExpansionCommand = connection.CreateCommand()
-                            inlineExpansionCommand.Transaction <- transaction
-                            inlineExpansionCommand.CommandText <- "INSERT OR REPLACE INTO inline_expansions(invocation_id, expanded_symbol_id, entity_type, template_file, caller_file, template_line, generated_line, confidence) VALUES ($id, $symbol, $type, $templateFile, $callerFile, $templateLine, $generatedLine, $confidence)"
+                            use inlineExpansionCommand = createTxCommand connection transaction "INSERT OR REPLACE INTO inline_expansions(invocation_id, expanded_symbol_id, entity_type, template_file, caller_file, template_line, generated_line, confidence) VALUES ($id, $symbol, $type, $templateFile, $callerFile, $templateLine, $generatedLine, $confidence)"
                             prepareCommandParameters inlineExpansionCommand
                                 [ "$id", box ""; "$symbol", box ""; "$type", box ""; "$templateFile", box ""; "$callerFile", box ""; "$templateLine", box 0; "$generatedLine", box 0; "$confidence", box "" ]
                             for expansion in freshInlineGraph.expansions |> Seq.filter (fun expansion -> affectedFreshInvocationIds.Contains expansion.invocationId) do
@@ -4029,9 +3949,7 @@ let private tryIncrementalProjectKnowledgeExport
                                       "$templateFile", box expansion.templateFile; "$callerFile", box expansion.callerFile
                                       "$templateLine", box expansion.templateLine; "$generatedLine", box expansion.generatedLine; "$confidence", box expansion.confidence ]
                                 inlineExpansionCommand.ExecuteNonQuery() |> ignore
-                            use inlineGeneratedReferenceCommand = connection.CreateCommand()
-                            inlineGeneratedReferenceCommand.Transaction <- transaction
-                            inlineGeneratedReferenceCommand.CommandText <- "INSERT OR REPLACE INTO inline_generated_references(invocation_id, reference_kind, expanded_value, template_file, caller_file, template_line, generated_line, confidence) VALUES ($id, $kind, $value, $templateFile, $callerFile, $templateLine, $generatedLine, $confidence)"
+                            use inlineGeneratedReferenceCommand = createTxCommand connection transaction "INSERT OR REPLACE INTO inline_generated_references(invocation_id, reference_kind, expanded_value, template_file, caller_file, template_line, generated_line, confidence) VALUES ($id, $kind, $value, $templateFile, $callerFile, $templateLine, $generatedLine, $confidence)"
                             prepareCommandParameters inlineGeneratedReferenceCommand
                                 [ "$id", box ""; "$kind", box ""; "$value", box ""; "$templateFile", box ""; "$callerFile", box ""; "$templateLine", box 0; "$generatedLine", box 0; "$confidence", box "" ]
                             for reference in freshInlineGraph.generatedReferences |> Seq.filter (fun reference -> affectedFreshInvocationIds.Contains reference.invocationId) do
@@ -4040,9 +3958,7 @@ let private tryIncrementalProjectKnowledgeExport
                                       "$templateFile", box reference.templateFile; "$callerFile", box reference.callerFile
                                       "$templateLine", box reference.templateLine; "$generatedLine", box reference.generatedLine; "$confidence", box reference.confidence ]
                                 inlineGeneratedReferenceCommand.ExecuteNonQuery() |> ignore
-                            use inlineProblemCommand = connection.CreateCommand()
-                            inlineProblemCommand.Transaction <- transaction
-                            inlineProblemCommand.CommandText <- "INSERT OR REPLACE INTO inline_problems(invocation_id, kind, message, line) VALUES ($id, $kind, $message, $line)"
+                            use inlineProblemCommand = createTxCommand connection transaction "INSERT OR REPLACE INTO inline_problems(invocation_id, kind, message, line) VALUES ($id, $kind, $message, $line)"
                             prepareCommandParameters inlineProblemCommand
                                 [ "$id", box ""; "$kind", box ""; "$message", box ""; "$line", box 0 ]
                             for problem in freshInlineGraph.problems |> Seq.filter (fun problem -> affectedFreshInvocationIds.Contains problem.invocationId) do
@@ -4073,15 +3989,9 @@ let private tryIncrementalProjectKnowledgeExport
                                         reader.GetString 5,
                                         reader.GetString 6)
                                 rows |> Seq.toList
-                            use stackCommand = connection.CreateCommand()
-                            stackCommand.Transaction <- transaction
-                            stackCommand.CommandText <- "INSERT INTO definition_stacks(entity_type, symbol_id, resolution) VALUES ($type, $symbol, $resolution) RETURNING id"
-                            use candidateCommand = connection.CreateCommand()
-                            candidateCommand.Transaction <- transaction
-                            candidateCommand.CommandText <- "INSERT INTO stack_candidates(stack_id, definition_id, is_active, candidate_order, origin, logical_path, override_strategy) VALUES ($stack, $definition, $active, $order, $origin, $logical, $strategy)"
-                            use unresolvedCommand = connection.CreateCommand()
-                            unresolvedCommand.Transaction <- transaction
-                            unresolvedCommand.CommandText <- "INSERT INTO unresolved(kind, entity_type, symbol_id, resolution, message) VALUES ('definition_resolution', $type, $symbol, $resolution, 'The effective definition requires override-mode or ambiguity review.')"
+                            use stackCommand = createTxCommand connection transaction "INSERT INTO definition_stacks(entity_type, symbol_id, resolution) VALUES ($type, $symbol, $resolution) RETURNING id"
+                            use candidateCommand = createTxCommand connection transaction "INSERT INTO stack_candidates(stack_id, definition_id, is_active, candidate_order, origin, logical_path, override_strategy) VALUES ($stack, $definition, $active, $order, $origin, $logical, $strategy)"
+                            use unresolvedCommand = createTxCommand connection transaction "INSERT INTO unresolved(kind, entity_type, symbol_id, resolution, message) VALUES ('definition_resolution', $type, $symbol, $resolution, 'The effective definition requires override-mode or ambiguity review.')"
                             for _, values in affectedDefinitionRows |> Seq.groupBy (fun (_, entityType, symbolId, _, _, _, _) -> entityType.ToLowerInvariant(), symbolId.ToLowerInvariant()) do
                                 let items = values |> Seq.toList
                                 if items.Length > 1 then
@@ -4117,34 +4027,22 @@ let private tryIncrementalProjectKnowledgeExport
                                         unresolvedCommand.ExecuteNonQuery() |> ignore
 
                             let affectedDomains =
-                                use command = connection.CreateCommand()
-                                command.Transaction <- transaction
-                                command.CommandText <- "SELECT domain FROM affected_domains ORDER BY domain"
+                                use command = createTxCommand connection transaction "SELECT domain FROM affected_domains ORDER BY domain"
                                 use reader = command.ExecuteReader()
                                 let values = ResizeArray<string>()
                                 while reader.Read() do values.Add(reader.GetString 0)
                                 values |> Seq.toList
-                            use deleteDomainCommand = connection.CreateCommand()
-                            deleteDomainCommand.Transaction <- transaction
-                            deleteDomainCommand.CommandText <- "DELETE FROM domains WHERE id = $domain"
-                            use deleteArchetypesCommand = connection.CreateCommand()
-                            deleteArchetypesCommand.Transaction <- transaction
-                            deleteArchetypesCommand.CommandText <- "DELETE FROM archetypes WHERE domain = $domain"
-                            use insertDomainCommand = connection.CreateCommand()
-                            insertDomainCommand.Transaction <- transaction
-                            insertDomainCommand.CommandText <- "INSERT INTO domains(id, definition_count, workspace_count, vanilla_count, entity_types_json, directories_json) VALUES ($id, $count, $workspace, $vanilla, $types, $directories)"
-                            use insertArchetypeCommand = connection.CreateCommand()
-                            insertArchetypeCommand.Transaction <- transaction
-                            insertArchetypeCommand.CommandText <- "INSERT OR IGNORE INTO archetypes(definition_id, domain, origin, rank, role) VALUES ($definition, $domain, $origin, $rank, $role)"
+                            use deleteDomainCommand = createTxCommand connection transaction "DELETE FROM domains WHERE id = $domain"
+                            use deleteArchetypesCommand = createTxCommand connection transaction "DELETE FROM archetypes WHERE domain = $domain"
+                            use insertDomainCommand = createTxCommand connection transaction "INSERT INTO domains(id, definition_count, workspace_count, vanilla_count, entity_types_json, directories_json) VALUES ($id, $count, $workspace, $vanilla, $types, $directories)"
+                            use insertArchetypeCommand = createTxCommand connection transaction "INSERT OR IGNORE INTO archetypes(definition_id, domain, origin, rank, role) VALUES ($definition, $domain, $origin, $rank, $role)"
                             for domain in affectedDomains do
                                 setCommandParameters deleteDomainCommand [ "$domain", box domain ]
                                 deleteDomainCommand.ExecuteNonQuery() |> ignore
                                 setCommandParameters deleteArchetypesCommand [ "$domain", box domain ]
                                 deleteArchetypesCommand.ExecuteNonQuery() |> ignore
                                 let domainDefinitions =
-                                    use command = connection.CreateCommand()
-                                    command.Transaction <- transaction
-                                    command.CommandText <- "SELECT id, entity_type, logical_path, origin FROM definitions WHERE domain = $domain ORDER BY entity_type, symbol_id, origin, file_path, line"
+                                    use command = createTxCommand connection transaction "SELECT id, entity_type, logical_path, origin FROM definitions WHERE domain = $domain ORDER BY entity_type, symbol_id, origin, file_path, line"
                                     addParameter command "$domain" (box domain)
                                     use reader = command.ExecuteReader()
                                     let rows = ResizeArray<int64 * string * string * string>()
@@ -4152,9 +4050,7 @@ let private tryIncrementalProjectKnowledgeExport
                                         rows.Add(reader.GetInt64 0, reader.GetString 1, reader.GetString 2, reader.GetString 3)
                                     rows |> Seq.toList
                                 let topologyFileCount =
-                                    use command = connection.CreateCommand()
-                                    command.Transaction <- transaction
-                                    command.CommandText <- "SELECT count(*) FROM files WHERE domain = $domain"
+                                    use command = createTxCommand connection transaction "SELECT count(*) FROM files WHERE domain = $domain"
                                     addParameter command "$domain" (box domain)
                                     Convert.ToInt32(command.ExecuteScalar())
                                 if not domainDefinitions.IsEmpty || topologyFileCount > 0 then
@@ -4207,9 +4103,7 @@ let private tryIncrementalProjectKnowledgeExport
                             if oldTopologyTruncated || freshTopology.truncated then
                                 warnings.Add("Topology and event relationships are partial because the configured export limits were reached.")
                             let upsertMetadata key value =
-                                use command = connection.CreateCommand()
-                                command.Transaction <- transaction
-                                command.CommandText <- "INSERT INTO metadata(key, value) VALUES ($key, $value) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+                                use command = createTxCommand connection transaction "INSERT INTO metadata(key, value) VALUES ($key, $value) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
                                 addParameter command "$key" (box key)
                                 addParameter command "$value" (box value)
                                 command.ExecuteNonQuery() |> ignore
@@ -4227,14 +4121,10 @@ let private tryIncrementalProjectKnowledgeExport
                             upsertMetadata "warnings" (JsonValue.Array(warnings |> Seq.map JsonValue.String |> Seq.toArray).ToString(JsonSaveOptions.DisableFormatting))
 
                             let scalarCount sql =
-                                use command = connection.CreateCommand()
-                                command.Transaction <- transaction
-                                command.CommandText <- sql
+                                use command = createTxCommand connection transaction sql
                                 Convert.ToInt32(command.ExecuteScalar())
                             let groupedCounts sql =
-                                use command = connection.CreateCommand()
-                                command.Transaction <- transaction
-                                command.CommandText <- sql
+                                use command = createTxCommand connection transaction sql
                                 use reader = command.ExecuteReader()
                                 let values = ResizeArray<string * int>()
                                 while reader.Read() do
@@ -4300,8 +4190,7 @@ let private tryIncrementalProjectKnowledgeExport
                                 upsertMetadata (incrementalFingerprintMetadataKey file) fingerprints.[file]
                             transaction.Commit()
                             let compactDomains =
-                                use command = connection.CreateCommand()
-                                command.CommandText <- "SELECT id, definition_count, workspace_count, vanilla_count, entity_types_json FROM domains ORDER BY id"
+                                use command = createCommand connection "SELECT id, definition_count, workspace_count, vanilla_count, entity_types_json FROM domains ORDER BY id"
                                 use reader = command.ExecuteReader()
                                 let values = ResizeArray<JsonValue>()
                                 while reader.Read() do

@@ -72,6 +72,25 @@ export function stripLineComment(line: string): string {
     return line;
 }
 
+/** Brace delta for one line that may start inside a double-quoted string. */
+export function scanBraceLine(line: string, inQuote: boolean): { delta: number; inQuote: boolean } {
+    let quoted = inQuote;
+    let delta = 0;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i]!;
+        if (quoted) {
+            if (ch === '\\') i++;
+            else if (ch === '"') quoted = false;
+            continue;
+        }
+        if (ch === '#') break;
+        if (ch === '"') quoted = true;
+        else if (ch === '{') delta++;
+        else if (ch === '}') delta--;
+    }
+    return { delta, inQuote: quoted };
+}
+
 /**
  * Fields documented inside the usage block of one script-documentation entry.
  * Only depth-1 keys of the first "= { ... }" block are considered, and scope

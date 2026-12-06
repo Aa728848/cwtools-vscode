@@ -26,69 +26,12 @@
     --shadow: var(--vscode-widget-shadow);
 }
 
-* {
-    box-sizing: border-box;
-}
-
-html,
-body {
-    height: 100%;
-    margin: 0;
-    overflow: hidden;
-}
-
-body {
-    background: var(--bg-primary);
-    color: var(--text-primary);
-    font-family: var(--vscode-font-family, "Segoe UI", sans-serif);
-    font-size: var(--vscode-font-size, 13px);
-}
-
-button,
-select,
-input {
-    font: inherit;
-}
-
-button,
-select {
-    color: inherit;
-}
-
-button {
-    cursor: pointer;
-}
-
-button:disabled {
-    cursor: default;
-    opacity: 0.45;
-}
-
 button:focus-visible,
 select:focus-visible,
 input:focus-visible,
 #viewport:focus-visible {
     outline: 1px solid var(--accent);
     outline-offset: 1px;
-}
-
-svg {
-    fill: none;
-    height: 15px;
-    stroke: currentColor;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    stroke-width: 1.8;
-    width: 15px;
-}
-
-.hidden,
-[hidden] {
-    display: none !important;
-}
-
-body:not(.is-edit-mode) .edit-only {
-    display: none !important;
 }
 
 /* ── Application header ─────────────────────────────────────── */
@@ -129,23 +72,6 @@ body.single-scenario #app-header {
     min-width: 0;
 }
 
-.app-kicker {
-    color: var(--text-muted);
-    font-size: 9px;
-    font-weight: 700;
-    letter-spacing: 0.11em;
-    line-height: 1.2;
-}
-
-#title {
-    font-size: 12px;
-    font-weight: 600;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
 .scenario-picker {
     gap: 7px;
     min-width: 0;
@@ -177,79 +103,10 @@ body.single-scenario #app-header {
     padding: 2px;
 }
 
-.segmented-control button {
-    align-items: center;
-    background: transparent;
-    border: 0;
-    border-radius: 3px;
-    color: var(--text-secondary);
-    display: inline-flex;
-    gap: 5px;
-    height: 26px;
-    padding: 0 9px;
-}
-
-.segmented-control button:hover {
-    background: var(--hover-bg);
-    color: var(--text-primary);
-}
-
-.segmented-control button.active {
-    background: var(--accent-bg);
-    color: var(--accent-fg);
-}
-
 #document-actions {
     gap: 4px;
     justify-content: flex-end;
     min-width: 0;
-}
-
-.icon-button,
-.text-button,
-.toggle-button,
-.button-secondary,
-.button-primary {
-    align-items: center;
-    border: 1px solid transparent;
-    border-radius: 4px;
-    display: inline-flex;
-    gap: 6px;
-    height: 28px;
-    justify-content: center;
-    padding: 0 8px;
-    white-space: nowrap;
-}
-
-.icon-button,
-.text-button,
-.toggle-button,
-.button-secondary {
-    background: transparent;
-    color: var(--text-secondary);
-}
-
-.icon-button {
-    padding: 0;
-    width: 28px;
-}
-
-.icon-button:hover:not(:disabled),
-.text-button:hover:not(:disabled),
-.toggle-button:hover:not(:disabled),
-.button-secondary:hover:not(:disabled) {
-    background: var(--hover-bg);
-    border-color: var(--border-subtle);
-    color: var(--text-primary);
-}
-
-.button-primary {
-    background: var(--button-bg);
-    color: var(--button-fg);
-}
-
-.button-primary:hover:not(:disabled) {
-    background: var(--button-hover);
 }
 
 .toolbar-divider {
@@ -261,29 +118,6 @@ body.single-scenario #app-header {
     width: 1px;
 }
 
-.status-pill {
-    align-items: center;
-    color: var(--text-muted);
-    display: inline-flex;
-    font-size: 11px;
-    gap: 5px;
-    margin: 0 4px;
-    min-width: 56px;
-    white-space: nowrap;
-}
-
-.status-pill::before {
-    background: currentColor;
-    border-radius: 50%;
-    content: "";
-    height: 6px;
-    width: 6px;
-}
-
-.status-pill[data-state="modified"] {
-    color: var(--vscode-gitDecoration-modifiedResourceForeground);
-}
-
 .status-pill[data-state="applying"],
 .status-pill[data-state="stale"] {
     color: var(--vscode-progressBar-background);
@@ -291,10 +125,6 @@ body.single-scenario #app-header {
 
 .status-pill[data-state="readonly"] {
     color: var(--warning);
-}
-
-.status-pill[data-state="error"] {
-    color: var(--danger);
 }
 
 /* ── Workshop banner ────────────────────────────────────────── */
@@ -325,14 +155,6 @@ body.single-scenario #app-header {
 }
 
 /* ── Main scene ─────────────────────────────────────────────── */
-
-#main-layout {
-    display: flex;
-    height: calc(100vh - 52px);
-    min-height: 0;
-    overflow: hidden;
-    position: relative;
-}
 
 body.workshop #main-layout {
     height: calc(100vh - 52px - 33px);
@@ -370,16 +192,6 @@ body.workshop #main-layout {
     width: 100%;
 }
 
-.floating-card {
-    backdrop-filter: blur(10px);
-    background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
-    border: 1px solid var(--border-subtle);
-    border-radius: 7px;
-    box-shadow: 0 4px 18px var(--shadow);
-    position: absolute;
-    z-index: 20;
-}
-
 #view-toolbar {
     gap: 3px;
     left: 12px;
@@ -387,23 +199,6 @@ body.workshop #main-layout {
     overflow-x: auto;
     padding: 5px;
     top: 12px;
-}
-
-#view-toolbar button.active {
-    background: var(--accent-bg);
-    border-color: var(--accent);
-    color: var(--accent-fg);
-}
-
-.zoom-group {
-    gap: 2px;
-}
-
-#zoom-level {
-    color: var(--text-secondary);
-    font-size: 11px;
-    min-width: 44px;
-    text-align: center;
 }
 
 #interaction-hint {
@@ -416,12 +211,6 @@ body.workshop #main-layout {
     left: 12px;
     max-width: calc(100% - 24px);
     padding: 7px 10px;
-}
-
-#interaction-hint span:not(:last-child)::after {
-    color: var(--border-subtle);
-    content: "·";
-    margin-left: 14px;
 }
 
 #random-lanes-note {
@@ -534,22 +323,11 @@ body.workshop #main-layout {
     z-index: 30;
 }
 
-body.inspector-collapsed #side-panel {
-    display: none;
-}
-
 #inspector-header {
     border-bottom: 1px solid var(--border-subtle);
     justify-content: space-between;
     min-height: 52px;
     padding: 8px 10px 8px 14px;
-}
-
-#inspector-header > div {
-    align-items: flex-start;
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
 }
 
 #selection-title {

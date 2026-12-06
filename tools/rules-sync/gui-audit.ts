@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { scanBraceLine, stripLineComment } from './optional-fields';
 
 // Audits vanilla Stellaris interface/**/*.gui against config/interface/gui_types.cwt
 // and tracks named controls in key diplomacy / mod-customizable event windows so
@@ -146,42 +147,6 @@ function walkGuiFiles(dir: string): string[] {
         }
     }
     return results.sort((a, b) => a.localeCompare(b));
-}
-
-function stripLineComment(line: string): string {
-    let quote: string | undefined;
-    for (let i = 0; i < line.length; i++) {
-        const ch = line[i]!;
-        if (quote) {
-            if (ch === '\\') i++;
-            else if (ch === quote) quote = undefined;
-            continue;
-        }
-        if (ch === '"' || ch === "'") {
-            quote = ch;
-            continue;
-        }
-        if (ch === '#') return line.slice(0, i);
-    }
-    return line;
-}
-
-function scanBraceLine(line: string, inQuote: boolean): { delta: number; inQuote: boolean } {
-    let quoted = inQuote;
-    let delta = 0;
-    for (let i = 0; i < line.length; i++) {
-        const ch = line[i]!;
-        if (quoted) {
-            if (ch === '\\') i++;
-            else if (ch === '"') quoted = false;
-            continue;
-        }
-        if (ch === '#') break;
-        if (ch === '"') quoted = true;
-        else if (ch === '{') delta++;
-        else if (ch === '}') delta--;
-    }
-    return { delta, inQuote: quoted };
 }
 
 export interface GuiCwtCoverage {

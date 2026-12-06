@@ -8,34 +8,6 @@ export interface ConfiguredGameRoot {
 	root: string;
 }
 
-let configuredGlobalStoragePath = '';
-let configuredExtensionPath = '';
-let configuredAdditionalReadableRoots: string[] = [];
-
-export function configureSandboxStorage(options: {
-	globalStoragePath?: string;
-	extensionPath?: string;
-	additionalReadableRoots?: string[];
-}): void {
-	if (options.globalStoragePath !== undefined) {
-		configuredGlobalStoragePath = options.globalStoragePath ? path.resolve(options.globalStoragePath) : '';
-	}
-	if (options.extensionPath !== undefined) {
-		configuredExtensionPath = options.extensionPath ? path.resolve(options.extensionPath) : '';
-	}
-	if (options.additionalReadableRoots !== undefined) {
-		configuredAdditionalReadableRoots = options.additionalReadableRoots
-			.map(r => (r?.trim() ? path.resolve(r.trim()) : ''))
-			.filter(Boolean);
-	}
-}
-
-export function resetSandboxStorageForTesting(): void {
-	configuredGlobalStoragePath = '';
-	configuredExtensionPath = '';
-	configuredAdditionalReadableRoots = [];
-}
-
 export function getConfiguredCustomRulesFolder(): string | undefined {
 	const config = vscode.workspace.getConfiguration('stellarisLanguageServices');
 	const custom = config.get<string>('rules_folder')?.trim();
@@ -88,46 +60,6 @@ export function getParadoxUserDataRoots(
 		}
 	}
 	return unique;
-}
-
-export function getAuxiliaryReadableRoots(): string[] {
-	const roots = new Set<string>();
-	const add = (candidate: string | undefined) => {
-		if (!candidate?.trim()) return;
-		const resolved = path.resolve(candidate);
-		const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-		if (![...roots].some(existing => (process.platform === 'win32' ? existing.toLowerCase() : existing) === key)) {
-			roots.add(resolved);
-		}
-	};
-
-	if (configuredGlobalStoragePath) {
-		add(configuredGlobalStoragePath);
-	}
-	if (configuredExtensionPath) {
-		add(configuredExtensionPath);
-	} else {
-		const ext = vscode.extensions?.getExtension?.('ForeverSkywalker.foreverskywalker-stellaris-cwtools')
-			?? vscode.extensions?.getExtension?.('foreverskywalker.foreverskywalker-stellaris-cwtools');
-		if (ext?.extensionPath) {
-			add(ext.extensionPath);
-		}
-	}
-
-	const customRules = getConfiguredCustomRulesFolder();
-	if (customRules) {
-		add(customRules);
-	}
-
-	for (const root of configuredAdditionalReadableRoots) {
-		add(root);
-	}
-
-	for (const paradoxRoot of getParadoxUserDataRoots()) {
-		add(paradoxRoot);
-	}
-
-	return [...roots].sort((a, b) => a.localeCompare(b));
 }
 
 /** Game data roots explicitly selected by the user in extension settings. */

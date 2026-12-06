@@ -348,39 +348,6 @@ export function parseFieldPath(path: Array<string | number>): FieldPathSegment[]
     });
 }
 
-export function getByFieldPath(root: unknown, rawPath: Array<string | number>): unknown {
-    let current: unknown = root;
-    for (const segment of parseFieldPath(rawPath)) {
-        if (current === undefined || current === null) return undefined;
-        current = (current as Record<string, unknown>)[String(segment)];
-    }
-    return current;
-}
-
-export function setByFieldPath(root: unknown, rawPath: Array<string | number>, value: unknown): boolean {
-    const path = parseFieldPath(rawPath);
-    if (path.length === 0) return false;
-    let current = root as Record<string, unknown>;
-    for (let i = 0; i < path.length - 1; i++) {
-        const segment = path[i]!;
-        let next = current[String(segment)] as Record<string, unknown> | undefined;
-        if (next === undefined || next === null) {
-            next = typeof path[i + 1] === 'number' ? [] as unknown as Record<string, unknown> : {};
-            current[String(segment)] = next;
-        }
-        current = next;
-    }
-    const last = path[path.length - 1]!;
-    current[String(last)] = value;
-    return true;
-}
-
-export function findEditableSpan(value: unknown): Span | undefined {
-    if (isAnimatedValue(value as Scalar)) return (value as AnimatedValue).span;
-    if (isRange(value as Scalar)) return (value as Range).span;
-    return undefined;
-}
-
 export function serializeFieldValue(value: unknown, numberStyle?: NumberStyle, forceQuote = false): string | undefined {
     if (isAnimatedValue(value as Scalar) || isRange(value as Scalar)) {
         return serializeScalar(value as Scalar);

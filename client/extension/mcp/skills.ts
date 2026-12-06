@@ -276,39 +276,6 @@ export function listSkills(roots: SkillLookupRoots, domain?: AgentRuntimeDomain)
         .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/**
- * Cheap change-detection signature over every skill root: child directory
- * names plus each SKILL.md's mtime/size (stat only, no file reads). Unlike a
- * signature over already-known skill files, this also sees pure additions and
- * removals, so a freshly saved skill invalidates cached index hashes.
- */
-export function skillsDirectorySignature(roots: SkillLookupRoots): string {
-    const parts: string[] = [];
-    for (const root of skillRootDirs(roots)) {
-        let entries: fs.Dirent[];
-        try {
-            entries = fs.readdirSync(root.dir, { withFileTypes: true });
-        } catch {
-            parts.push(`${root.dir}=<absent>`);
-            continue;
-        }
-        const childSigs = entries
-            .filter(entry => entry.isDirectory())
-            .map(entry => entry.name)
-            .sort()
-            .map(name => {
-                try {
-                    const stat = fs.statSync(path.join(root.dir, name, 'SKILL.md'));
-                    return `${name}:${stat.mtimeMs}:${stat.size}`;
-                } catch {
-                    return `${name}:none`;
-                }
-            });
-        parts.push(`${root.dir}=[${childSigs.join(',')}]`);
-    }
-    return parts.join('|');
-}
-
 export function buildSkillIndexPrompt(roots: SkillLookupRoots, domain?: AgentRuntimeDomain): string {
     const skills = listSkills(roots, domain);
     if (skills.length === 0) return '';
@@ -333,22 +300,6 @@ export function buildSkillIndexPrompt(roots: SkillLookupRoots, domain?: AgentRun
         'Skill bodies are not embedded in the system prompt. When a skill is relevant, load `run_skill` through `select_tools` if needed, call it with the exact skill name, then follow the returned SKILL.md instructions. When the user asks to create or update a reusable skill, load `save_skill` through `select_tools` if needed and call `save_skill` (`scope="project"` or `scope="user"`) instead of writing `SKILL.md` or experience files with `write_file`/`edit_file`.',
         body,
     ].join('\n');
-}
-
-/**
- * Wrap a loaded SKILL.md body for a `/skill` turn. The model-facing shape matches
- * the `run_skill` tool result so the same skill reads identically whichever
- * surface loaded it: a `<skill name=...>` block plus an optional
- * `<skill-arguments>` block holding the slash arguments as JSON text.
- *
- * The name and body come from an untrusted SKILL.md; callers pass values that
- * already went through `loadSkill` (bounded by `SKILL_BODY_CHAR_LIMIT`).
- */
-export function buildSkillSlashTurnBody(name: string, content: string, argumentsText = ''): string {
-    const argumentBlock = argumentsText.trim()
-        ? `\n\n<skill-arguments>\n${JSON.stringify(argumentsText, null, 2)}\n</skill-arguments>`
-        : '';
-    return `<skill name="${name}">\n${content}\n</skill>${argumentBlock}`;
 }
 
 export function loadSkill(

@@ -169,12 +169,3 @@ export function isGuiVisualEvidence(value: unknown, dataImages = false): value i
     if (value.metrics !== undefined && !isGuiVisualMetrics(value.metrics)) return false;
     return value.status === 'after_only' || (value.before !== undefined && value.diff !== undefined && value.metrics !== undefined);
 }
-
-export const isGuiVisualCaptureRequest = (value: unknown): boolean => {
-    if (!isRecord(value)) return false;
-    return typeof value.requestId === 'string' && value.requestId.length > 0 && value.requestId.length <= 160
-        && typeof value.runId === 'string' && value.runId.length > 0 && value.runId.length <= 160
-        && typeof value.file === 'string' && value.file.length > 0 && value.file.length <= 4096
-        && Number.isInteger(value.round) && Number(value.round) >= 0 && Number(value.round) <= GUI_VISUAL_MAX_REVIEW_ROUNDS
-        && (value.before === undefined || isGuiVisualCapture(value.before));
-};

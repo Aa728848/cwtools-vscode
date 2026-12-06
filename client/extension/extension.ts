@@ -64,7 +64,6 @@ import { QuickPickSelectionGuard } from './quickPickSelectionGuard';
 import { getDefaultLocalisationLanguagesForUiLocale } from './localisationLanguagePreference';
 import { handleVanillaCacheGenerated } from './vanillaCacheLifecycle';
 import { parseWorkshopContentAppId, getGameIdForWorkshopAppId } from './workshopDetection';
-import { configureSandboxStorage } from './configuredGameRoots';
 import { assessRemoteHost, serverFolderMapping, type RemoteHostAssessment } from './remoteHost';
 import { classifyWorkspaceRoot, inferGameIdFromWorkspace, hasWorkspaceModDescriptor, workspaceHasParadoxStructure as workspaceHasParadoxStructureDetect } from './workspaceGameDetection';
 import { LspFeaturePriorityGate } from './lspFeaturePriority';
@@ -1007,11 +1006,6 @@ function resolvePackagedServerExecutable(context: ExtensionContext): string {
 }
 
 export async function activate(context: ExtensionContext) {
-	configureSandboxStorage({
-		globalStoragePath: context.globalStorageUri.fsPath,
-		extensionPath: context.extensionPath,
-	});
-
 	await migrateLegacyPublisherGlobalStorage(context).catch((e) =>
 		ErrorReporter.warn('Extension', 'Failed to migrate legacy publisher globalStorage', e)
 	);

@@ -5,6 +5,7 @@
 
 const vscode = acquireVsCodeApi();
 import { svgIcon } from './svgIcons';
+import { escapeHtml } from './webviewDom';
 const locale = (document.documentElement.lang || navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-cn' : 'en';
 const isZh = locale === 'zh-cn';
 function tr(en: string, zh: string): string {
@@ -262,16 +263,6 @@ function persistViewState(): void {
 function getLoc(key: string | undefined, fallback: string = ''): string {
     if (!key) return fallback;
     return locDict[key] || fallback || key;
-}
-
-function escapeHtml(value: unknown): string {
-    return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
-        '&': '&amp;',
-        '<': '&lt;',
-        '>': '&gt;',
-        '"': '&quot;',
-        "'": '&#39;',
-    }[ch]!));
 }
 
 function orbitToRenderRadius(radius: number): number {

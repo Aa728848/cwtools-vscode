@@ -17,6 +17,7 @@ import cytoscape from 'cytoscape';
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore -- cytoscape-elk has no TS declarations
 import elk from 'cytoscape-elk';
+import { escapeHtml, truncateText } from './webviewDom';
 
 cytoscape.use(elk);
 
@@ -294,21 +295,6 @@ const expandedRelationDirections = new Set<'incoming' | 'outgoing'>();
 
 const primaryEdgeTypes = new Set<EventEdge['edgeType']>(['effect', 'trigger', 'definition_effect', 'sequence']);
 const implicitEdgeTypes = new Set<EventEdge['edgeType']>(['mtth_condition', 'definition', 'definition_trigger']);
-
-function escapeHtml(value: unknown): string {
-    return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
-        '&': '&amp;',
-        '<': '&lt;',
-        '>': '&gt;',
-        '"': '&quot;',
-        "'": '&#39;',
-    }[ch] ?? ch));
-}
-
-function truncateText(value: string | undefined, maxLength: number): string {
-    if (!value) return '';
-    return value.length > maxLength ? `${value.slice(0, maxLength - 1)}…` : value;
-}
 
 function formatNodeLabel(node: EventNode): string {
     const id = truncateText(node.id, 34);

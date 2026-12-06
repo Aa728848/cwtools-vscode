@@ -278,6 +278,54 @@ export function registerVanillaCompare(context: vs.ExtensionContext): void {
     );
     refreshActiveComparisonContext();
 
+    const resolveVanillaBlockMatch = async (
+        uri: vs.Uri,
+        modBlock: PdxBlock | null,
+        startLine: number | undefined,
+        key: string | undefined,
+        onShader: () => void,
+    ) => {
+        const doc = await vs.workspace.openTextDocument(uri);
+        const ext = path.extname(doc.uri.fsPath).toLowerCase();
+        if (ext === '.shader' || ext === '.fxh') {
+            onShader();
+            return null;
+        }
+
+        const vanillaRoot = getGamePath(doc.languageId);
+        if (!vanillaRoot) {
+            vs.window.showWarningMessage(tr('The vanilla game path is not configured. Configure stellarisLanguageServices.cache.* in settings.', '未配置原版游戏路径，请在设置中配置 stellarisLanguageServices.cache.*'));
+            return null;
+        }
+
+        const definitionTypes = await getSemanticDefinitionTypes();
+        const resolvedBlock = modBlock
+            ?? findTopLevelBlocks(doc.getText(), doc.uri.fsPath, definitionTypes)
+                .find(b => b.startLine === startLine && b.key === key)
+            ?? null;
+        if (!resolvedBlock) return null;
+
+        let relDir = normalizeParadoxRelativeDir(path.dirname(uri.fsPath));
+        if (!relDir) {
+            relDir = path.dirname(vs.workspace.asRelativePath(uri, false));
+        }
+
+        const vanillaIndex = await buildVanillaBlockIndex(vanillaRoot, relDir, definitionTypes, ext);
+        const identity = blockIdentity(resolvedBlock);
+        if (!identity) {
+            vs.window.showInformationMessage(tr('Could not determine a unique identifier for the current block (missing id or name).', '无法确定当前代码块的唯一标识（缺少 id 或 name）'));
+            return null;
+        }
+
+        const match = vanillaIndex.get(identity);
+        if (!match) {
+            vs.window.showInformationMessage(tr(`No matching block was found in vanilla: ${identity}`, `原版中未找到代码块: ${identity}`));
+            return null;
+        }
+
+        return { doc, modBlock: resolvedBlock, identity, match };
+    };
+
     // ── Command: Block-level diff (right-click context menu) ──────────────
     context.subscriptions.push(
         vs.commands.registerCommand('cwtools.vanillaCompare.diff',
@@ -326,51 +374,12 @@ export function registerVanillaCompare(context: vs.ExtensionContext): void {
                     key = modBlock.key;
                 }
 
-                const doc = await vs.workspace.openTextDocument(uri);
-                const langId = doc.languageId;
-                const ext = path.extname(doc.uri.fsPath).toLowerCase();
-                
-                const isShader = ext === '.shader' || ext === '.fxh';
-                if (isShader) {
+                const resolved = await resolveVanillaBlockMatch(uri, modBlock, startLine, key, () => {
                     vs.window.showInformationMessage(tr('Shader files do not support block-level comparison. Opening a full file comparison instead.', 'Shader 文件不支持块级对比，已自动为您打开文件级全量对比'));
                     vs.commands.executeCommand('cwtools.vanillaCompare.fileDiff');
-                    return;
-                }
-
-                const vanillaRoot = getGamePath(langId);
-                if (!vanillaRoot) {
-                    vs.window.showWarningMessage(tr('The vanilla game path is not configured. Configure stellarisLanguageServices.cache.* in settings.', '未配置原版游戏路径，请在设置中配置 stellarisLanguageServices.cache.*'));
-                    return;
-                }
-
-                const definitionTypes = await getSemanticDefinitionTypes();
-
-                if (!modBlock) {
-                    const blocks = findTopLevelBlocks(doc.getText(), doc.uri.fsPath, definitionTypes);
-                    modBlock = blocks.find(b => b.startLine === startLine && b.key === key) ?? null;
-                }
-                if (!modBlock) return;
-
-                let relDir = normalizeParadoxRelativeDir(path.dirname(uri.fsPath));
-                if (!relDir) {
-                    const relPath = vs.workspace.asRelativePath(uri, false);
-                    relDir = path.dirname(relPath);
-                }
-
-                // Build vanilla block index for the directory
-                const vanillaIndex = await buildVanillaBlockIndex(vanillaRoot, relDir, definitionTypes, ext);
-                const identity = blockIdentity(modBlock);
-                if (!identity) {
-                    vs.window.showInformationMessage(tr('Could not determine a unique identifier for the current block (missing id or name).', '无法确定当前代码块的唯一标识（缺少 id 或 name）'));
-                    return;
-                }
-
-                const match = vanillaIndex.get(identity);
-
-                if (!match) {
-                    vs.window.showInformationMessage(tr(`No matching block was found in vanilla: ${identity}`, `原版中未找到代码块: ${identity}`));
-                    return;
-                }
+                });
+                if (!resolved) return;
+                const { identity, match } = resolved;
 
                 // Write vanilla block content to a temp file (left / read-only side)
                 const tmpDir = path.join(os.tmpdir(), 'cwtools-vanilla-compare');
@@ -551,50 +560,13 @@ export function registerVanillaCompare(context: vs.ExtensionContext): void {
                     key = modBlock.key;
                 }
 
-                const doc = await vs.workspace.openTextDocument(uri);
-                const langId = doc.languageId;
-                const ext = path.extname(doc.uri.fsPath).toLowerCase();
-
-                const isShader = ext === '.shader' || ext === '.fxh';
-                if (isShader) {
+                const resolved = await resolveVanillaBlockMatch(uri, modBlock, startLine, key, () => {
                     vs.window.showWarningMessage(tr('Shader files do not support block-level migration.', 'Shader 文件不支持块级迁移'));
-                    return;
-                }
+                });
+                if (!resolved) return;
+                const { doc, modBlock: resolvedBlock, identity, match } = resolved;
 
-                const vanillaRoot = getGamePath(langId);
-                if (!vanillaRoot) {
-                    vs.window.showWarningMessage(tr('The vanilla game path is not configured. Configure stellarisLanguageServices.cache.* in settings.', '未配置原版游戏路径，请在设置中配置 stellarisLanguageServices.cache.*'));
-                    return;
-                }
-
-                const definitionTypes = await getSemanticDefinitionTypes();
-
-                if (!modBlock) {
-                    const blocks = findTopLevelBlocks(doc.getText(), doc.uri.fsPath, definitionTypes);
-                    modBlock = blocks.find(b => b.startLine === startLine && b.key === key) ?? null;
-                }
-                if (!modBlock) return;
-
-                let relDir = normalizeParadoxRelativeDir(path.dirname(uri.fsPath));
-                if (!relDir) {
-                    const relPath = vs.workspace.asRelativePath(uri, false);
-                    relDir = path.dirname(relPath);
-                }
-
-                const vanillaIndex = await buildVanillaBlockIndex(vanillaRoot, relDir, definitionTypes, ext);
-                const identity = blockIdentity(modBlock);
-                if (!identity) {
-                    vs.window.showInformationMessage(tr('Could not determine a unique identifier for the current block (missing id or name).', '无法确定当前代码块的唯一标识（缺少 id 或 name）'));
-                    return;
-                }
-
-                const match = vanillaIndex.get(identity);
-                if (!match) {
-                    vs.window.showInformationMessage(tr(`No matching block was found in vanilla: ${identity}`, `原版中未找到代码块: ${identity}`));
-                    return;
-                }
-
-                if (modBlock.content === match.block.content) {
+                if (resolvedBlock.content === match.block.content) {
                     vs.window.showInformationMessage(tr('The current block already matches vanilla.', '当前代码块已与原版内容一致'));
                     return;
                 }

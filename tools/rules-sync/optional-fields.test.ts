@@ -7,6 +7,7 @@ import {
     documentedOptionalFields,
     isRequiredCardinality,
     parseAliasVariants,
+    scanBraceLine,
     stripLineComment,
 } from './optional-fields';
 
@@ -165,6 +166,62 @@ describe('Stellaris rules optional-field contract', () => {
             const trailing = str(plainAlpha, 0, 12);
             expect(stripLineComment(`${quoted} # ${trailing}`)).to.equal(`${quoted} `);
             expect(stripLineComment(quoted)).to.equal(quoted);
+        }
+    });
+
+    it('[INV-14c] scanBraceLine ignores braces inside quotes/comments and tracks multi-line quote parity', () => {
+        let state = 0x14c014c0 >>> 0;
+        const next = (): number => {
+            state = (state + 0x6d2b79f5) >>> 0;
+            let t = Math.imul(state ^ (state >>> 15), 1 | state);
+            t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+        const int = (min: number, max: number): number => min + Math.floor(next() * (max - min + 1));
+        const body = 'abc012 _={}:;\\';
+        const rand = (alpha: string, maxLen: number) =>
+            Array.from({ length: int(0, maxLen) }, () => alpha[int(0, alpha.length - 1)]!).join('');
+
+        for (let i = 0; i < 300; i++) {
+            const inner = rand(body, 14).replace(/\\/g, '\\\\');
+            const trailingComment = `# ${rand('{}abc', 10)}`;
+            const r1 = scanBraceLine(`k = "${inner}" ${trailingComment}`, false);
+            expect(r1.delta).to.equal(0);
+            expect(r1.inQuote).to.equal(false);
+
+            // Multi-line quote spanning two lines: braces inside both halves are ignored
+            const partA = rand(body, 8).replace(/\\/g, '\\\\');
+            const partB = rand(body, 8).replace(/\\/g, '\\\\');
+            const openCount = int(0, 3);
+            const closeCount = int(0, 3);
+            const step1 = scanBraceLine(`${'{'.repeat(openCount)} "${partA}`, false);
+            expect(step1.inQuote).to.equal(true);
+            expect(step1.delta).to.equal(openCount);
+            const step2 = scanBraceLine(`${partB}" ${'}'.repeat(closeCount)} # {{{`, step1.inQuote);
+            expect(step2.inQuote).to.equal(false);
+            expect(step2.delta).to.equal(-closeCount);
+        }
+    });
+
+    it('[commit 364646df] scanBraceLine conserves zero net delta over balanced fragments', () => {
+        let state = 0x646df001 >>> 0;
+        const next = (): number => {
+            state = (state + 0x6d2b79f5) >>> 0;
+            let t = Math.imul(state ^ (state >>> 15), 1 | state);
+            t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+        const genBalanced = (depth: number): string => {
+            if (depth >= 4 || next() < 0.35) return 'key = "val { } #"';
+            const n = 1 + Math.floor(next() * 3);
+            const kids = Array.from({ length: n }, () => genBalanced(depth + 1)).join(' ');
+            return `{ ${kids} }`;
+        };
+        for (let i = 0; i < 200; i++) {
+            const line = `${genBalanced(0)} # unclosed {{{`;
+            const res = scanBraceLine(line, false);
+            expect(res.delta).to.equal(0);
+            expect(res.inQuote).to.equal(false);
         }
     });
 });

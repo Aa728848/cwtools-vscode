@@ -60,8 +60,3 @@ export const svgIcon = (name: keyof typeof Icons) =>
     `<span style="display:inline-flex;align-items:center;line-height:0;vertical-align:-2px;margin-right:4px;">${Icons[name]}</span>`;
 export const svgIconNoMargin = (name: keyof typeof Icons) => 
     `<span style="display:inline-flex;align-items:center;line-height:0;vertical-align:-2px;">${Icons[name]}</span>`;
-
-/** Render an icon with a custom stroke color (no margin). Used for file-type coloring. */
-export function svgIconColored(name: keyof typeof Icons, color: string): string {
-    return Icons[name].replace('stroke="currentColor"', `stroke="${color}"`);
-}

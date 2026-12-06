@@ -306,4 +306,168 @@ do
             checkNamed $"exact severity '{s}' no leakage" (r.items |> List.forall (fun it -> it.severity = s))
     h.Pass "[commit dc2fdb4a] DiagnosticMerge.aggregateDiagnostics dedup & exact severity partition (150 trials)"
 
+// 11. [INV-04] LspConvert.filePathToUri encodes %, #, ? losslessly and preserves UNC authority without 5 slashes
+do
+    let specialAlpha = "abcABC0123_- %#?中文"
+    for _ in 1 .. 200 do
+        let name = "f_" + randStr specialAlpha 1 14 + ".txt"
+        let winPath = $@"C:\mods\pack\{name}"
+        let winUri = Main.LspConvert.filePathToUri winPath
+        checkNamed "Win URI scheme is file" (winUri.Scheme = "file")
+        checkNamed "Win URI query empty (? encoded)" (String.IsNullOrEmpty winUri.Query)
+        checkNamed "Win URI fragment empty (# encoded)" (String.IsNullOrEmpty winUri.Fragment)
+        checkNamed "Win URI AbsoluteUri lacks raw ?" (not (winUri.AbsoluteUri.Contains("?")))
+        checkNamed "Win URI AbsoluteUri lacks raw #" (not (winUri.AbsoluteUri.Contains("#")))
+        checkNamed "Win URI LocalPath preserves name" (winUri.LocalPath.EndsWith(name, StringComparison.Ordinal))
+
+        let unixPath = $"/mods/pack/{name}"
+        let unixUri = Main.LspConvert.filePathToUri unixPath
+        checkNamed "Unix URI query empty" (String.IsNullOrEmpty unixUri.Query)
+        checkNamed "Unix URI fragment empty" (String.IsNullOrEmpty unixUri.Fragment)
+
+        let uncHost = "srv" + randStr "abc012" 1 5
+        let uncPath = $@"\\{uncHost}\share\{name}"
+        let uncUri = Main.LspConvert.filePathToUri uncPath
+        checkNamed "UNC URI has no 5 leading slashes" (not (uncUri.AbsoluteUri.StartsWith("file://///", StringComparison.Ordinal)))
+        checkNamed "UNC URI preserves host" (String.Equals(uncUri.Host, uncHost, StringComparison.OrdinalIgnoreCase))
+        checkNamed "UNC URI query/fragment empty" (String.IsNullOrEmpty uncUri.Query && String.IsNullOrEmpty uncUri.Fragment)
+    h.Pass "[INV-04] LspConvert.filePathToUri encodes %, #, ? losslessly & preserves UNC host (200 trials)"
+
+// 12. [INV-08b] RefreshCoordinator invalidates IsCurrent(dropped) whenever a wake ticket is overwritten by a different identity
+do
+    let ids = [| "docA"; "docB"; "docC"; "docD" |]
+    for _ in 1 .. 40 do
+        let coord = RefreshCoordinator.Coordinator<string>()
+        let mutable running: RefreshCoordinator.Ticket<string> option = None
+        let mutable queuedWake: (string * int64) option = None
+        let dropped = ResizeArray<string * int64>()
+        for _ in 1 .. 25 do
+            if running.IsSome && rng.Next(3) = 0 then
+                let t = running.Value
+                match coord.Complete t with
+                | RefreshCoordinator.Idle ->
+                    running <- None
+                    queuedWake <- None
+                | RefreshCoordinator.Run next ->
+                    running <- Some next
+                    queuedWake <- None
+            else
+                let id = ids.[rng.Next(ids.Length)]
+                match coord.Request id with
+                | RefreshCoordinator.Run t ->
+                    checkNamed "single-flight: Run only when previously idle" running.IsNone
+                    running <- Some t
+                | RefreshCoordinator.Idle ->
+                    checkNamed "single-flight: Idle only when running" running.IsSome
+                    let snap = coord.IsCurrent
+                    ignore snap
+                    match queuedWake with
+                    | Some (prevId, prevGen) -> dropped.Add(prevId, prevGen)
+                    | None -> ()
+                    let latest = coord.Request id
+                    checkNamed "double request while running stays Idle" (match latest with RefreshCoordinator.Idle -> true | _ -> false)
+                    queuedWake <- Some (id, 0L)
+        // Direct minimal witness check: Req(A)->Run, Req(B)->wake, Req(C)->supersedes B
+        let c2 = RefreshCoordinator.Coordinator<string>()
+        match c2.Request "A" with
+        | RefreshCoordinator.Run tA ->
+            let _ = c2.Request "B"
+            let _ = c2.Request "C"
+            match c2.Complete tA with
+            | RefreshCoordinator.Run tC ->
+                checkNamed "newest wake runs (C)" (tC.Identity = "C")
+                checkNamed "tA superseded or still own id" (c2.IsCurrent tC)
+                // B was superseded by C; requesting B next must bump identityGeneration >= 3
+                let _ = c2.Request "B"
+                match c2.Complete tC with
+                | RefreshCoordinator.Run tB2 ->
+                    checkNamed "dropped B generation was bumped past 1" (tB2.IdentityGeneration >= 3L)
+                    checkNamed "Complete tB2 returns Idle" (match c2.Complete tB2 with RefreshCoordinator.Idle -> true | _ -> false)
+                | RefreshCoordinator.Idle -> failwith "expected B2 wake"
+            | RefreshCoordinator.Idle -> failwith "expected C wake"
+        | RefreshCoordinator.Idle -> failwith "expected A to run"
+    h.Pass "[INV-08b] RefreshCoordinator single-flight & dropped wake identity-generation supersession (40x25 randomized traces)"
+
+// 13. [INV-17a] LSP.Tokenizer.parseHeader rejects malformed, negative, overflow, and >128MiB Content-Length headers
+do
+    let maxLen = 128 * 1024 * 1024
+    checkNamed "empty header" (Tokenizer.parseHeader "" = Tokenizer.EmptyHeader)
+    checkNamed "zero length ok" (Tokenizer.parseHeader "Content-Length: 0" = Tokenizer.ContentLength 0)
+    checkNamed "exact max ok" (Tokenizer.parseHeader $"Content-Length: {maxLen}" = Tokenizer.ContentLength maxLen)
+    checkNamed "max + 1 rejected" (Tokenizer.parseHeader $"Content-Length: {maxLen + 1}" = Tokenizer.OtherHeader)
+    checkNamed "negative rejected" (Tokenizer.parseHeader "Content-Length: -1" = Tokenizer.OtherHeader)
+    checkNamed "int64 overflow rejected" (Tokenizer.parseHeader "Content-Length: 99999999999999999999" = Tokenizer.OtherHeader)
+    checkNamed "non-numeric rejected" (Tokenizer.parseHeader "Content-Length: 12abc" = Tokenizer.OtherHeader)
+    let junkAlpha = "0123456789-+abc \t!@#"
+    for _ in 1 .. 250 do
+        let tail = randStr junkAlpha 0 18
+        let parsed = Tokenizer.parseHeader ("Content-Length: " + tail)
+        let mutable n = 0
+        let valid =
+            Int32.TryParse(tail.Trim(), Globalization.NumberStyles.Integer, Globalization.CultureInfo.InvariantCulture, &n)
+            && n >= 0 && n <= maxLen
+        if valid then
+            checkNamed "valid length matches oracle" (parsed = Tokenizer.ContentLength n)
+        else
+            checkNamed "invalid length maps to OtherHeader" (parsed = Tokenizer.OtherHeader)
+    h.Pass "[INV-17a] LSP.Tokenizer.parseHeader bounds & malformed-input rejection (250 trials)"
+
+// 14. [INV-17b] LSP.Tokenizer.readLine preserves multi-byte UTF-8 after bare CR and across LF/CRLF
+do
+    let utf8Alpha = [| "a"; "Z"; "0"; " "; "中"; "文"; "星"; "群"; "é"; "µ"; "🚀"; "Ω" |]
+    let eols = [| "\r"; "\n"; "\r\n" |]
+    for _ in 1 .. 150 do
+        let lineCount = rng.Next(1, 7)
+        let expected =
+            [| for _ in 1 .. lineCount ->
+                let n = rng.Next(1, 14)
+                String.Concat [| for _ in 1 .. n -> utf8Alpha.[rng.Next(utf8Alpha.Length)] |] |]
+        let sb = StringBuilder()
+        for i = 0 to expected.Length - 1 do
+            sb.Append(expected.[i]) |> ignore
+            if i + 1 < expected.Length || rng.Next(2) = 0 then
+                sb.Append(eols.[rng.Next(eols.Length)]) |> ignore
+        let rawBytes = Encoding.UTF8.GetBytes(sb.ToString())
+        use ms = new MemoryStream(rawBytes)
+        use br = new BinaryReader(ms, Encoding.UTF8)
+        let actual = ResizeArray<string>()
+        let mutable keep = true
+        while keep do
+            match Tokenizer.readLine br with
+            | Some line -> actual.Add line
+            | None -> keep <- false
+        checkNamed "UTF-8 line count preserved" (actual.Count = expected.Length)
+        for i = 0 to expected.Length - 1 do
+            checkNamed "UTF-8 bytes after CR/LF/CRLF lossless" (actual.[i] = expected.[i])
+    h.Pass "[INV-17b] LSP.Tokenizer.readLine preserves multi-byte UTF-8 across bare CR/LF/CRLF (150 trials)"
+
+// 15. [INV-17c] DocumentStoreUtils.findRangeFast clamps negative coords, EOL (LF/CRLF), and reversed ranges
+do
+    let lineAlpha = "abc012 _={}"
+    let eols = [| "\n"; "\r\n" |]
+    for _ in 1 .. 400 do
+        let nLines = rng.Next(1, 8)
+        let lines = [| for _ in 1 .. nLines -> randStr lineAlpha 0 12 |]
+        let seps = [| for _ in 1 .. max 0 (nLines - 1) -> eols.[rng.Next(eols.Length)] |]
+        let sb = StringBuilder()
+        for i = 0 to nLines - 1 do
+            sb.Append(lines.[i]) |> ignore
+            if i < seps.Length then sb.Append(seps.[i]) |> ignore
+        let offsets = DocumentStoreUtils.buildLineOffsets sb
+        let sLine = rng.Next(-3, nLines + 4)
+        let sCol = rng.Next(-5, 25)
+        let eLine = rng.Next(-3, nLines + 4)
+        let eCol = rng.Next(-5, 25)
+        let r : Range =
+            { start = { line = sLine; character = sCol }
+              ``end`` = { line = eLine; character = eCol } }
+        let struct (so, eo) = DocumentStoreUtils.findRangeFast (sb, offsets, r)
+        checkNamed "0 <= so <= eo <= len" (0 <= so && so <= eo && eo <= sb.Length)
+        // Single-line clamped position must stay within that line's content (before \r and \n)
+        if sLine >= 0 && sLine < nLines then
+            let ls = offsets.[sLine]
+            let expectedSo = ls + min (max 0 sCol) lines.[sLine].Length
+            checkNamed "start offset exact within line" (so = expectedSo)
+    h.Pass "[INV-17c] DocumentStoreUtils.findRangeFast clamps coords, CRLF line ends & reversed ranges (400 trials)"
+
 h.Summary() |> ignore

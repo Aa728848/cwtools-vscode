@@ -2,15 +2,6 @@ import * as path from 'path';
 import * as vs from 'vscode';
 import { isPathInsideOrEqual } from './pathScope';
 
-/** Canonical case-normalized key for workspace file locks and cache identity. */
-export function canonicalPathKey(filePath: string, base?: string): string {
-    let resolved: string;
-    try { resolved = base && !path.isAbsolute(filePath) ? path.resolve(base, filePath) : path.resolve(filePath); }
-    catch { resolved = filePath; }
-    resolved = resolved.replace(/\\/g, '/');
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
 let workspaceCacheStorageRoot = '';
 
 export function configureWorkspaceCacheStorage(storageRoot: string | undefined): void {

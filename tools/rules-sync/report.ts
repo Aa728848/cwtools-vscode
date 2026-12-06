@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { scanScopeContracts, type ScopeContractReport } from './scope-contracts';
-import { auditOptionalFields, type OptionalFieldAudit } from './optional-fields';
+import { auditOptionalFields, scanBraceLine, stripLineComment, type OptionalFieldAudit } from './optional-fields';
 import { auditGui, type GuiAuditReport } from './gui-audit';
 import { auditStaleFields, type StaleFieldAuditReport } from './stale-fields';
 
@@ -176,24 +176,6 @@ function splitScopes(value: string): string[] {
     return value.trim().split(/\s+/).filter(Boolean);
 }
 
-function stripLineComment(line: string): string {
-    let quote: string | undefined;
-    for (let i = 0; i < line.length; i++) {
-        const ch = line[i]!;
-        if (quote) {
-            if (ch === '\\') i++;
-            else if (ch === quote) quote = undefined;
-            continue;
-        }
-        if (ch === '"' || ch === "'") {
-            quote = ch;
-            continue;
-        }
-        if (ch === '#') return line.slice(0, i);
-    }
-    return line;
-}
-
 function countBraceDelta(line: string): number {
     const stripped = stripLineComment(line);
     let quote: string | undefined;
@@ -210,28 +192,6 @@ function countBraceDelta(line: string): number {
         else if (ch === '}') delta--;
     }
     return delta;
-}
-
-/** Brace delta for one line that may start inside a double-quoted string.
- *  PDX strings can span lines (inline_script TRIGGER = "owner = {\n...}"), so
- *  the open-quote state is carried between lines. Only `"` is carried: a stray
- *  apostrophe in an unquoted token must not swallow the rest of the file. */
-function scanBraceLine(line: string, inQuote: boolean): { delta: number; inQuote: boolean } {
-    let quoted = inQuote;
-    let delta = 0;
-    for (let i = 0; i < line.length; i++) {
-        const ch = line[i]!;
-        if (quoted) {
-            if (ch === '\\') i++;
-            else if (ch === '"') quoted = false;
-            continue;
-        }
-        if (ch === '#') break;
-        if (ch === '"') quoted = true;
-        else if (ch === '{') delta++;
-        else if (ch === '}') delta--;
-    }
-    return { delta, inQuote: quoted };
 }
 
 // ---------- script_documentation parsing (same formats as parse-log.ts) ----------

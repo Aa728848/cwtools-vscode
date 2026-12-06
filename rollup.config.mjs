@@ -8,7 +8,7 @@
 import typescript from 'rollup-plugin-typescript2';
 import resolve from '@rollup/plugin-node-resolve';
 import commonjs from '@rollup/plugin-commonjs';
-import { copyFileSync, mkdirSync } from 'fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, resolve as resolvePath } from 'path';
 
 /** Resolve only the browser-safe editor barrel; never expose the Host shared barrel to Webviews. */
@@ -22,13 +22,18 @@ function sharedEditorsResolver() {
     };
 }
 
-/** Inline copy plugin — copies a static asset (CSS or prebuilt JS) to the Webview output directory. */
+/** Inline copy plugin — copies (or concatenates) static assets to the Webview output directory. */
 function copyFile(src, dest) {
     return {
         name: 'copy-file',
         buildEnd() {
             mkdirSync(dirname(dest), { recursive: true });
-            copyFileSync(src, dest);
+            if (Array.isArray(src)) {
+                const combined = src.map((file) => readFileSync(file, 'utf8')).join('\n');
+                writeFileSync(dest, combined, 'utf8');
+            } else {
+                copyFileSync(src, dest);
+            }
         }
     };
 }
@@ -81,7 +86,7 @@ export default [
                     exclude: ["client/test/**/*", "**/*.test.ts", "client/extension/**"]
                 }
             }),
-            copyFile('client/webview/solarSystemPreview.css', 'release/bin/client/webview/solarSystemPreview.css'),
+            copyFile(['client/webview/mapPreviewCommon.css', 'client/webview/solarSystemPreview.css'], 'release/bin/client/webview/solarSystemPreview.css'),
         ],
     },
     // Static Galaxy Preview/Editor webview bundle
@@ -102,7 +107,7 @@ export default [
                     exclude: ["client/test/**/*", "**/*.test.ts", "client/extension/**"]
                 }
             }),
-            copyFile('client/webview/staticGalaxyPreview.css', 'release/bin/client/webview/staticGalaxyPreview.css'),
+            copyFile(['client/webview/mapPreviewCommon.css', 'client/webview/staticGalaxyPreview.css'], 'release/bin/client/webview/staticGalaxyPreview.css'),
         ],
     },
     // Event Chain Preview webview bundle
@@ -124,7 +129,7 @@ export default [
                     exclude: ["client/test/**/*", "**/*.test.ts", "client/extension/**"]
                 }
             }),
-            copyFile('client/webview/eventChainPreview.css', 'release/bin/client/webview/eventChainPreview.css'),
+            copyFile(['client/webview/graphPreviewCommon.css', 'client/webview/eventChainPreview.css'], 'release/bin/client/webview/eventChainPreview.css'),
         ],
     },
     // Tech Tree Preview webview bundle
@@ -146,7 +151,7 @@ export default [
                     exclude: ["client/test/**/*", "**/*.test.ts", "client/extension/**"]
                 }
             }),
-            copyFile('client/webview/techTreePreview.css', 'release/bin/client/webview/techTreePreview.css'),
+            copyFile(['client/webview/graphPreviewCommon.css', 'client/webview/techTreePreview.css'], 'release/bin/client/webview/techTreePreview.css'),
         ],
     },
     // Target Weight Analysis webview bundle

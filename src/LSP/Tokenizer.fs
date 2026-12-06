@@ -9,51 +9,55 @@ type Header =
     | EmptyHeader
     | OtherHeader
 
+[<Literal>]
+let private MaxContentLengthBytes = 128 * 1024 * 1024
+
 let parseHeader (header: string) : Header =
     let contentLength = "Content-Length: "
 
-    if header.StartsWith(contentLength) then
-        let tail = header.Substring(contentLength.Length)
-        let length = Int32.Parse(tail)
-        ContentLength(length)
+    if header.StartsWith(contentLength, StringComparison.Ordinal) then
+        let tail = header.Substring(contentLength.Length).Trim()
+        let mutable length = 0
+        if Int32.TryParse(tail, Globalization.NumberStyles.Integer, Globalization.CultureInfo.InvariantCulture, &length)
+           && length >= 0
+           && length <= MaxContentLengthBytes then
+            ContentLength(length)
+        else
+            OtherHeader
     elif header = "" then
         EmptyHeader
     else
         OtherHeader
 
-/// Read one header line, consuming the trailing `\n` of CRLF. On a seekable stream,
-/// a non-`\n` byte after bare `\r` is put back via `Seek(-1L)`; on non-seekable
-/// stdio pipes, LSP framing always uses `\r\n`.
+/// Read one header line at the byte level, consuming the trailing `\n` of CRLF.
+/// On a seekable stream, a non-`\n` byte after bare `\r` is put back via `Seek(-1L)`
+/// safely without splitting multi-byte UTF-8 sequences.
 let readLine (client: BinaryReader) : string option =
-    let buffer = StringBuilder()
+    let bytes = ResizeArray<byte>(64)
 
     try
         let mutable endOfLine = false
 
         while not endOfLine do
-            let nextChar = client.ReadChar()
+            let b = client.ReadByte()
 
-            if nextChar = '\n' then
+            if b = byte '\n' then
                 endOfLine <- true
-            elif nextChar = '\r' then
-                // Peek the next byte: consume it only if it is \n (standard CRLF).
-                // If the underlying stream is seekable we can "un-read" a non-\n byte;
-                // otherwise we accept losing it — LSP spec always uses \r\n so this path
-                // should never be exercised in practice.
+            elif b = byte '\r' then
                 try
-                    let peeked = client.ReadChar()
-                    if peeked <> '\n' then
+                    let peeked = client.ReadByte()
+                    if peeked <> byte '\n' then
                         let s = client.BaseStream
                         if s.CanSeek then
                             s.Seek(-1L, SeekOrigin.Current) |> ignore
                 with :? EndOfStreamException -> ()
                 endOfLine <- true
             else
-                buffer.Append(nextChar) |> ignore
+                bytes.Add(b)
 
-        Some(buffer.ToString())
+        Some(Encoding.UTF8.GetString(bytes.ToArray()))
     with :? EndOfStreamException ->
-        if buffer.Length > 0 then Some(buffer.ToString()) else None
+        if bytes.Count > 0 then Some(Encoding.UTF8.GetString(bytes.ToArray())) else None
 
 /// Read exactly `byteLength` bytes of UTF-8 body text.
 let readLength (byteLength: int, client: BinaryReader) : string =

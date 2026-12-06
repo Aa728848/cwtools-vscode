@@ -313,4 +313,25 @@ describe('webview smoke checks', () => {
         expect(css).to.include('.details-relation-link');
         expect(css).to.include('prefers-reduced-motion');
     });
+
+    it('bundled split webview CSS outputs include shared base styles and package.ps1 does not overwrite them', () => {
+        const splitPairs: Array<[string, string]> = [
+            ['client/webview/mapPreviewCommon.css', 'solarSystemPreview.css'],
+            ['client/webview/mapPreviewCommon.css', 'staticGalaxyPreview.css'],
+            ['client/webview/graphPreviewCommon.css', 'eventChainPreview.css'],
+            ['client/webview/graphPreviewCommon.css', 'techTreePreview.css'],
+        ];
+        const pkgScript = fs.readFileSync(path.join(root, 'package.ps1'), 'utf8');
+        for (const [commonRel, fileName] of splitPairs) {
+            const expected =
+                fs.readFileSync(path.join(root, commonRel), 'utf8') +
+                '\n' +
+                fs.readFileSync(path.join(root, 'client/webview', fileName), 'utf8');
+            const bundled = fs.readFileSync(path.join(root, 'release/bin/client/webview', fileName), 'utf8');
+            expect(bundled, `${fileName} must contain concatenated ${commonRel}`).to.equal(expected);
+            expect(pkgScript, `package.ps1 must not overwrite concatenated ${fileName}`).to.not.match(
+                new RegExp(`Copy-Item[^\\r\\n]*${fileName.replace('.', '\\.')}`, 'i'),
+            );
+        }
+    });
 });

@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     CWTools VSCode Extension Package and Publish Automation Script.
@@ -137,12 +137,17 @@ if (-not $SkipClient) {
     }
     Write-Host "[OK] Webview bundling completed successfully." -ForegroundColor Green
 
-    Write-Host "[4/6] Copying static webview assets and bundled rules..." -ForegroundColor Yellow
+    Write-Host "[4/6] Verifying bundled webview CSS and packaging bundled rules..." -ForegroundColor Yellow
     $DestCssDir = Join-Path $PSScriptRoot "release/bin/client/webview"
-    if (-not (Test-Path $DestCssDir)) {
-        New-Item -ItemType Directory -Path $DestCssDir -Force | Out-Null
+    # Rollup concatenates shared base stylesheets (mapPreviewCommon.css / graphPreviewCommon.css)
+    # into these outputs; never overwrite them with a bare source Copy-Item.
+    foreach ($cssFile in @("solarSystemPreview.css", "staticGalaxyPreview.css", "eventChainPreview.css", "techTreePreview.css")) {
+        $cssPath = Join-Path $DestCssDir $cssFile
+        if (-not (Test-Path $cssPath) -or (Get-Item $cssPath).Length -eq 0) {
+            Write-Error "Expected Rollup-bundled webview CSS not found or empty: $cssPath"
+            exit 1
+        }
     }
-    Copy-Item "client/webview/solarSystemPreview.css" "$DestCssDir/" -Force
     $RulesSourceDir = Join-Path $PSScriptRoot "submodules/cwtools-stellaris-config/config"
     $RulesRepoDir = Split-Path $RulesSourceDir -Parent
     $RulesDestZip = Join-Path $PSScriptRoot "release/rules/stellaris-rules.zip"

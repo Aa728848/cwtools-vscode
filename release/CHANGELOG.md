@@ -1,5 +1,41 @@
 # Changelog
 
+## [3.7.0] - 2026-12-07
+
+### 性能 / Performance
+
+- **[优化] 核心解析、校验与本地化端到端提速 5.9×（5.9× end-to-end speedup across parsing, validation, and localisation）**：
+  - 在 Stellaris + Kuat Ancient Empire 真实 Mod 全量基准（43,259 文件 / 5,530 可校验文件）下，端到端耗时由 `204,824 ms` 降至 `34,871 ms`（**5.87× / -83.0%**；CWB v3 前 Batch 12 均值 `34,421.5 ms` / **5.95×**），GC 累计分配由 `486,190 MiB` 降至 `57,158 MiB`（**-88.2% / 8.51×**），峰值工作集由 `16,335 MiB` 降至 `5,404 MiB`（**-66.9% / 3.02×**），全部 `21,852` 条诊断严格零差异。
+  - 引入零回溯手写 `FastCKParser`（畸形与边界输入自动回退 FParsec）、无锁分块 `StringResourceManager` 与 `.NET 10` `GetAlternateLookup<ReadOnlySpan<char>>()` 1024 分片锁、`RulesMemoize` 共享编译规则桶、`InfoService` 单趟折叠与批量刷新、零正则 `ParameterSubstitution`、移除热路径 `Guid.NewGuid()`、并行 `LocalisationManager` 与线性 `YAMLLocalisationParser`，以及全热路径 `StringComparison.Ordinal`。
+  - `fsx` 测试运行器改为 8-worker 有界并发，运行耗时由 `65.6 s` 降至 `10.4 s`（**6.3×**）。
+  - English: [Optimization] On the full Stellaris + Kuat Ancient Empire real-mod benchmark (43,259 files / 5,530 validated files), end-to-end runtime dropped from `204,824 ms` to `34,871 ms` (**5.87× / -83.0%**; `34,421.5 ms` / **5.95×** mean in Batch 12 prior to CWB v3), total GC allocation fell from `486,190 MiB` to `57,158 MiB` (**-88.2% / 8.51×**), and peak RSS fell from `16,335 MiB` to `5,404 MiB` (**-66.9% / 3.02×**), with zero diagnostic drift across all `21,852` errors. Key changes include a backtracking-free `FastCKParser` with FParsec fallback, lock-free chunked `StringResourceManager` with `.NET 10` `GetAlternateLookup<ReadOnlySpan<char>>()` 1024-shard locks, shared `CompiledRuleBucket` in `RulesMemoize`, single-pass `InfoService` folds and batch refresh, regex-free `ParameterSubstitution`, removal of hot-path `Guid.NewGuid()`, parallel `LocalisationManager` with a linear `YAMLLocalisationParser`, `StringComparison.Ordinal` on hot paths, and bounded 8-worker concurrency in the `fsx` runner (`65.6 s` → `10.4 s`).
+
+### 缓存格式与源码定位 / Cache Format & Source Range
+
+- **[特性] 升级 `.cwb` / `.cwv` 缓存至 v3 并扩展 `Position.range` 为 128-bit 布局（Upgrade `.cwb`/`.cwv` cache format to v3 with 128-bit `Position.range`）**：
+  - `Position.range` 在保持精确 **16 字节**体积不变的前提下升级为零跨字位域：`FileIndex` 扩展至 31 位（`2,147,483,647`）、行号 22 位（`4,194,303`）、列号 21 位（`2,097,151`），全字段饱和截断并移除 `fileIndexOfFile` 的 `% 65535` 回绕；`range.Equals` / `GetHashCode` 改为完整比较 `(codeLo, codeHi)`，消除跨文件与截断碰撞。
+  - `.cwb` / `.cwv` 新增 8 字节显式魔数与版本头（`"CWB\0"` / `"CWV\0"` + uint32 LE `3`）并同步 `vanillaCacheSchemaVersion`；更新后首次启动会自动识别旧版 v2 缓存、清理 `.meta.json` 并平滑重建。
+  - 修复 `.NET 10` 反序列化 `ConcurrentDictionary<string, StringTokens>` 缺失 `StringComparer.Ordinal` 的隐蔽异常。
+  - English: [Feature] Upgraded `Position.range` within its existing **16-byte** footprint to a zero-cross-word 128-bit layout (31-bit `FileIndex` up to `2,147,483,647`, 22-bit line up to `4,194,303`, 21-bit column up to `2,097,151`) with saturating clamps, removed the `% 65535` wraparound in `fileIndexOfFile`, and updated `range.Equals` / `GetHashCode` to compare full `(codeLo, codeHi)` words. Added an 8-byte magic/version header (`"CWB\0"` / `"CWV\0"` + uint32 LE `3`) to `.cwb`/`.cwv` and aligned `vanillaCacheSchemaVersion`, so legacy v2 caches are automatically invalidated and rebuilt on first startup. Also fixed a `.NET 10` deserialization bug where `ConcurrentDictionary<string, StringTokens>` lost `StringComparer.Ordinal`.
+
+### 修复与可靠性 / Fixes & Reliability
+
+- **[修复] 修复星系编辑器打包后样式表被覆盖导致的界面异常（Fix broken Solar System editor styling in packaged VSIX）**：
+  - 移除 `package.ps1` 在 Rollup 打包后用原始 `solarSystemPreview.css` 覆盖拼接产物的残留拷贝逻辑，改为校验 4 份 Rollup 拼接 CSS 文件存在且非空，并新增逐字节回归测试。
+  - English: [Fix] Removed a stale `Copy-Item` in `package.ps1` that overwrote the Rollup-concatenated `solarSystemPreview.css` (missing shared `mapPreviewCommon.css` rules) after bundling. Replaced it with existence/non-empty validation for all four concatenated preview stylesheets plus a byte-for-byte regression test.
+
+- **[修复] 修复 38 处安全、并发、解析与事务边界缺陷（Fix 38 security, concurrency, parsing, and transaction invariant defects）**：
+  - 强化路径与 URI 安全：拒止 symlink / junction 逃逸、拦截 `INLINE_SCRIPT` 路径穿越、修复 `toFileUri` 与 `PosHelper` 对 `%`、`#`、`?` 及 UNC 路径的编码。
+  - 修复 `WriteLockQueue` 死锁、`CandidateTransaction` TOCTOU / BOM / 0 字节回滚与多重集快照比较、`RefreshCoordinator` 唤醒信号覆盖、`ErrorCache.Cleanup`、`Tokenizer` 字节级行读取与 128 MiB 上限、`DocumentStore.findRangeFast` 越界钳位、`ValueClause.SecondKey` 单键越界、`NameSuggestion` 空串行最小值及 Shader 预处理/语法边界问题。
+  - English: [Fix] Fixed 38 invariant violations across the extension, LSP backend, and shared MCP packages: symlink/junction escape rejection, `INLINE_SCRIPT` traversal blocking, proper `%`/`#`/`?`/UNC encoding in `toFileUri` and `PosHelper`, a `WriteLockQueue` deadlock, `CandidateTransaction` TOCTOU/BOM/zero-byte rollback and multiset snapshot diffing, overwritten `RefreshCoordinator` wake signals, `ErrorCache.Cleanup`, byte-level `Tokenizer` line reads with a 128 MiB cap, `DocumentStore.findRangeFast` bounds clamping, `ValueClause.SecondKey` single-key guard, `NameSuggestion` empty-string minimum handling, and shader preprocessor/syntax edge cases.
+
+### 代码精简与质量保障 / Code Simplification & Quality
+
+- **[优化] 零裁剪精简核心代码并新增 76 组属性测试（Deduplicate production code without dropping features and add 76 property-based test suites）**：
+  - 完整保留全部 10 个 Webview 编辑器与 MCP 套件，移除 17 个死文件与旧 shim，收敛 `BaseGame`、`GameLoader`、`Serializer`、`Process`、`ProjectKnowledge`、共享 Webview 样式/DOM/HTML 辅助模块及 `catalog.ts` 重复定义，三仓生产源码净精简逾 4,000 行，ESLint 保持 0 警告。
+  - 新增 76 组属性测试（覆盖 `CWToolsTests`、`fsx`、Extension Host 单测与 `cwtools-mcp` 契约测试），完整覆盖 25 项高优先级历史缺陷与关键不变量。
+  - English: [Optimization] Preserved all 10 webview editors and MCP tool surfaces while removing 17 dead files/legacy shims and consolidating repeated logic across `BaseGame`, `GameLoader`, `Serializer`, `Process`, `ProjectKnowledge`, shared webview CSS/DOM/HTML helpers, and `catalog.ts` (net reduction of over 4,000 production lines across all three repositories, 0 ESLint warnings). Added 76 property-based test suites spanning F# `CWToolsTests`, `fsx`, extension unit tests, and `cwtools-mcp` contract tests, covering all top-25 historical bugs and key invariants.
+
 ## [3.6.0] - 2026-12-03
 
 ### Stellaris 4.6.1 规则同步 / Stellaris 4.6.1 Rules Sync

@@ -7,6 +7,7 @@ import {
     documentedOptionalFields,
     isRequiredCardinality,
     parseAliasVariants,
+    stripLineComment,
 } from './optional-fields';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -126,5 +127,44 @@ describe('Stellaris rules optional-field contract', () => {
         expect(block, 'num_pops_assigned_to_job rule should exist').to.not.equal(null);
         expect(block![1]).to.contain('## cardinality = 0..1\n\tpop_group');
         expect(block![1]).to.contain('value = int_value_field');
+    });
+
+    it('[commit 364646df] stripLineComment is idempotent, prefix-preserving, and ignores # inside quoted/escaped strings', () => {
+        let state = 0x364646df >>> 0;
+        const next = (): number => {
+            state = (state + 0x6d2b79f5) >>> 0;
+            let t = Math.imul(state ^ (state >>> 15), 1 | state);
+            t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+        const int = (min: number, max: number): number => min + Math.floor(next() * (max - min + 1));
+        const str = (alphabet: string, minLen: number, maxLen: number): string => {
+            const len = int(minLen, maxLen);
+            let out = '';
+            for (let i = 0; i < len; i++) out += alphabet[int(0, alphabet.length - 1)]!;
+            return out;
+        };
+        const alpha = 'abc012 _=#:;"\'\\{}';
+        const plainAlpha = 'abc012 _=:;{}()';
+
+        for (let i = 0; i < 500; i++) {
+            const line = str(alpha, 0, 48);
+            const once = stripLineComment(line);
+            const twice = stripLineComment(once);
+            expect(twice).to.equal(once);
+            expect(line.startsWith(once)).to.equal(true);
+            expect(once.length).to.be.at.most(line.length);
+
+            const noQuote = str(plainAlpha + '#', 0, 40);
+            expect(stripLineComment(noQuote)).to.equal(noQuote.split('#')[0]);
+
+            const q = next() < 0.5 ? '"' : "'";
+            const left = str(plainAlpha, 0, 10);
+            const right = str(plainAlpha, 0, 10);
+            const quoted = `${q}${left}\\${q}#${right}${q}`;
+            const trailing = str(plainAlpha, 0, 12);
+            expect(stripLineComment(`${quoted} # ${trailing}`)).to.equal(`${quoted} `);
+            expect(stripLineComment(quoted)).to.equal(quoted);
+        }
     });
 });

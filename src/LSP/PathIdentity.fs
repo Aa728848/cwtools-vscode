@@ -37,23 +37,67 @@ let normalizeLogicalPath (path: string) =
     if isNull path then ""
     else path.Replace('\\', '/').Trim().TrimStart('/').ToLowerInvariant()
 
+let private collapseLexicalPath (value: string) =
+    let s = value.Replace('\\', '/')
+    if String.IsNullOrWhiteSpace s then
+        ""
+    else
+        let prefix, rest, rooted =
+            if s.StartsWith("//", StringComparison.Ordinal) then
+                "//", s.Substring(2), true
+            elif s.StartsWith("/", StringComparison.Ordinal) then
+                "/", s.Substring(1), true
+            elif s.Length >= 2 && Char.IsLetter s.[0] && s.[1] = ':' then
+                if s.Length >= 3 && s.[2] = '/' then
+                    s.Substring(0, 3), s.Substring(3), true
+                else
+                    s.Substring(0, 2), s.Substring(2), false
+            else
+                "", s, false
+
+        let stack = System.Collections.Generic.List<string>()
+        for seg in rest.Split('/', StringSplitOptions.RemoveEmptyEntries) do
+            if seg = "." then ()
+            elif seg = ".." then
+                if stack.Count > 0 && stack.[stack.Count - 1] <> ".." then
+                    stack.RemoveAt(stack.Count - 1)
+                elif not rooted then
+                    stack.Add("..")
+            else
+                stack.Add(seg)
+
+        let body = String.Join("/", stack)
+        if prefix = "/" then
+            if body.Length = 0 then "/" else "/" + body
+        elif prefix.EndsWith("/", StringComparison.Ordinal) then
+            prefix + body
+        elif prefix.Length > 0 then
+            if body.Length = 0 then prefix else prefix + "/" + body
+        else
+            body
+
 /// True when `path` equals `root` or lives under it on a directory boundary.
-/// Slash direction is unified first; case folding follows the platform, so a
-/// root never matches a sibling that merely shares a prefix (".../stellaris2").
-/// An empty/whitespace root matches nothing: the root must be a real directory.
+/// Resolves `.` / `..` segments lexically and unifies slash direction first; case
+/// folding follows the platform, so a root never matches a sibling that merely
+/// shares a prefix (".../stellaris2") or a `..` traversal escape.
 let isUnderRootFor platform (path: string) (root: string) =
     if isNull path then nullArg (nameof path)
     if isNull root then nullArg (nameof root)
-    let unify (value: string) = value.Replace('\\', '/').TrimEnd('/')
-    let unifiedPath, unifiedRoot = unify path, unify root
-    if String.IsNullOrWhiteSpace unifiedRoot then
+    let unifiedPath = collapseLexicalPath path
+    let unifiedRoot = collapseLexicalPath root
+    if String.IsNullOrWhiteSpace unifiedPath
+       || String.IsNullOrWhiteSpace unifiedRoot
+       || unifiedRoot = "/" then
         false
     else
         let comparison =
             match platform with
             | Windows -> StringComparison.OrdinalIgnoreCase
             | Unix -> StringComparison.Ordinal
-        String.Equals(unifiedPath, unifiedRoot, comparison)
-        || unifiedPath.StartsWith(unifiedRoot + "/", comparison)
+        if unifiedRoot.Length = 3 && unifiedRoot.[1] = ':' && unifiedRoot.[2] = '/' then
+            unifiedPath.StartsWith(unifiedRoot, comparison)
+        else
+            String.Equals(unifiedPath, unifiedRoot, comparison)
+            || unifiedPath.StartsWith(unifiedRoot + "/", comparison)
 
 let isUnderRoot path root = isUnderRootFor currentPlatform path root

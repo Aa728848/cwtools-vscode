@@ -171,6 +171,7 @@ module DiagnosticInvalidation =
         let compacted = { d with TargetedRequired = targeted; AcknowledgedOverrides = overrides }
         let globalComplete =
             compacted.GlobalAcknowledged < compacted.GlobalRequired
+            && not (Set.isEmpty known)
             && (known |> Set.forall (fun path -> requiredEpoch path compacted <= acknowledgedEpoch path compacted))
         let reconciled =
             if globalComplete then

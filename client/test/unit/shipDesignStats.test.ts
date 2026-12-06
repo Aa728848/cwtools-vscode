@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import type { ShipDesignData } from '../../shared/shipDesignProtocol';
-import type { DefinitionNumber } from '../../extension/shipDesign/definitionNodes';
+import type { DefinitionNumber } from 'cwtools-shared/editors';
 import type {
     ShipDesignCatalog,
     ShipDesignComponentDefinition,

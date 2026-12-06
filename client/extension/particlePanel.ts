@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import { getNonce } from './webviewHtml';
 import { panelText } from './panelI18n';
 import * as path from 'path';
 import * as vscode from 'vscode';
@@ -685,15 +686,6 @@ export class ParticlePanel {
 </body>
 </html>`;
     }
-}
-
-function getNonce(): string {
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-    let text = '';
-    for (let i = 0; i < 32; i++) {
-        text += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
-    return text;
 }
 
 function readPngDimensions(data: Buffer): { width: number; height: number } | undefined {

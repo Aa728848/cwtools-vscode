@@ -13,6 +13,15 @@ open LSP.Types
 open CWTools.Utilities.Utils
 open Main.CompletionText
 
+/// Wrap completion insert text in double quotes when it contains a space and is not already quoted.
+let quoteInsertText (hasOpeningQuote: bool) (s: string) =
+    if hasOpeningQuote then
+        s
+    elif s.IndexOf(' ') >= 0 && not (s.StartsWith("\"", StringComparison.Ordinal) && s.EndsWith("\"", StringComparison.Ordinal)) then
+        $"\"{s}\""
+    else
+        s
+
 // Precompile regular expressions (avoid recompiling every time completion/resolve)
 let private varExtractPattern =
     System.Text.RegularExpressions.Regex(
@@ -395,10 +404,7 @@ let private tryGetParameterValueCompletion
 
             let wantsVariableValue = typedPrefix.StartsWith("@", StringComparison.Ordinal)
 
-            let createInsertText (label: string) =
-                if hasOpeningQuote then label
-                elif label.Contains ' ' then $"\"{label}\""
-                else label
+            let createInsertText (label: string) = quoteInsertText hasOpeningQuote label
 
             let valueTextEdit (newText: string) =
                 if supportsInsertReplaceEdit then
@@ -938,12 +944,7 @@ let completionCallLSP (game: IGame) (p: CompletionParams) debugMode supportsInse
         | CompletionCategory.Variable -> (false, CompletionItemKind.Variable)
         | _ -> (false, CompletionItemKind.Function)
 
-    /// Wrap in quotes if it contains spaces
-    let createInsertText (s: string) =
-        if s.Contains " " && not (s.StartsWith("\"")) && not (s.EndsWith("\"")) then
-            $"\"{s}\""
-        else
-            s
+    let createInsertText (s: string) = quoteInsertText false s
 
     // Precompute completion ranges ONCE (position and filetext are the same for all items).
     // Previously, computeSmartCompletionRanges called filetext.Split('\n') per item,

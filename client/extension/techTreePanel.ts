@@ -10,6 +10,7 @@
  */
 
 import * as vscode from 'vscode';
+import { getNonce } from './webviewHtml';
 import { panelText } from './panelI18n';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -33,14 +34,6 @@ import {
 } from './techTreeParser';
 
 // ─── Nonce generator ─────────────────────────────────────────────────────────
-
-function getNonce(): string {
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-    let result = '';
-    for (let i = 0; i < 32; i++) result += chars.charAt(Math.floor(Math.random() * chars.length));
-    return result;
-}
-
 
 function isUnknownRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);

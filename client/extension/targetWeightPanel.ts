@@ -10,6 +10,7 @@
  * 机制与公式见 docs/better_stellaris/17_ship_targeting_weights.md。
  */
 import * as vscode from 'vscode';
+import { getNonce } from './webviewHtml';
 import * as path from 'path';
 import { panelLocale, panelText } from './panelI18n';
 import { ErrorReporter } from './errorReporter';
@@ -69,13 +70,6 @@ const TARGET_WEIGHT_EXCLUDE_GLOB = '**/{node_modules,.git,.cwtools}/**';
 
 function isUnknownRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function getNonce(): string {
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-    let result = '';
-    for (let i = 0; i < 32; i++) result += chars.charAt(Math.floor(Math.random() * chars.length));
-    return result;
 }
 
 /**

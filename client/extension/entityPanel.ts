@@ -3,6 +3,7 @@
  * Follows the same architecture as GuiPanel and SolarSystemPanel.
  */
 import * as vscode from 'vscode';
+import { getNonce } from './webviewHtml';
 import { panelText } from './panelI18n';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -2379,13 +2380,4 @@ export class EntityPanel {
 </body>
 </html>`;
     }
-}
-
-function getNonce(): string {
-    let text = '';
-    const possible = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-    for (let i = 0; i < 32; i++) {
-        text += possible.charAt(Math.floor(Math.random() * possible.length));
-    }
-    return text;
 }

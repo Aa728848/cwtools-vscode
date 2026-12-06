@@ -105,8 +105,6 @@
     "commands.stellarisLanguageServices.targetWeights.openAtCursor.title": "Analyze Targeting Weights for This Block",
     "commands.stellarisLanguageServices.ai.selectModel.title": "Select AI Model from Provider...",
     "commands.stellarisLanguageServices.ai.previewSelectionTranslation.title": "AI: Toggle Comment Translation",
-    "commands.stellarisLanguageServices.localisation.translateSelection.title": "AI: Translate Localisation Selection",
-    "commands.stellarisLanguageServices.localisation.polishSelection.title": "AI: Polish Localisation Selection",
     "commands.stellarisLanguageServices.localisation.generateAuraForBlock.title": "Generate Aura Localisation for This Block",
     "commands.stellarisLanguageServices.localisation.generateAuraForFile.title": "Generate Aura Localisation for All Auras in This File",
     "commands.stellarisLanguageServices.ai.reviewFile.title": "AI: Review Current File",

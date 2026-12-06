@@ -121,7 +121,6 @@ module Commands =
             readCmd "cwtools.ai.shader.callers"
             readCmd "cwtools.ai.shader.reachability"
             readCmd "cwtools.ai.shader.validate"
-            readCmd "cwtools.ai.shader.preflightEdit"
             readCmd "cwtools.ai.shader.compareVanilla"
 
             // Both export modes read the coherent model; SQLite publication has its own per-database gate.

@@ -113,10 +113,6 @@ const pendingLabel = tr('Loading…', '加载中…');
 const modeLabels = {
     preview: tr('Preview', '预览'), inspect: tr('Inspect', '检查'), edit: tr('Edit', '编辑'),
 };
-const slotKinds: Record<ShipDesignSlotData['kind'], string> = {
-    weapon: tr('Weapon', '武器'), utility: tr('Utility', '辅助'), strike_craft: tr('Strike craft', '舰载机'),
-    unknown: tr('Unknown slot', '未知槽位'),
-};
 
 const statLabels: Record<string, string> = {
     buildTime: tr('Build time', '建造时间'), hull: tr('Hull', '船体'), armor: tr('Armor', '护甲'),
@@ -851,12 +847,6 @@ function mount(app: HTMLElement): void {
         } else {
             post({ type: 'request-section-candidates', designId: target.designId, sectionSlot: target.sectionSlot, includeIncompatible });
         }
-    }
-
-    function definitionLines(container: HTMLElement, pairs: Array<[string, string]>): void {
-        const dl = node('dl', 'sd-definitions');
-        for (const [label, value] of pairs) dl.append(node('dt', '', label), node('dd', '', value || unspecified));
-        container.append(dl);
     }
 
     function openDesignSource(item: ShipDesignData, source = item.source): void {

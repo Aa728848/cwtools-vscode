@@ -19,11 +19,11 @@ export function foldPathCase(value: string): string {
  * Windows. This is the correct primitive for filesystem containment / sandbox checks.
  */
 export function isPathInsideOrEqual(candidate: string, root: string): boolean {
-    if (!root) return false;
+    if (!candidate || !root) return false;
     const normalizedCandidate = path.resolve(candidate);
     const normalizedRoot = path.resolve(root);
     const checkCandidate = foldPathCase(normalizedCandidate);
     const checkRoot = foldPathCase(normalizedRoot);
     const relative = path.relative(checkRoot, checkCandidate);
-    return relative === '' || (!!relative && !relative.startsWith('..') && !path.isAbsolute(relative));
+    return relative === '' || (!!relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }

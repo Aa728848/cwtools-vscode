@@ -13,6 +13,7 @@
 'use strict';
 
 import * as path from 'path';
+import { escapeHtml } from './webviewHtml';
 import { localize, isChineseLocale } from './panelI18n';
 import * as os from 'os';
 import * as fs from 'fs';
@@ -26,7 +27,6 @@ import { EntityPanel } from './entityPanel';
 import { ShipDesignPanel } from './shipDesignPanel';
 import { ParticlePanel } from './particlePanel';
 import { classifyAssetFile } from './particleSniff';
-import { UI, SOURCE, aiText, setAiMessageLocale } from './messages';
 import { ErrorReporter } from './errorReporter';
 import { SolarSystemPanel } from './solarSystemPanel';
 import { openStaticGalaxyPreview, registerStaticGalaxyEditor } from './staticGalaxyEditorProvider';
@@ -827,15 +827,6 @@ function buildInstallHealth(options: InstallHealthOptions) {
 	return { profileDisplayName, rules, checks };
 }
 
-function escapeHtml(value: string): string {
-	return value
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&#39;');
-}
-
 function renderSetupHtml(options: InstallHealthOptions): string {
 	const health = buildInstallHealth(options);
 	const source = rulesSourceLabel(health.rules.source);
@@ -1016,7 +1007,6 @@ function resolvePackagedServerExecutable(context: ExtensionContext): string {
 }
 
 export async function activate(context: ExtensionContext) {
-	setAiMessageLocale(vs.env.language);
 	configureSandboxStorage({
 		globalStoragePath: context.globalStorageUri.fsPath,
 		extensionPath: context.extensionPath,

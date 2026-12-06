@@ -3,7 +3,6 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import type { LanguageClient } from 'vscode-languageclient/node';
 import type { CwtoolsExtensionApi } from '../../extension/extension';
-import { activate } from '../utils';
 
 interface ValidationStatusResponse {
     ok?: boolean;

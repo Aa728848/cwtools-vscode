@@ -116,3 +116,68 @@ let isValidatedDocumentVersionStale validatedVersion currentVersion =
 /// that complementary domain.
 let mergeImmediateDefinitionDiagnostics existing refreshed =
     replaceDomain (isDynamicExpansionDiagnostic >> not) existing refreshed
+
+type AggregatedDiagnosticItem =
+    { file: string
+      code: string
+      message: string
+      severity: string
+      line: int
+      column: int }
+
+type AggregatedDiagnosticsResult =
+    { totalErrors: int
+      totalWarnings: int
+      matched: int
+      items: AggregatedDiagnosticItem list }
+
+/// Deduplicates diagnostics across files using an injective 5-tuple key
+/// `(normalisedLowerFile, line, col, code, message)` and applies exact severity
+/// filtering (non-cumulative) with a bounded page `limit`.
+let aggregateDiagnostics
+    (severityToString: DiagnosticSeverity option -> string)
+    (severityFilter: string option)
+    (limit: int)
+    (entries: seq<string * Diagnostic list>)
+    : AggregatedDiagnosticsResult =
+    let desired =
+        severityFilter
+        |> Option.bind (fun s ->
+            let norm = s.ToLowerInvariant()
+            if norm = "" || norm = "all" then None else Some norm)
+    let severityOk sev =
+        match desired with
+        | None -> true
+        | Some d -> sev = d
+    let maxItems = max 0 limit
+    let mutable totalErrors = 0
+    let mutable totalWarnings = 0
+    let mutable matched = 0
+    let seen = System.Collections.Generic.HashSet<struct (string * int * int * string * string)>()
+    let collected = ResizeArray<AggregatedDiagnosticItem>()
+
+    for rawPath, diagnostics in entries do
+        let filePath = rawPath.Replace('\\', '/')
+        let fileKey = filePath.ToLowerInvariant()
+        for d in diagnostics do
+            let sev = severityToString d.severity
+            let code = d.code |> Option.defaultValue ""
+            let key = struct (fileKey, d.range.start.line, d.range.start.character, code, d.message)
+            if seen.Add key then
+                if sev = "error" then totalErrors <- totalErrors + 1
+                elif sev = "warning" then totalWarnings <- totalWarnings + 1
+                if severityOk sev then
+                    matched <- matched + 1
+                    if collected.Count < maxItems then
+                        collected.Add(
+                            { file = filePath
+                              code = code
+                              message = d.message
+                              severity = sev
+                              line = d.range.start.line
+                              column = d.range.start.character })
+
+    { totalErrors = totalErrors
+      totalWarnings = totalWarnings
+      matched = matched
+      items = List.ofSeq collected }

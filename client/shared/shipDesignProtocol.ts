@@ -23,12 +23,10 @@ import {
 import type {
     ShipDesignDocumentSnapshot,
     ShipDesignOperation,
-    ShipDesignLoadoutSection,
     ShipDesignGenerateOptions,
     ShipDesignCandidateData,
     ShipDesignViewData,
     ShipDesignEntityAssetData,
-    ShipDesignStatValue,
     ShipDesignStatsData,
     ShipDesignSourceRangeData,
 } from 'cwtools-shared/editors';

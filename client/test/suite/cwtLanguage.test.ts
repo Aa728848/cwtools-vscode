@@ -271,7 +271,7 @@ suite('CWT-only language support', function () {
 
         // Cross-file completion: `type[ga` in sample.cwt offers type[gadget]
         // defined in defs.cwt. Wait until the index has been rebuilt.
-        const sampleDoc = await vscode.workspace.openTextDocument(sampleUri);
+        await vscode.workspace.openTextDocument(sampleUri);
         let sawGadget = false;
         const completionDeadline = Date.now() + 60_000;
         while (!sawGadget && Date.now() < completionDeadline) {

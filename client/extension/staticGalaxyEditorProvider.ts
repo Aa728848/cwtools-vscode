@@ -9,6 +9,7 @@
  *   source offsets or replacement text.
  */
 import * as fs from 'fs';
+import { escapeHtml, getNonce } from './webviewHtml';
 import { panelText } from './panelI18n';
 import * as path from 'path';
 import * as vscode from 'vscode';
@@ -749,24 +750,4 @@ export async function openStaticGalaxyPreview(target?: vscode.Uri): Promise<void
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
-
-function getNonce(): string {
-    let t = '';
-    const c = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-    for (let i = 0; i < 32; i++) t += c.charAt(Math.floor(Math.random() * c.length));
-    return t;
-}
-
-function escapeHtml(value: string): string {
-    return value.replace(/[&<>"']/g, ch => {
-        switch (ch) {
-            case '&': return '&amp;';
-            case '<': return '&lt;';
-            case '>': return '&gt;';
-            case '"': return '&quot;';
-            case "'": return '&#39;';
-            default: return ch;
-        }
-    });
-}
 

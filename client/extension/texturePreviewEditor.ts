@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import { escapeHtml, getNonce } from './webviewHtml';
 import * as path from 'path';
 import * as vs from 'vscode';
 import { decodeDds, decodeTga } from './ddsDecoder';
@@ -444,26 +445,4 @@ function formatBytes(bytes: number): string {
         value /= 1024;
     }
     return `${value.toFixed(1)} TB`;
-}
-
-function escapeHtml(value: string): string {
-    return value.replace(/[&<>"']/g, ch => {
-        switch (ch) {
-            case '&': return '&amp;';
-            case '<': return '&lt;';
-            case '>': return '&gt;';
-            case '"': return '&quot;';
-            case "'": return '&#39;';
-            default: return ch;
-        }
-    });
-}
-
-function getNonce(): string {
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-    let text = '';
-    for (let i = 0; i < 32; i++) {
-        text += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
-    return text;
 }

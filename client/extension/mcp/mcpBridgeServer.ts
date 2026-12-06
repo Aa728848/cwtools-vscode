@@ -37,7 +37,6 @@ export const MCP_BRIDGE_READONLY_TOOL_NAMES = MCP_READONLY_TOOL_NAMES;
 export const MCP_BRIDGE_DOMAIN_WRITE_TOOL_NAMES = MCP_WRITE_TOOL_NAMES;
 
 
-const MCP_BRIDGE_DOMAIN_WRITE_SET = new Set<string>(MCP_BRIDGE_DOMAIN_WRITE_TOOL_NAMES);
 
 const RESOURCE_URIS = [
     'cwtools://knowledge/game',
@@ -720,12 +719,6 @@ function asRecord(value: unknown): Record<string, unknown> {
     return value && typeof value === 'object' && !Array.isArray(value)
         ? value as Record<string, unknown>
         : {};
-}
-
-function isFailureResult(value: unknown): boolean {
-    if (!value || typeof value !== 'object') return false;
-    const record = value as Record<string, unknown>;
-    return record.success === false || record.ok === false || typeof record.error === 'string';
 }
 
 function toMcpTextResult(payload: unknown, isError = false): McpContentResult {

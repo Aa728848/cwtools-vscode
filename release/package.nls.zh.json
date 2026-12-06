@@ -105,8 +105,6 @@
     "commands.stellarisLanguageServices.targetWeights.openAtCursor.title": "分析当前代码块的索敌权重",
     "commands.stellarisLanguageServices.ai.selectModel.title": "从提供商选择 AI 模型...",
     "commands.stellarisLanguageServices.ai.previewSelectionTranslation.title": "AI: 切换注释翻译",
-    "commands.stellarisLanguageServices.localisation.translateSelection.title": "AI: 翻译选中的本地化",
-    "commands.stellarisLanguageServices.localisation.polishSelection.title": "AI: 润色选中的本地化",
     "commands.stellarisLanguageServices.localisation.generateAuraForBlock.title": "生成光环本地化（光标所在块）",
     "commands.stellarisLanguageServices.localisation.generateAuraForFile.title": "生成光环本地化（当前文件全部光环）",
     "commands.stellarisLanguageServices.ai.reviewFile.title": "AI: 审查当前文件",

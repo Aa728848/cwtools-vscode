@@ -300,18 +300,23 @@ let getRootDirectories (serverSettings: ServerSettings) =
             rawdirs |> Array.collect (CWTools.Serializer.addDLCs "integrated_dlc") ]
 
 
-let loadEU4 (serverSettings: ServerSettings) =
+let private buildGameSetupSettings (cachedGame: GameLanguage option) (vanillaPath: string option) (serverSettings: ServerSettings) =
     let cached, cachedFiles =
-        getCachedFiles EU4 serverSettings.cachePath serverSettings.isVanillaFolder
+        match cachedGame with
+        | Some game -> getCachedFiles game serverSettings.cachePath serverSettings.isVanillaFolder
+        | None -> [], []
 
     let configs =
-        getConfigFiles serverSettings.cachePath serverSettings.useManualRules serverSettings.manualRulesFolder serverSettings.bundledRulesPath serverSettings.preferBundledRules
+        getConfigFiles
+            serverSettings.cachePath
+            serverSettings.useManualRules
+            serverSettings.manualRulesFolder
+            serverSettings.bundledRulesPath
+            serverSettings.preferBundledRules
 
-    let folders = configs |> List.tryPick getFolderList
-
-    let eu4settings =
+    let settings : CWTools.Games.GameSetupSettings<_> =
         { rootDirectories = getRootDirectories serverSettings
-          scriptFolders = folders
+          scriptFolders = configs |> List.tryPick getFolderList
           excludeGlobPatterns = Some serverSettings.dontLoadPatterns
           embedded = FromConfig(cachedFiles, cached)
           validation =
@@ -327,142 +332,24 @@ let loadEU4 (serverSettings: ServerSettings) =
           modFilter = None
           debugSettings = DebugSettings.Default
           maxFileSize = Some serverSettings.maxFileSize
-          vanillaPath = None }
+          vanillaPath = vanillaPath }
 
-    let game = CWTools.Games.EU4.EU4Game(eu4settings)
-    game
+    settings, configs
 
+let loadEU4 (serverSettings: ServerSettings) =
+    CWTools.Games.EU4.EU4Game(fst (buildGameSetupSettings (Some EU4) None serverSettings))
 
 let loadHOI4 serverSettings =
-    let cached, cachedFiles =
-        getCachedFiles HOI4 serverSettings.cachePath serverSettings.isVanillaFolder
-
-    let configs =
-        getConfigFiles serverSettings.cachePath serverSettings.useManualRules serverSettings.manualRulesFolder serverSettings.bundledRulesPath serverSettings.preferBundledRules
-
-    let folders = configs |> List.tryPick getFolderList
-
-    let _ = "Main.files.hoi4.modifiers"
-
-    let hoi4settings =
-        { rootDirectories = getRootDirectories serverSettings
-          scriptFolders = folders
-          excludeGlobPatterns = Some serverSettings.dontLoadPatterns
-          embedded = FromConfig(cachedFiles, cached)
-          validation =
-            { validateVanilla = serverSettings.validateVanilla
-              langs = serverSettings.languages
-              experimental = serverSettings.experimental }
-          rules =
-            Some
-                { ruleFiles = configs
-                  validateRules = true
-                  debugRulesOnly = false
-                  debugMode = serverSettings.debug_mode }
-          modFilter = None
-          debugSettings = DebugSettings.Default
-          maxFileSize = Some serverSettings.maxFileSize
-          vanillaPath = None }
-
-    let game = CWTools.Games.HOI4.HOI4Game(hoi4settings)
-    game
+    CWTools.Games.HOI4.HOI4Game(fst (buildGameSetupSettings (Some HOI4) None serverSettings))
 
 let loadCK2 serverSettings =
-    let cached, cachedFiles =
-        getCachedFiles CK2 serverSettings.cachePath serverSettings.isVanillaFolder
-
-    let configs =
-        getConfigFiles serverSettings.cachePath serverSettings.useManualRules serverSettings.manualRulesFolder serverSettings.bundledRulesPath serverSettings.preferBundledRules
-
-    let folders = configs |> List.tryPick getFolderList
-
-    let ck2settings =
-        { rootDirectories = getRootDirectories serverSettings
-          scriptFolders = folders
-          excludeGlobPatterns = Some serverSettings.dontLoadPatterns
-          embedded = FromConfig(cachedFiles, cached)
-          validation =
-            { validateVanilla = serverSettings.validateVanilla
-              langs = serverSettings.languages
-              experimental = serverSettings.experimental }
-          rules =
-            Some
-                { ruleFiles = configs
-                  validateRules = true
-                  debugRulesOnly = false
-                  debugMode = serverSettings.debug_mode }
-          modFilter = None
-          debugSettings = DebugSettings.Default
-          maxFileSize = Some serverSettings.maxFileSize
-          vanillaPath = None }
-
-    let game = CWTools.Games.CK2.CK2Game(ck2settings)
-    game
+    CWTools.Games.CK2.CK2Game(fst (buildGameSetupSettings (Some CK2) None serverSettings))
 
 let loadIR serverSettings =
-    let cached, cachedFiles =
-        getCachedFiles IR serverSettings.cachePath serverSettings.isVanillaFolder
-
-    let configs =
-        getConfigFiles serverSettings.cachePath serverSettings.useManualRules serverSettings.manualRulesFolder serverSettings.bundledRulesPath serverSettings.preferBundledRules
-
-    let folders = configs |> List.tryPick getFolderList
-
-    let irsettings =
-        { rootDirectories = getRootDirectories serverSettings
-          scriptFolders = folders
-          excludeGlobPatterns = Some serverSettings.dontLoadPatterns
-          embedded = FromConfig(cachedFiles, cached)
-          validation =
-            { validateVanilla = serverSettings.validateVanilla
-              langs = serverSettings.languages
-              experimental = serverSettings.experimental }
-          rules =
-            Some
-                { ruleFiles = configs
-                  validateRules = true
-                  debugRulesOnly = false
-                  debugMode = serverSettings.debug_mode }
-          modFilter = None
-          debugSettings = DebugSettings.Default
-          maxFileSize = Some serverSettings.maxFileSize
-          vanillaPath = None }
-
-    let game = CWTools.Games.IR.IRGame(irsettings)
-    game
+    CWTools.Games.IR.IRGame(fst (buildGameSetupSettings (Some IR) None serverSettings))
 
 let loadVIC2 serverSettings =
-    let cached, cachedFiles =
-        getCachedFiles VIC2 serverSettings.cachePath serverSettings.isVanillaFolder
-
-    let configs =
-        getConfigFiles serverSettings.cachePath serverSettings.useManualRules serverSettings.manualRulesFolder serverSettings.bundledRulesPath serverSettings.preferBundledRules
-
-    let folders = configs |> List.tryPick getFolderList
-
-
-    let vic2settings =
-        { rootDirectories = getRootDirectories serverSettings
-          scriptFolders = folders
-          excludeGlobPatterns = Some serverSettings.dontLoadPatterns
-          embedded = FromConfig(cachedFiles, cached)
-          validation =
-            { validateVanilla = serverSettings.validateVanilla
-              langs = serverSettings.languages
-              experimental = serverSettings.experimental }
-          rules =
-            Some
-                { ruleFiles = configs
-                  validateRules = true
-                  debugRulesOnly = false
-                  debugMode = serverSettings.debug_mode }
-          modFilter = None
-          debugSettings = DebugSettings.Default
-          maxFileSize = Some serverSettings.maxFileSize
-          vanillaPath = None }
-
-    let game = CWTools.Games.VIC2.VIC2Game(vic2settings)
-    game
+    CWTools.Games.VIC2.VIC2Game(fst (buildGameSetupSettings (Some VIC2) None serverSettings))
 
 let reloadStellarisShaderRuleCatalogs (configs: (string * string) list) =
     // Reset first so missing, malformed, or version-mismatched replacement
@@ -491,39 +378,9 @@ let reloadStellarisShaderRuleCatalogs (configs: (string * string) list) =
 
 let loadSTL serverSettings =
     stlGameVersion <- None
-    let cached, cachedFiles =
-        getCachedFiles STL serverSettings.cachePath serverSettings.isVanillaFolder
-
-    let configs =
-        getConfigFiles serverSettings.cachePath serverSettings.useManualRules serverSettings.manualRulesFolder serverSettings.bundledRulesPath serverSettings.preferBundledRules
-
-    let folders = configs |> List.tryPick getFolderList
-
-    let timer = System.Diagnostics.Stopwatch()
-    timer.Start()
-
-    let stlsettings =
-        { CWTools.Games.Stellaris.StellarisSettings.rootDirectories = getRootDirectories serverSettings
-          modFilter = None
-          scriptFolders = folders
-          excludeGlobPatterns = Some serverSettings.dontLoadPatterns
-          validation =
-            { validateVanilla = serverSettings.validateVanilla
-              experimental = serverSettings.experimental
-              langs = serverSettings.languages }
-          rules =
-            Some
-                { ruleFiles = configs
-                  validateRules = true
-                  debugRulesOnly = false
-                  debugMode = serverSettings.debug_mode }
-          embedded = FromConfig(cachedFiles, cached)
-          debugSettings = DebugSettings.Default
-          maxFileSize = Some serverSettings.maxFileSize
-          vanillaPath = serverSettings.stlVanillaPath }
-
+    let stlsettings, configs = buildGameSetupSettings (Some STL) serverSettings.stlVanillaPath serverSettings
     let game = new CWTools.Games.Stellaris.STLGame(stlsettings)
-    
+
     // Set vanilla scripted variables path for hover and load vanilla FX shader sources
     match serverSettings.stlVanillaPath with
     | Some vp ->
@@ -539,139 +396,16 @@ let loadSTL serverSettings =
     game
 
 let loadCK3 serverSettings =
-    let cached, cachedFiles =
-        getCachedFiles CK3 serverSettings.cachePath serverSettings.isVanillaFolder
-
-    let configs =
-        getConfigFiles serverSettings.cachePath serverSettings.useManualRules serverSettings.manualRulesFolder serverSettings.bundledRulesPath serverSettings.preferBundledRules
-
-    let folders = configs |> List.tryPick getFolderList
-
-
-
-    let stlsettings =
-        { CWTools.Games.CK3.CK3Settings.rootDirectories = getRootDirectories serverSettings
-          modFilter = None
-          scriptFolders = folders
-          excludeGlobPatterns = Some serverSettings.dontLoadPatterns
-          validation =
-            { validateVanilla = serverSettings.validateVanilla
-              experimental = serverSettings.experimental
-              langs = serverSettings.languages }
-          rules =
-            Some
-                { ruleFiles = configs
-                  validateRules = true
-                  debugRulesOnly = false
-                  debugMode = serverSettings.debug_mode }
-          embedded = FromConfig(cachedFiles, cached)
-          debugSettings = DebugSettings.Default
-          maxFileSize = Some serverSettings.maxFileSize
-          vanillaPath = None }
-
-    let game = CWTools.Games.CK3.CK3Game(stlsettings)
-    game
-
-
+    CWTools.Games.CK3.CK3Game(fst (buildGameSetupSettings (Some CK3) None serverSettings))
 
 let loadVIC3 serverSettings =
-    let cached, cachedFiles =
-        getCachedFiles VIC3 serverSettings.cachePath serverSettings.isVanillaFolder
-
-    let configs =
-        getConfigFiles serverSettings.cachePath serverSettings.useManualRules serverSettings.manualRulesFolder serverSettings.bundledRulesPath serverSettings.preferBundledRules
-
-    let folders = configs |> List.tryPick getFolderList
-
-
-
-    let stlsettings =
-        { CWTools.Games.VIC3.VIC3Settings.rootDirectories = getRootDirectories serverSettings
-          modFilter = None
-          scriptFolders = folders
-          excludeGlobPatterns = Some serverSettings.dontLoadPatterns
-          validation =
-            { validateVanilla = serverSettings.validateVanilla
-              experimental = serverSettings.experimental
-              langs = serverSettings.languages }
-          rules =
-            Some
-                { ruleFiles = configs
-                  validateRules = true
-                  debugRulesOnly = false
-                  debugMode = serverSettings.debug_mode }
-          embedded = FromConfig(cachedFiles, cached)
-          debugSettings = DebugSettings.Default
-          maxFileSize = Some serverSettings.maxFileSize
-          vanillaPath = None }
-
-    let game = CWTools.Games.VIC3.VIC3Game(stlsettings)
-    game
+    CWTools.Games.VIC3.VIC3Game(fst (buildGameSetupSettings (Some VIC3) None serverSettings))
 
 let loadEU5 serverSettings =
-    let cached, cachedFiles =
-        getCachedFiles EU5 serverSettings.cachePath serverSettings.isVanillaFolder
-
-    let configs =
-        getConfigFiles serverSettings.cachePath serverSettings.useManualRules serverSettings.manualRulesFolder serverSettings.bundledRulesPath serverSettings.preferBundledRules
-
-    let folders = configs |> List.tryPick getFolderList
-
-
-
-    let stlsettings =
-        { CWTools.Games.EU5.EU5Settings.rootDirectories = getRootDirectories serverSettings
-          modFilter = None
-          scriptFolders = folders
-          excludeGlobPatterns = Some serverSettings.dontLoadPatterns
-          validation =
-            { validateVanilla = serverSettings.validateVanilla
-              experimental = serverSettings.experimental
-              langs = serverSettings.languages }
-          rules =
-            Some
-                { ruleFiles = configs
-                  validateRules = true
-                  debugRulesOnly = false
-                  debugMode = serverSettings.debug_mode }
-          embedded = FromConfig(cachedFiles, cached)
-          debugSettings = DebugSettings.Default
-          maxFileSize = Some serverSettings.maxFileSize
-          vanillaPath = None }
-
-    let game = CWTools.Games.EU5.EU5Game(stlsettings)
-    game
+    CWTools.Games.EU5.EU5Game(fst (buildGameSetupSettings (Some EU5) None serverSettings))
 
 let loadCustom serverSettings =
-    let configs =
-        getConfigFiles serverSettings.cachePath serverSettings.useManualRules serverSettings.manualRulesFolder serverSettings.bundledRulesPath serverSettings.preferBundledRules
-
-    let folders = configs |> List.tryPick getFolderList
-
-
-
-    let stlsettings =
-        { CWTools.Games.Custom.CustomSettings.rootDirectories = getRootDirectories serverSettings
-          modFilter = None
-          scriptFolders = folders
-          excludeGlobPatterns = Some serverSettings.dontLoadPatterns
-          validation =
-            { validateVanilla = serverSettings.validateVanilla
-              experimental = serverSettings.experimental
-              langs = serverSettings.languages }
-          rules =
-            Some
-                { ruleFiles = configs
-                  validateRules = true
-                  debugRulesOnly = false
-                  debugMode = serverSettings.debug_mode }
-          embedded = FromConfig([], [])
-          debugSettings = DebugSettings.Default
-          maxFileSize = Some serverSettings.maxFileSize
-          vanillaPath = None }
-
-    let game = CWTools.Games.Custom.CustomGame(stlsettings, "custom")
-    game
+    CWTools.Games.Custom.CustomGame(fst (buildGameSetupSettings None None serverSettings), "custom")
 
 let (|TrySuccess|TryFailure|) tryResult =
     match tryResult with

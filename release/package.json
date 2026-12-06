@@ -233,16 +233,6 @@
                     "group": "navigation@9"
                 },
                 {
-                    "command": "cwtools.localisation.translateSelection",
-                    "when": "resourceExtname == .yml && editorHasSelection",
-                    "group": "navigation@7"
-                },
-                {
-                    "command": "cwtools.localisation.polishSelection",
-                    "when": "resourceExtname == .yml && editorHasSelection",
-                    "group": "navigation@8"
-                },
-                {
                     "command": "cwtools.shipIcons.generateSheet",
                     "when": "cwtools.workspaceIsMod && config.stellarisLanguageServices.cache.stellaris",
                     "group": "navigation@10"
@@ -257,16 +247,6 @@
                 {
                     "command": "cwtools.vanillaCompare.migrateBlockFromVanilla",
                     "when": "resourceExtname == .txt || resourceExtname == .shader || resourceExtname == .fxh",
-                    "group": "stellaris@2"
-                },
-                {
-                    "command": "cwtools.localisation.translateSelection",
-                    "when": "resourceExtname == .yml",
-                    "group": "stellaris@1"
-                },
-                {
-                    "command": "cwtools.localisation.polishSelection",
-                    "when": "resourceExtname == .yml",
                     "group": "stellaris@2"
                 },
                 {
@@ -599,18 +579,6 @@
                 "title": "%commands.stellarisLanguageServices.workshop.upload.title%",
                 "category": "CWTools",
                 "icon": "$(cloud-upload)"
-            },
-            {
-                "command": "cwtools.localisation.translateSelection",
-                "title": "%commands.stellarisLanguageServices.localisation.translateSelection.title%",
-                "category": "Stellaris AI",
-                "icon": "$(globe)"
-            },
-            {
-                "command": "cwtools.localisation.polishSelection",
-                "title": "%commands.stellarisLanguageServices.localisation.polishSelection.title%",
-                "category": "Stellaris AI",
-                "icon": "$(sparkle)"
             },
             {
                 "command": "cwtools.localisation.generateAuraForBlock",

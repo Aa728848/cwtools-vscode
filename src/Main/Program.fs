@@ -10354,7 +10354,6 @@ type Server(client: ILanguageClient) =
 
                         let shaderStringProperty = JsonArgs.stringProperty
 
-                        let shaderRawStringProperty = JsonArgs.rawStringProperty
 
                         let shaderIntProperty name fields =
                             match JsonArgs.tryProperty name fields with
@@ -10438,35 +10437,6 @@ type Server(client: ILanguageClient) =
                                     Choice2Of2(
                                         shaderErrorJson operation uriText "path is outside the workspace and the known shader roots."
                                     )
-
-                        let shaderEditPathFromUri (operation: string) (uriText: string) : Choice<string, JsonValue> =
-                            let filePath =
-                                try
-                                    getPathFromDoc (Uri uriText)
-                                with _ ->
-                                    ""
-
-                            if String.IsNullOrWhiteSpace filePath then
-                                Choice2Of2(shaderErrorJson operation uriText "uri is not a valid file URI.")
-                            elif PdxShaderFeatures.isShaderFile filePath then
-                                shaderPathFromUri operation uriText
-                            elif Path.GetExtension(filePath).Equals(".gfx", StringComparison.OrdinalIgnoreCase) then
-                                let canonical = PdxShaderProject.canonicalizePath filePath
-                                let workspaceRoots =
-                                    match workspaceFolders with
-                                    | folders when not folders.IsEmpty -> folders |> List.map (fun folder -> folder.uri.LocalPath)
-                                    | _ -> rootUri |> Option.map (fun uri -> uri.LocalPath) |> Option.toList
-                                let inWorkspace =
-                                    workspaceRoots
-                                    |> List.exists (fun root ->
-                                        let rootCanonical = PdxShaderProject.canonicalizePath root
-                                        canonical = rootCanonical
-                                        || canonical.StartsWith(rootCanonical + "/", StringComparison.Ordinal))
-
-                                if inWorkspace then Choice1Of2 filePath
-                                else Choice2Of2(shaderErrorJson operation uriText "interface .gfx writes must stay inside a workspace root.")
-                            else
-                                Choice2Of2(shaderErrorJson operation uriText "uri must reference a .shader, .fxh, or interface .gfx file.")
 
                         let shaderEvidenceJson (model: PdxShaderRuntime.ShaderRuntimeModel) (evidence: PdxShaderRuntime.ShaderCallEvidence) =
                             let invocation =
@@ -11110,185 +11080,6 @@ type Server(client: ILanguageClient) =
                                                    "diagnostics",
                                                    JsonValue.Array(diagnostics |> List.map diagnosticJson |> Array.ofList) |]
                                         )
-
-                        // - cwtools.ai.shader.preflightEdit -
-                        // Host-only, fail-closed safety policy for exact proposed Shader
-                        // text and interface effectFile edits. It is intentionally not a
-                        // model-visible tool: every file write invokes it automatically.
-                        | { command = "cwtools.ai.shader.preflightEdit"
-                            arguments = args } ->
-                            let fields = shaderArgsRecord args
-                            let operation = "cwtools.ai.shader.preflightEdit"
-
-                            match
-                                shaderStringProperty "uri" fields,
-                                shaderRawStringProperty "previousText" fields,
-                                shaderRawStringProperty "text" fields
-                            with
-                            | Some uriText, Some previousText, Some proposedText ->
-                                if previousText.Length > 4_000_000 || proposedText.Length > 4_000_000 then
-                                    Some(shaderErrorJson operation uriText "shader preflight payload exceeds the 4,000,000 character safety limit.")
-                                else
-                                    match shaderEditPathFromUri operation uriText with
-                                    | Choice2Of2 error -> Some error
-                                    | Choice1Of2 filePath ->
-                                        let replaceOpenDocument text =
-                                            (filePath, text)
-                                            :: (openShaderScriptDocuments ()
-                                                |> List.filter (fun (path, _) -> not (PdxShaderProject.sameFilePath path filePath)))
-
-                                        let issues = ResizeArray<string>()
-                                        let mutable diagnosticsJson = JsonValue.Array [||]
-                                        let mutable removedEffects: string list = []
-                                        let mutable addedEffects: string list = []
-                                        let mutable compileRoot: string option = None
-                                        let mutable compileMemberCount = 0
-                                        let mutable rendererSubtypes: string list = []
-                                        let isShader = PdxShaderFeatures.isShaderFile filePath
-
-                                        if isShader then
-                                            let effectNames text =
-                                                PdxShaderProject.createSnapshot
-                                                    PdxShaderProject.CurrentDocument
-                                                    filePath
-                                                    filePath
-                                                    text
-                                                |> PdxShaderRuntime.declarationsFromSnapshot
-                                                |> List.filter (fun declaration -> declaration.kind = PdxShaderRuntime.EffectDeclaration)
-                                                |> List.map _.name
-                                                |> List.distinctBy (fun name -> name.ToLowerInvariant())
-
-                                            let beforeNames = effectNames previousText
-                                            let afterNames = effectNames proposedText
-                                            let beforeKeys = beforeNames |> List.map (fun name -> name.ToLowerInvariant()) |> Set.ofList
-                                            let afterKeys = afterNames |> List.map (fun name -> name.ToLowerInvariant()) |> Set.ofList
-                                            removedEffects <- beforeNames |> List.filter (fun name -> not (afterKeys.Contains(name.ToLowerInvariant())))
-                                            addedEffects <- afterNames |> List.filter (fun name -> not (beforeKeys.Contains(name.ToLowerInvariant())))
-
-                                            let model = shaderRuntimeModel ()
-                                            for effectName in removedEffects do
-                                                let policyReason =
-                                                    match PdxShaderRuntime.renamePolicy model effectName with
-                                                    | PdxShaderRuntime.RenameAllowed reason ->
-                                                        sprintf "%s; a declaration-only write still cannot prove that every caller is updated atomically" reason
-                                                    | PdxShaderRuntime.RenameRequiresExplicitForce reason -> reason
-                                                    | PdxShaderRuntime.RenameDenied reason -> reason
-
-                                                issues.Add(sprintf "Effect '%s' was removed or renamed: %s." effectName policyReason)
-
-                                            let diagnostics =
-                                                PdxShaderFeatures.validateFromResources (game.AllFiles()) filePath proposedText
-
-                                            let diagnosticJson (error: CWError) =
-                                                let severity =
-                                                    match error.severity with
-                                                    | Severity.Error -> "error"
-                                                    | Severity.Warning -> "warning"
-                                                    | Severity.Information -> "info"
-                                                    | _ -> "hint"
-
-                                                JsonValue.Record
-                                                    [| "code", JsonValue.String error.code
-                                                       "severity", JsonValue.String severity
-                                                       "message", JsonValue.String error.message
-                                                       "range", locationToJson error.range |]
-
-                                            diagnosticsJson <- JsonValue.Array(diagnostics |> List.map diagnosticJson |> Array.ofList)
-
-                                            let errors = diagnostics |> List.filter (fun diagnostic -> diagnostic.severity = Severity.Error)
-                                            for diagnostic in errors do
-                                                issues.Add(sprintf "%s: %s" diagnostic.code diagnostic.message)
-
-                                            match PdxShaderRuntime.compileUnitFor (game.AllFiles()) (replaceOpenDocument proposedText) filePath with
-                                            | None -> issues.Add("The proposed document could not be resolved to a shader compile unit.")
-                                            | Some (unit, _) ->
-                                                compileRoot <- Some unit.root.displayPath
-                                                compileMemberCount <- unit.effective.Length
-                                                for problem in unit.problems do
-                                                    issues.Add(sprintf "Compile-unit include problem: %A" problem)
-
-                                            let semantic =
-                                                PdxShaderProject.createSnapshot
-                                                    PdxShaderProject.CurrentDocument
-                                                    filePath
-                                                    filePath
-                                                    proposedText
-                                                |> PdxShaderProject.semanticSnapshot
-
-                                            if PdxShaderPreprocessor.defaultPlatformVariants.IsEmpty then
-                                                issues.Add("No platform macro profiles are available for variant analysis.")
-                                            else
-                                                semantic.preprocessor.regions
-                                                |> List.map _.condition
-                                                |> PdxShaderPreprocessor.compareVariants PdxShaderPreprocessor.defaultPlatformVariants
-                                                |> ignore
-                                        else
-                                            // Structured runtime extraction compares effectFile selections;
-                                            // no text regex is used to make a safety decision.
-                                            let shaderGameVersion = if activeGame = STL then stlGameVersion else None
-                                            let beforeModel =
-                                                PdxShaderRuntime.buildModel shaderGameVersion (game.AllFiles()) (replaceOpenDocument previousText)
-                                            let afterModel =
-                                                PdxShaderRuntime.buildModel shaderGameVersion (game.AllFiles()) (replaceOpenDocument proposedText)
-                                            let selections (model: PdxShaderRuntime.ShaderRuntimeModel) =
-                                                model.evidence
-                                                |> List.filter (fun evidence ->
-                                                    evidence.kind = PdxShaderRuntime.EffectFileSelection
-                                                    && PdxShaderProject.sameFilePath evidence.sourceFile filePath)
-                                                |> List.map _.value
-                                                |> List.distinct
-                                                |> List.sort
-
-                                            let beforeSelections = selections beforeModel
-                                            let afterSelections = selections afterModel
-                                            addedEffects <- afterSelections |> List.except beforeSelections
-                                            removedEffects <- beforeSelections |> List.except afterSelections
-                                            rendererSubtypes <-
-                                                afterModel.interfaceSprites
-                                                |> List.filter (fun sprite -> PdxShaderProject.sameFilePath sprite.sourceFile filePath)
-                                                |> List.map _.rendererSubtype
-                                                |> List.distinct
-                                                |> List.sort
-
-                                            if beforeSelections <> afterSelections then
-                                                let resolvedTargets =
-                                                    afterModel.effects
-                                                    |> List.filter (fun effect ->
-                                                        effect.allEvidence
-                                                        |> List.exists (fun evidence ->
-                                                            evidence.kind = PdxShaderRuntime.EffectFileSelection
-                                                            && PdxShaderProject.sameFilePath evidence.sourceFile filePath))
-
-                                                if resolvedTargets.IsEmpty && not afterSelections.IsEmpty then
-                                                    issues.Add("The new effectFile selection does not resolve to a known effective shader file.")
-
-                                                if not removedEffects.IsEmpty && afterSelections.IsEmpty then
-                                                    issues.Add("effectFile was removed; the renderer would lose its versioned Shader contract.")
-
-                                                afterModel.interfaceSprites
-                                                |> List.filter (fun sprite -> PdxShaderProject.sameFilePath sprite.sourceFile filePath)
-                                                |> List.collect (PdxShaderRuntime.validateRendererInvocation afterModel)
-                                                |> List.iter issues.Add
-
-                                        let issueList = issues |> Seq.distinct |> Seq.toList
-
-                                        Some(
-                                            JsonValue.Record
-                                                [| "ok", JsonValue.Boolean true
-                                                   "allowed", JsonValue.Boolean issueList.IsEmpty
-                                                   "file", JsonValue.String(filePath.Replace('\\', '/'))
-                                                   "targetKind", JsonValue.String(if isShader then "shader" else "interface_gfx")
-                                                   "issues", JsonValue.Array(issueList |> List.map JsonValue.String |> Array.ofList)
-                                                   "removed", JsonValue.Array(removedEffects |> List.map JsonValue.String |> Array.ofList)
-                                                   "added", JsonValue.Array(addedEffects |> List.map JsonValue.String |> Array.ofList)
-                                                   "compileRoot", compileRoot |> Option.map (fun path -> JsonValue.String(path.Replace('\\', '/'))) |> Option.defaultValue JsonValue.Null
-                                                   "compileMemberCount", JsonValue.Number(decimal compileMemberCount)
-                                                   "platformProfileCount", JsonValue.Number(decimal PdxShaderPreprocessor.defaultPlatformVariants.Length)
-                                                   "rendererSubtypes", JsonValue.Array(rendererSubtypes |> List.map JsonValue.String |> Array.ofList)
-                                                   "diagnostics", diagnosticsJson |]
-                                        )
-                            | _ ->
-                                Some(shaderErrorJson operation "arguments" "uri, previousText and text are required string fields.")
 
                         // - cwtools.ai.shader.compareVanilla -
                         // Effective vs overridden vanilla declarations, by effect name or file.
@@ -13252,47 +13043,23 @@ type Server(client: ILanguageClient) =
                                 allDiagArgs |> List.tryItem 1
                                 |> Option.bind (function JsonValue.Number n -> Some(int n) | _ -> None)
                                 |> Option.defaultValue 1000
-                            // Exact match, as documented ("filter by severity") and as the
-                            // in-extension implementation behaves. A cumulative threshold made
-                            // `severity: "warning"` return errors too.
-                            let severityOk sev =
-                                match severityArg with
-                                | None | Some "all" -> true
-                                | Some desired -> sev = desired
-                            let mutable totalErrors = 0
-                            let mutable totalWarnings = 0
-                            let mutable matched = 0
-                            let seen = System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
-                            let collected = System.Collections.Generic.List<JsonValue>()
-                            for kvp in fileDiagnosticStates do
-                                let filePath = kvp.Key.Replace('\\', '/')
-                                for d in kvp.Value.diagnostics do
-                                    let sev = diagnosticSeverityToString d.severity
-                                    // The same location can be published twice (a file stored under
-                                    // two path spellings, or a validation pass reporting one key via
-                                    // two rules). Count and return each distinct issue once.
-                                    let key =
-                                        String.concat
-                                            "|"
-                                            [ filePath.ToLowerInvariant()
-                                              string d.range.start.line
-                                              string d.range.start.character
-                                              d.code |> Option.defaultValue ""
-                                              d.message ]
-                                    if seen.Add key then
-                                        if sev = "error" then totalErrors <- totalErrors + 1
-                                        elif sev = "warning" then totalWarnings <- totalWarnings + 1
-                                        if severityOk sev then
-                                            matched <- matched + 1
-                                            if collected.Count < limitVal then
-                                                collected.Add(
-                                                    JsonValue.Record
-                                                        [| "file",     JsonValue.String filePath
-                                                           "code",     JsonValue.String (d.code |> Option.defaultValue "")
-                                                           "message",  JsonValue.String d.message
-                                                           "severity", JsonValue.String sev
-                                                           "line",     JsonValue.Number(decimal d.range.start.line)
-                                                           "column",   JsonValue.Number(decimal d.range.start.character) |])
+                            let agg =
+                                fileDiagnosticStates
+                                |> Seq.map (fun kvp -> kvp.Key, kvp.Value.diagnostics)
+                                |> DiagnosticMerge.aggregateDiagnostics diagnosticSeverityToString severityArg limitVal
+                            let totalErrors = agg.totalErrors
+                            let totalWarnings = agg.totalWarnings
+                            let matched = agg.matched
+                            let collected = System.Collections.Generic.List<JsonValue>(agg.items.Length)
+                            for item in agg.items do
+                                collected.Add(
+                                    JsonValue.Record
+                                        [| "file",     JsonValue.String item.file
+                                           "code",     JsonValue.String item.code
+                                           "message",  JsonValue.String item.message
+                                           "severity", JsonValue.String item.severity
+                                           "line",     JsonValue.Number(decimal item.line)
+                                           "column",   JsonValue.Number(decimal item.column) |])
                             // Report the aggregate's own freshness: the paginated path used to
                             // hard-code "fresh", so a mid-reload snapshot looked authoritative.
                             let loadingStatus = loadingRuntimeSnapshot ()

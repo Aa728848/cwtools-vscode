@@ -89,7 +89,6 @@ function requestDocumentSave(): void {
 
 
 
-const OFF_CANVAS_THRESHOLD = 5_000;
 const SAFE_HIDDEN_POSITION = -9_999;
 
 // ─── Colors ─────────────────────────────────────────────────────────────────

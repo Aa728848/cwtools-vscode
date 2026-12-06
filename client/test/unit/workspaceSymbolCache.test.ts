@@ -34,26 +34,6 @@ function loadModules(): { cache: CacheModule; workspacePaths: WorkspacePathsModu
     }
 }
 
-const SAMPLE_FILE = 'events/legacy.txt';
-
-function sampleChangedFile(root: string) {
-    return [{
-        path: path.join(root, SAMPLE_FILE),
-        size: 12,
-        mtimeMs: 100,
-        origin: 'workspace' as const,
-        fileVersion: 1,
-        entries: [{
-            name: 'legacy.1',
-            kind: 'event',
-            file: path.join(root, SAMPLE_FILE),
-            line: 1,
-            source: 'script' as const,
-            origin: 'workspace' as const,
-        }],
-    }];
-}
-
 describe('WorkspaceSymbolSqliteCache', () => {
     let tempDir: string;
     let databasePath: string;

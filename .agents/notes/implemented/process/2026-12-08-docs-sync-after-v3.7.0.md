@@ -17,7 +17,7 @@ Status: implemented
   - 产品与安装：`README.md`、`docs/marketplace-readme.md`（并由 `npm run build:docs` 重新生成 `release/README.md`）。
   - 运行时边界与不变量：`ARCHITECTURE.md`、`docs/cwtools-core-handoff.md`。
   - 贡献、验证与打包：`CONTRIBUTING.md`、`tools/perf/README-lsp.md`、`.agents/workflows/package.md`、`.agents/skills/release-extension/SKILL.md`。
-  - 常驻 AI 规则：`AGENTS.md`。
+  - 常驻 AI 规则：`AGENTS.md`（并提炼新增 `Optimization, Simplification, And Invariants` 章节：基线+剖析先行、零漂移小步等价优化、F#/C# 热路径纪律、零功能裁剪精简与产物验收、显式不变量与零依赖属性测试、npm 发布前清理旧 `dist/` 及下游预检、`CWToolsTests` 勿直跑 `.exe`）。
   - 子模块文档：`submodules/cwtools-mcp/README.md`、`submodules/cwtools-mcp/packages/cwtools-mcp/README.md`（CLI 参数经 `src/config.ts` 核实为 `--bridge-manifest`）、`submodules/dsh-cwtool/README.md`（改为指向 `package.json` 锁定版本避免再次漂移）、`submodules/dsh-cwtool/CONTRIBUTING.md`。
 - 不改动 `docs/better_stellaris/`、`docs/stellaris-engine-performance-scan.md`（Stellaris 4.6 引擎反编译参考）、`tools/rules-sync/README.md`、`tools/engine-cost/README.md`、`docs/cwt-rule-config.md` 与 `docs/diagnostic-codes.md`（扫描确认无过时引用）。
 

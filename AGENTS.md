@@ -30,7 +30,7 @@ Standing operating orders for AI coding assistants in this repository. Keep chan
 
 ## Submodules
 
-Commit and test inside a submodule before bumping the root pointer; never mix library, rules, and MCP changes in one undifferentiated commit:
+Commit and test inside a submodule before bumping the root pointer; never mix library, rules, and MCP changes in one undifferentiated commit. Before publishing standalone npm packages, prune stale `dist/` artifacts left by deleted sources, build and test downstream consumers (`dsh-cwtools`) before any irreversible `npm publish`, and publish in dependency order (`cwtools-shared` → `cwtools-node` → `cwtools-mcp` → `dsh-cwtools`):
 
 - `submodules/cwtools/`: upstream F# library.
 - `submodules/cwtools-stellaris-config/`: Stellaris CWT rules content.
@@ -44,13 +44,23 @@ Commit and test inside a submodule before bumping the root pointer; never mix li
 - **MCP (`submodules/cwtools-mcp/`)**: whitelisted domain writes are enabled by default; reject non-whitelisted writes. Add new semantic capabilities as read-only `cwtools.ai.*` LSP commands via `readCmd` in `src/LSP/Commands.fs` (`allCommands`) first. Never hand-edit generated detection files; update `cwtools-shared/src/tools/catalog.ts` with dispatch and contract tests. After changing `client/extension/workspaceGameDetection.ts`, run `npm run generate:mcp-detection` (or `check:mcp-detection`), then build and run `npm run test:contracts` inside `submodules/cwtools-mcp`.
 - **F# & Shader (`src/`, `submodules/cwtools/`)**: reuse `PdxShaderFeatures`; preserve bracket-depth scanning, escaped-quote handling, supported caches, and Windows-only case-insensitive path comparison. Keep `vanillaCacheSchemaVersion` sourced from `CWTools.Serializer.currentCacheFormatVersion` (CWB/CWV v3 explicit 8-byte header) and preserve `StringComparer.Ordinal` when deserializing `ConcurrentDictionary<string, StringTokens>` on .NET 10. Do not mark `Position.maxLine`/`maxColumn`/`maxFileIndex` `[<Literal>]` (triggers `FS3190` in `Program.fs`). Stellaris incremental scripted-type refresh spans `src/Main/Program.fs` and `submodules/cwtools/`—compare against full refresh and keep commits separate.
 
+## Optimization, Simplification, And Invariants
+
+Distilled standing discipline for performance, cleanup, and hardening work (historical benchmarks and batch rationale live in [the performance, simplification, and CWB v3 Owning Note](.agents/notes/implemented/simplification/2026-12-07-moonshot-perf-simplify-pbt-invariants.md)):
+
+- **Baseline & profile first**: measure wall time, cumulative GC allocation, peak RSS, and exact diagnostic counts on a representative mod (`CWToolsPerformanceCLI` / `tools/perf/`), and profile with `dotnet-trace --profile dotnet-sampled-thread-time` before editing; do not optimize blind.
+- **Zero-drift batching**: apply optimizations in small, strictly semantics-equivalent batches; a speed or memory improvement with changed diagnostic counts or AST/`range` drift is a correctness regression.
+- **Hot-path hygiene (F# / C#)**: hoist loop-invariant dictionaries and sorts, and prefer single-pass folds or target-type-scoped refreshes over repeated traversals. Avoid hot-path `Guid.NewGuid()` (use per-thread `FastInvalidId`), `seq` callbacks, `%A` reflection formatting, `Regex`, and culture-sensitive string ops (default to `StringComparison.Ordinal` / `StringComparer.Ordinal`). Use `.NET 10` `GetAlternateLookup<ReadOnlySpan<char>>()` to avoid temporary `Substring` allocations, keep fast-path parsers (e.g., `FastCKParser`) falling back to the authoritative parser (`FParsec`) on malformed or edge inputs for exact AST/`range`/error parity, and prefer reclaiming struct alignment padding (zero-cross-word bitfields) over growing hot value types.
+- **Zero-feature-cut simplification**: never remove user-facing product surfaces (Webview editors, MCP tools) just to shrink LOC—delete dead files/shims and deduplicate shared helpers instead. After touching bundling or packaging scripts, verify the final packaged output (`.vsix` or tarball), not only source files.
+- **Explicit invariants & property tests**: write down implicit invariants first and separate real counterexamples from intentional contracts (e.g., `PathIdentity.isUnderRootFor Unix _ "/"` → `false`, `pdxWriteCore.scanBlocks` skipping inline scalars, `PdxShaderPreprocessor` unsigned literals) before editing. For boundary, security, concurrency, or parser fixes, prefer adding zero-dependency deterministic property-based tests (`CWToolsTests/BugPropertyTests.fs`, `src/Main/BugProperty.Tests.fsx`, `client/test/unit/bugPropertyTests.test.ts`, `tools/rules-sync/optional-fields.test.ts`, `cwtools-mcp` `bugProperty*.contract.test.ts`).
+
 ## Verification
 
 Run the narrowest check covering your change, then broaden by risk (full table in [CONTRIBUTING.md](CONTRIBUTING.md#verification-matrix)):
 
 - Docs: `npm run build:docs` and `npm run check:release -- --skip-compile --skip-test`.
 - TS / Webview / MCP host: `npm run compile`, `npm run typecheck:test`, targeted unit tests, then `npm run test:unit`.
-- F# backend: `dotnet build src/LSP/`, `dotnet build src/Main/`, `npm run test:fsx` (8-worker bounded parallel runner); run `dotnet build`/`dotnet test` serially (`-m:1`) when sharing solution artifacts.
+- F# backend: `dotnet build src/LSP/`, `dotnet build src/Main/`, `npm run test:fsx` (8-worker bounded parallel runner); run `dotnet build`/`dotnet test` serially (`-m:1`) when sharing solution artifacts. For `submodules/cwtools/CWToolsTests/`, run `dotnet test -c Release -m:1 --nologo` and judge by the summary (`0 failed`, as Expecto `[E]` logs can still yield exit code `1`)—never substitute running `CWToolsTests.exe` directly (it can exit `0` despite failures).
 - Integration / LSP contracts: `npm test`, `npm run test:shader-lsp`, `npm run test:cwt-lsp`, `npm run test:cwt-game-lsp` (these launch the packaged `release/bin/server/<rid>/CWTools Server`, so republish the server to exercise backend edits; Stellaris game model requires vanilla data or `stl.cwb`, otherwise degrades to generic game).
 - Pre-release gate: `npm run verify`.
 

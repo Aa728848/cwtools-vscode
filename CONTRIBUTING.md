@@ -57,13 +57,13 @@ Run the narrowest useful check first, then broaden when crossing subsystem bound
 | Extension Host or Webview TS | `npm run compile`, `npm run typecheck:test`, targeted unit tests |
 | MCP, DSH, or host tools | Shared/Node/MCP contract tests, DSH Host/Client tests, then `npm run test:unit` |
 | Docs | `npm run build:docs` and `npm run check:release -- --skip-compile --skip-test` |
-| F# LSP / server | `dotnet build src/LSP/` and/or `dotnet build src/Main/`, plus `npm run test:fsx` |
-| Integration / Shader / CWT LSP | `npm test`, `npm run test:shader-lsp`, `npm run test:cwt-lsp`, `npm run test:cwt-game-lsp` |
+| F# LSP / server | `dotnet build src/LSP/` and/or `dotnet build src/Main/` (use `-m:1` serially when building sibling projects), plus `npm run test:fsx` (8-worker bounded parallel runner); inside `submodules/cwtools/`, run `dotnet test CWToolsTests/CWToolsTests.fsproj -c Release -m:1 --nologo` (judge by summary `0 failed`; do not substitute running `CWToolsTests.exe` directly) and `CWToolsCSTests/` |
+| Integration / Shader / CWT LSP | `npm test`, `npm run test:shader-lsp`, `npm run test:cwt-lsp`, `npm run test:cwt-game-lsp` (launches packaged `release/bin/server/<rid>/CWTools Server`; republish server binaries to test backend edits) |
 | CWT rules sync | `npm run test:rules-sync` plus the relevant `rules:stellaris:*` command |
 | Domain tools / workspace detection | Update `cwtools-shared/src/tools/catalog.ts` with dispatch, run `npm run generate:mcp-detection` when detection changes, then `npm run build && npm run test:contracts` inside `submodules/cwtools-mcp` |
 | Broad pre-release gate | `npm run verify` |
 
-Use `npm run check:mcp-detection` for a read-only workspace-detection drift check. Tool catalog consistency is covered by shared contract tests.
+Use `npm run check:mcp-detection` for a read-only workspace-detection drift check. Tool catalog consistency is covered by shared contract tests. Zero-dependency deterministic property-based tests run as part of `CWToolsTests` (`BugPropertyTests.fs`), `npm run test:fsx` (`src/Main/BugProperty.Tests.fsx`), `npm run test:unit` (`bugPropertyTests.test.ts`, `optional-fields.test.ts`), and `cwtools-mcp` `test:contracts`.
 
 ### Repository boundaries and submodules
 
@@ -75,22 +75,23 @@ Use `npm run check:mcp-detection` for a read-only workspace-detection drift chec
 | `submodules/cwtools/` | Upstream CWTools parser, validation, game model, and Shader semantics |
 | `submodules/cwtools-stellaris-config/` | Stellaris CWT rule data |
 | `submodules/cwtools-mcp/` | Separately released MCP server packages (`cwtools-shared`, `cwtools-node`, `cwtools-mcp`) |
+| `submodules/dsh-cwtool/` | Separately released DeepSeek Harness native plugin (`dsh-cwtools`) |
 
 Each submodule has independent history and release cadence: commit and test inside the submodule first, then update the root pointer. Keep library code, rules data, and MCP releases in separate commits.
 
 ### Coding expectations
 
 - Keep patches scoped and preserve unrelated working-tree changes.
-- Reuse shared helpers (`gameProfiles.ts`, `indexing/`, `pathScope.ts`, `fileExtensions.ts`) before introducing new abstractions.
+- Reuse shared helpers (`gameProfiles.ts`, `indexing/`, `pathScope.ts`, `fileExtensions.ts`, `webviewHtml.ts`, `webviewDom.ts`) before introducing new abstractions.
 - Treat file contents, JSON, Webview messages, tool arguments, LSP/MCP payloads, and process output as untrusted input; validate and narrow at the boundary using `unknown`, type guards, and discriminated unions rather than new `any` or unchecked assertions.
-- Preserve cancellation, timeouts, and disposal in async code; report errors with actionable context via `ErrorReporter` (not bare `console.error`) in Extension Host and AI code.
+- Preserve cancellation, timeouts, and disposal in async code; report errors with actionable context via `ErrorReporter` (not bare `console.error`) in Extension Host and MCP host code.
 - Keep filesystem-derived outputs deterministic, bound caches and concurrency, and add focused regression tests for observable behavior changes.
 
 Domain constraints:
-- **Webviews (`client/webview/`)**: no `vscode`/`fs`/`path`/`require()`, communicate only via `postMessage`, use VS Code theme variables, support `prefers-reduced-motion`, dispose renderers/GPU/listeners/loops, and keep file I/O and `ReadTracker` in the Host.
+- **Webviews (`client/webview/`)**: no `vscode`/`fs`/`path`/`require()`, communicate only via `postMessage`, use VS Code theme variables, support `prefers-reduced-motion`, dispose renderers/GPU/listeners/loops, and keep file I/O in the Host. Do not overwrite Rollup-concatenated preview CSS (`mapPreviewCommon.css` / `graphPreviewCommon.css`) with single-file copies.
 - **MCP and host tools**: keep `cwtools-shared/src/tools/catalog.ts`, host capability filtering, and shared dispatch synchronized. Preserve path containment, sorted locking, per-file exclusion, cancellation, and evidence prechecks. External Agents own planning, shell, memory, and general editing.
 - **F# & Shader (`src/`, `submodules/cwtools/`)**: reuse `PdxShaderFeatures`, handle nested block depth and escaped quotes, use case-insensitive path comparison only on Windows, and compare Stellaris incremental refresh results against full refreshes.
-- **Localisation & docs**: update English and Chinese together (`client/extension/messages.ts`, `release/package.nls*.json`, and single-source bilingual docs). Never rewrite `.yml` localisation files with a generic text writer—use `write_localisation` to preserve encoding/BOM. Never duplicate version numbers outside root `package.json` and `release/package.json`.
+- **Localisation & docs**: update English and Chinese together (`release/package.nls*.json`, `client/extension/diagnosticI18n.ts`, `client/extension/panelI18n.ts`, `client/extension/shipDesign/messages.ts`, and single-source bilingual docs). Never rewrite `.yml` localisation files with a generic text writer—use `write_localisation` to preserve encoding/BOM. Never duplicate version numbers outside root `package.json` and `release/package.json`.
 - **Agent Notes**: record or update a Simplified Chinese decision note in `.agents/notes/` for every non-trivial change (see [.agents/notes/README.md](.agents/notes/README.md)).
 
 ### CWT rule work
@@ -104,6 +105,8 @@ npm run rules:stellaris:update
 npm run rules:stellaris:report
 npm run rules:stellaris:contracts
 npm run rules:stellaris:optional-fields
+npm run rules:stellaris:gui
+npm run rules:stellaris:stale-fields
 ```
 
 Pass `--no-shader-abi` to `report` when you need a read-only report that leaves `config/shader/` untouched.
@@ -192,13 +195,13 @@ npm install
 | Extension Host 或 Webview TS | `npm run compile`、`npm run typecheck:test`、相关单元测试 |
 | MCP、DSH 或宿主工具 | 共享/Node/MCP 契约测试、DSH Host/Client 测试，随后 `npm run test:unit` |
 | 文档 | `npm run build:docs` 与 `npm run check:release -- --skip-compile --skip-test` |
-| F# LSP / 服务端 | `dotnet build src/LSP/` 与/或 `dotnet build src/Main/`，以及 `npm run test:fsx` |
-| 集成 / Shader / CWT LSP | `npm test`、`npm run test:shader-lsp`、`npm run test:cwt-lsp`、`npm run test:cwt-game-lsp` |
+| F# LSP / 服务端 | `dotnet build src/LSP/` 与/或 `dotnet build src/Main/`（共享产物时用 `-m:1` 串行），以及 `npm run test:fsx`（8-worker 有界并发）；`submodules/cwtools/` 内运行 `dotnet test CWToolsTests/CWToolsTests.fsproj -c Release -m:1 --nologo`（以摘要 `0 failed` 为准，勿直跑 `CWToolsTests.exe` 替代）与 `CWToolsCSTests/` |
+| 集成 / Shader / CWT LSP | `npm test`、`npm run test:shader-lsp`、`npm run test:cwt-lsp`、`npm run test:cwt-game-lsp`（拉起预打包的 `release/bin/server/<rid>/CWTools Server`，验证 F# 后端改动前需先重新发布服务端） |
 | CWT 规则同步 | `npm run test:rules-sync` 及对应的 `rules:stellaris:*` 命令 |
 | 领域工具 / 工作区探测 | 同步修改 `cwtools-shared/src/tools/catalog.ts` 与 dispatcher；探测变化时运行 `npm run generate:mcp-detection`，随后在 `submodules/cwtools-mcp` 内执行 `npm run build && npm run test:contracts` |
 | 发布前全量门禁 | `npm run verify` |
 
-工作区探测的只读漂移检查可使用 `npm run check:mcp-detection`；工具目录一致性由共享契约测试覆盖。
+工作区探测的只读漂移检查可使用 `npm run check:mcp-detection`；工具目录一致性由共享契约测试覆盖。零依赖确定性属性测试随 `CWToolsTests`（`BugPropertyTests.fs`）、`npm run test:fsx`（`src/Main/BugProperty.Tests.fsx`）、`npm run test:unit`（`bugPropertyTests.test.ts`、`optional-fields.test.ts`）与 `cwtools-mcp` `test:contracts` 一起运行。
 
 ### 仓库边界与子模块
 
@@ -210,22 +213,23 @@ npm install
 | `submodules/cwtools/` | 上游 CWTools 解析、校验、游戏模型与 Shader 语义 |
 | `submodules/cwtools-stellaris-config/` | Stellaris CWT 规则数据 |
 | `submodules/cwtools-mcp/` | 独立发布的 MCP 服务包（`cwtools-shared`、`cwtools-node`、`cwtools-mcp`） |
+| `submodules/dsh-cwtool/` | 独立发布的 DeepSeek Harness 原生插件（`dsh-cwtools`） |
 
-三个子模块拥有独立历史与发布周期：先在子模块内测试并提交，再更新根仓库指针；库代码、规则数据与 MCP 发布不要混在同一个提交中。
+四个子模块拥有独立历史与发布周期：先在子模块内测试并提交，再更新根仓库指针；库代码、规则数据、MCP 与 DSH 发布不要混在同一个提交中。
 
 ### 编码要求
 
 - 保持改动聚焦，不覆盖无关工作区更改。
-- 优先复用共享 helper（`gameProfiles.ts`、`indexing/`、`pathScope.ts`、`fileExtensions.ts`），避免重复造轮子。
+- 优先复用共享 helper（`gameProfiles.ts`、`indexing/`、`pathScope.ts`、`fileExtensions.ts`、`webviewHtml.ts`、`webviewDom.ts`），避免重复造轮子。
 - 将文件内容、JSON、Webview 消息、工具参数、LSP/MCP payload 与进程输出视为不可信输入；在边界用 `unknown`、类型守卫和可辨识联合收窄，避免新增 `any` 或无校验断言。
 - 保留异步代码的取消、超时与释放逻辑；Extension Host 与 MCP 宿主代码通过 `ErrorReporter` 上报带上下文的错误，不使用裸 `console.error`。
 - 文件系统派生输出保持确定排序，缓存与并发保持有界，可观察行为变更补充针对性回归测试。
 
 领域约束：
-- **Webview（`client/webview/`）**：禁止 `vscode`/`fs`/`path`/`require()`，仅通过 `postMessage` 通信；使用 VS Code 主题变量并支持 `prefers-reduced-motion`；关闭时释放渲染器/GPU/监听器/动画循环；文件访问与 `ReadTracker` 留在宿主。
+- **Webview（`client/webview/`）**：禁止 `vscode`/`fs`/`path`/`require()`，仅通过 `postMessage` 通信；使用 VS Code 主题变量并支持 `prefers-reduced-motion`；关闭时释放渲染器/GPU/监听器/动画循环；文件访问留在宿主。不要用单文件拷贝覆盖 Rollup 拼接的预览 CSS（`mapPreviewCommon.css` / `graphPreviewCommon.css`）。
 - **MCP 与宿主工具**：同步维护 `cwtools-shared/src/tools/catalog.ts`、宿主能力过滤和共享 dispatcher；保留路径包含、排序锁、单文件排他、取消与证据预检。计划、Shell、记忆和通用编辑由外部 Agent 负责。
 - **F# 与 Shader（`src/`、`submodules/cwtools/`）**：复用 `PdxShaderFeatures`，保留嵌套块深度与转义引号处理、仅 Windows 不区分大小写路径比较，以及 Stellaris 增量刷新与全量刷新的对比验证。
-- **本地化与文档**：用户可见英文与中文同步更新（`client/extension/messages`、`release/package.nls*.json` 及单源双语文档）。本地化 `.yml` 必须通过 `write_localisation` 写入以保留编码/BOM。不要在根 `package.json` 与 `release/package.json` 之外重复写版本号。
+- **本地化与文档**：用户可见英文与中文同步更新（`release/package.nls*.json`、`client/extension/diagnosticI18n.ts`、`client/extension/panelI18n.ts`、`client/extension/shipDesign/messages.ts` 及单源双语文档）。本地化 `.yml` 必须通过 `write_localisation` 写入以保留编码/BOM。不要在根 `package.json` 与 `release/package.json` 之外重复写版本号。
 - **Agent Notes**：每次非平凡变更均需在 `.agents/notes/` 中记录或原地更新简体中文决策笔记（见 [.agents/notes/README.md](.agents/notes/README.md)）。
 
 ### CWT 规则维护
@@ -239,6 +243,8 @@ npm run rules:stellaris:update
 npm run rules:stellaris:report
 npm run rules:stellaris:contracts
 npm run rules:stellaris:optional-fields
+npm run rules:stellaris:gui
+npm run rules:stellaris:stale-fields
 ```
 
 需要完全只读的报告（不修改 `config/shader/`）时，给 `report` 传入 `--no-shader-abi`。

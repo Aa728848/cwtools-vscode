@@ -89,15 +89,15 @@ npm run check:release -- --skip-compile --skip-test
 
 ### 步骤 4：全平台自包含 Universal VSIX 打包
 
-全新检出在打包前需确保已完成两项依赖准备：`submodules/cwtools-mcp` 内已安装并构建 `cwtools-shared`（`npm ci && npm run build -w cwtools-shared`），以及 `release/` 内已执行 `npm ci --no-audit --no-fund`（供 `vsce` 校验运行时依赖闭包）。
+全新检出在打包前需确保已完成两项依赖准备：`submodules/cwtools-mcp` 内已安装并构建 `cwtools-node`（`npm ci && npm run build -w cwtools-node`，其 `prebuild` 会自动构建 `cwtools-shared`），以及 `release/` 内已执行 `npm ci --no-audit --no-fund`（供 `vsce` 校验运行时依赖闭包；若同步发布了新的 `cwtools-shared` / `cwtools-node` npm 版本，需同时刷新 `release/package.json` 与 `release/package-lock.json`）。
 
-调用自动化打包工具 `package.ps1`，该脚本会严格按顺序依次发布三平台 .NET 运行时，避免多目标锁冲突：
+调用自动化打包工具 `package.ps1`，该脚本会严格按顺序依次发布三平台 .NET 运行时，避免多目标锁冲突，并校验 4 份 Rollup 拼接预览 CSS 存在且非空：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File ./package.ps1
 ```
 
-*打包产物*：`release/foreverskywalker-stellaris-cwtools-<version>.vsix`。
+*打包产物*：`release/foreverskywalker-stellaris-cwtools-<version>.vsix`。若本次包含 F# 后端改动，建议在本地打包更新 `release/bin/server/win-x64/CWTools Server.exe` 后重跑 `npm test`、`npm run test:shader-lsp`、`npm run test:cwt-lsp`、`npm run test:cwt-game-lsp` 完成端到端验证。
 
 ### 步骤 5：Git 提交与打 Tag
 

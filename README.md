@@ -6,7 +6,7 @@
 
 ## English
 
-Stellaris Language Serves is a VS Code extension for Paradox modding. It combines the CWTools language server with visual editors, vanilla comparison, Shader support, Steam Workshop publishing, and an optional AI workspace.
+Stellaris Language Serves is a VS Code extension for Paradox modding. It combines the CWTools language server with visual editors, vanilla comparison, Shader support, and Steam Workshop publishing.
 
 [![Built with F#](https://img.shields.io/badge/backend-F%23%20%2F%20.NET%2010-blue.svg?style=flat-square)](https://dotnet.microsoft.com/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-brightgreen.svg?style=flat-square)]()
@@ -22,13 +22,13 @@ Core language features cover Stellaris, Hearts of Iron IV, Europa Universalis IV
 | Shader editing | Compile-unit-aware diagnostics, navigation, completion, formatting, rename, and semantic highlighting for `.shader` and `.fxh` files. |
 | CWT rule authoring | Dedicated `cwt` language support (`CWT0xx`–`CWT9xx` diagnostics, context completion, cross-file navigation, validated hot-swap into the game model, and CWT-only mode without a game install). |
 | Vanilla & Workshop | File/block vanilla diffing, selective block migration, and `.gitignore`/`.steamignore`-aware Steam Workshop uploading. |
-| Built-in AI & MCP | Single-agent Paradox/CWTools assistant (`EvidenceGate`, `confirm`/`auto` writes, skills, memory, GUI preview verification) plus the standalone `cwtools-mcp` server for external agents. |
+| External agents & MCP | Paradox/CWTools semantic queries, project initialization, whitelisted writes, skills, and on-demand GUI visual evidence via standalone `cwtools-mcp` or the native DSH plugin. |
 
 ### Install
 
 Install from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=ForeverSkywalker.foreverskywalker-stellaris-cwtools) (updates automatically), or install a `.vsix` from [Releases](https://github.com/Aa728848/cwtools-vscode/releases) via `Extensions: Install from VSIX...`.
 
-When prompted on first launch, select your vanilla game directory so CWTools can build its initial cache. Packaged releases include the language-server binaries for Windows, macOS, and Linux; the .NET SDK is only needed for local development.
+When prompted on first launch, select your vanilla game directory so CWTools can build its initial cache (CWB/CWV v3 caches carry an explicit header, so upgrades automatically invalidate and rebuild legacy caches on first launch). Packaged releases include the language-server binaries for Windows, macOS, and Linux; the .NET SDK is only needed for local development.
 
 #### Remote-SSH and remote hosts
 
@@ -88,7 +88,7 @@ claude mcp add cwtools --scope user -- npx -y cwtools-mcp --stdio
 - `client/extension/` — VS Code Extension Host, filesystem/LSP/MCP host boundaries
 - `client/webview/` — browser-sandboxed panels and visual editors (`postMessage` only)
 - `src/LSP/`, `src/Main/` — F# / .NET 10 language server
-- `submodules/cwtools/`, `submodules/cwtools-stellaris-config/`, `submodules/cwtools-mcp/` — upstream library, Stellaris rules, and standalone MCP packages
+- `submodules/cwtools/`, `submodules/cwtools-stellaris-config/`, `submodules/cwtools-mcp/`, `submodules/dsh-cwtool/` — upstream library, Stellaris rules, standalone MCP packages, and native DSH plugin
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for data flows, locking rules, and subsystem boundaries.
 
@@ -100,7 +100,7 @@ Prerequisites: Node.js 20+, npm 10+, .NET 10 SDK, Git (with submodules), and VS 
 git clone --recurse-submodules https://github.com/Aa728848/cwtools-vscode.git
 cd cwtools-vscode
 npm install
-(cd submodules/cwtools-mcp && npm ci && npm run build -w cwtools-shared)
+(cd submodules/cwtools-mcp && npm ci && npm run build -w cwtools-node)
 npm run compile
 npm run test:unit
 ```
@@ -139,7 +139,7 @@ Stellaris Language Serves 是一款面向 Paradox Mod 开发的 VS Code 扩展�
 
 推荐从 [Visual Studio 市场](https://marketplace.visualstudio.com/items?itemName=ForeverSkywalker.foreverskywalker-stellaris-cwtools) 安装（自动更新），或从 [Releases](https://github.com/Aa728848/cwtools-vscode/releases) 下载 `.vsix` 后运行 `Extensions: Install from VSIX...` 手动安装。
 
-首次启动时按提示选择原版游戏目录，CWTools 会据此建立初始缓存。发布包已内置 Windows、macOS、Linux 三平台语言服务端；只有本地开发构建时才需要安装 .NET SDK。
+首次启动时按提示选择原版游戏目录，CWTools 会据此建立初始缓存（CWB/CWV v3 缓存带有显式版本头，升级后首次启动会自动识别并平滑重建旧版缓存）。发布包已内置 Windows、macOS、Linux 三平台语言服务端；只有本地开发构建时才需要安装 .NET SDK。
 
 #### Remote-SSH 与远程主机
 
@@ -185,7 +185,7 @@ Stellaris Language Serves 是一款面向 Paradox Mod 开发的 VS Code 扩展�
 - **Bridge 或 Standalone**：复用当前 VS Code CWTools 宿主，或在同一套项目识别与能力门禁下启动独立 LSP。
 - **项目初始化**：`initialize_project` 无需聊天命令即可生成 V4 项目画像和 V7 SQLite 知识库。它是显式启用点：启动和保存文件都不会自动创建项目文件，只有初始化后的项目才进行增量刷新。未识别或存在歧义的工作区返回 `project_unsupported`，不会写入 `.cwtools` 或 `CWTOOLS.md`。
 - **领域工作流**：语义、规则、资产、Shader 查询、白名单写入、Archetype 提取和 Paradox 技能在 MCP 与 DSH 间共享。
-- **IDE 证据**：活跃编辑器宿主可提供 IDE 上下文、打开可视化编辑器并生成有界 GUI Before/After/Diff artifact；计划与核对回合并由外部 Agent 自主管理。
+- **IDE 证据**：活跃编辑器宿主可提供 IDE 上下文、打开可视化编辑器并生成有界 GUI Before/After/Diff artifact；计划与核对回合由外部 Agent 自主管理。
 
 ```sh
 codex mcp add cwtools -- npx -y cwtools-mcp --stdio
@@ -199,7 +199,7 @@ claude mcp add cwtools --scope user -- npx -y cwtools-mcp --stdio
 - `client/extension/` — VS Code Extension Host、文件系统/LSP/MCP 宿主边界
 - `client/webview/` — 浏览器沙盒面板与可视化编辑器（仅经 `postMessage` 通信）
 - `src/LSP/`、`src/Main/` — F# / .NET 10 语言服务端
-- `submodules/cwtools/`、`submodules/cwtools-stellaris-config/`、`submodules/cwtools-mcp/` — 上游核心库、Stellaris 规则与独立 MCP 包
+- `submodules/cwtools/`、`submodules/cwtools-stellaris-config/`、`submodules/cwtools-mcp/`、`submodules/dsh-cwtool/` — 上游核心库、Stellaris 规则、独立 MCP 包与 DSH 原生插件
 
 详细数据流、锁约束与子系统边界见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
@@ -211,7 +211,7 @@ claude mcp add cwtools --scope user -- npx -y cwtools-mcp --stdio
 git clone --recurse-submodules https://github.com/Aa728848/cwtools-vscode.git
 cd cwtools-vscode
 npm install
-(cd submodules/cwtools-mcp && npm ci && npm run build -w cwtools-shared)
+(cd submodules/cwtools-mcp && npm ci && npm run build -w cwtools-node)
 npm run compile
 npm run test:unit
 ```

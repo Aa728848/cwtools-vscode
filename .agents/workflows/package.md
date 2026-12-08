@@ -10,7 +10,7 @@ description: 打包 CWTools VSCode 插件为 .vsix 格式（含 Win/Linux/macOS 
 > ```powershell
 > git submodule update --init --recursive
 > npm install
-> Push-Location submodules/cwtools-mcp; npm ci; npm run build -w cwtools-shared; Pop-Location
+> Push-Location submodules/cwtools-mcp; npm ci; npm run build -w cwtools-node; Pop-Location
 > Push-Location release; npm ci --no-audit --no-fund; Pop-Location
 > ```
 
@@ -39,7 +39,7 @@ description: 打包 CWTools VSCode 插件为 .vsix 格式（含 Win/Linux/macOS 
    npm run build:docs
    npm run check:release -- --skip-compile --skip-test
    ```
-4. **打包 VSIX**（`package.ps1` 会先打包 `release/rules/stellaris-rules.zip` 并原地合并暂存运行时依赖，不执行递归删除）：
+4. **打包 VSIX**（`package.ps1` 会校验 4 份 Rollup 拼接预览 CSS 存在且非空、打包 `release/rules/stellaris-rules.zip` 并原地合并暂存运行时依赖，不执行递归删除，避免覆盖拼接样式或误删 junction 目标）：
    ```powershell
    Push-Location release; npx @vscode/vsce package; Pop-Location
    ```

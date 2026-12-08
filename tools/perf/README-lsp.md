@@ -1,14 +1,13 @@
 # Performance Tooling & LSP Profiling
 
-Scripts in `tools/perf/` measure LSP edit/memory behavior, AI context baselines, and performance-log summaries without mutating workspace files on disk.
+Scripts in `tools/perf/` measure LSP edit/memory behavior and performance-log summaries without mutating workspace files on disk. For full offline parse/validation benchmarks (wall time, cumulative GC allocation, peak working set, and diagnostic parity), run `CWToolsPerformanceCLI` inside `submodules/cwtools/`.
 
 ## Scripts in this directory
 
 | Script | Purpose |
 | --- | --- |
 | `lsp-memory-profile.mjs` | Reproduces edit-time freezes and memory growth against a `CWTools Server` binary (comment-only edits + save + completion, restored on `didClose`). |
-| `capture-lsp-trace.ps1` | Attaches `dotnet-trace` to a running server PID to capture CPU, GC, allocation, contention, ThreadPool, and exception events. |
-| `ai-context-baseline.mjs` | Measures AI prompt/context assembly budgets (`npm run baseline:ai-context`). |
+| `capture-lsp-trace.ps1` | Attaches `dotnet-trace` to a running server PID (or pair with `--profile dotnet-sampled-thread-time`) to capture CPU, GC, allocation, contention, ThreadPool, and exception events. |
 | `analyze-performance-log.mjs` | Parses and summarizes LSP performance logs (covered by `npm run test:perf`). |
 
 Always keep the workspace metadata, build commit, exact operation sequence, and trace together—a log excerpt alone is insufficient for a performance claim.

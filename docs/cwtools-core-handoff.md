@@ -8,7 +8,7 @@
 
 | 用途 | 入口 |
 | --- | --- |
-| 作为 F# 库 | `CWTools.fsproj`（`STLGame(settings)`，参考 `src/Main/GameLoader.fs`） |
+| 作为 F# 库 | `CWTools.fsproj`（`STLGame(settings)`，游戏初始化收敛在 `CWTools/Game/BaseGame.fs`，参考 `src/Main/GameLoader.fs`） |
 | 作为 CLI | `CWToolsCLI.fsproj`（子命令：`validate`、`list`、`parse`、`format`、`shader-abi-inventory`、`serialize`） |
 
 使用 `CWToolsCLI` 时的硬性约束：
@@ -24,16 +24,26 @@
    - 第一步：`cwtools --game stl --directory <dir> list files` 将相对路径清单写入当前工作目录（CWD）的 `cwtools-files.csv`。
    - 第二步：`cwtools --game stl --directory <dir> serialize metadata` 从 `<dir>/cwtools-files.csv` 读回并并入 `CachedRuleMetadata.files`，使校验器无需磁盘 `stat` 即可验证原版文件路径字段。两步的 CWD 与 `--directory` 必须指向同一目录。
 
+## 核心运行时不变量速查
+
+- **快路径解析器（`CKParser.fs`）**：`tryParseStringFast` 为零回溯线性递归下降解析器，遇到畸形语法、前导零特殊格式、顶层裸 `<`/`>` 或引号内 `\r` 时自动回退 `parseStringFParsec`，保证 AST、`range` 与错误消息一致。
+- **字符串驻留（`Utilities.fs`）**：`StringResourceManager` 使用 `[<NonSerialized>]` 无锁分块读数组（`[<OnDeserialized>]` 重建）、1024 分片写锁与 `.NET 10` `GetAlternateLookup<ReadOnlySpan<char>>()`；所有热路径使用 `StringComparer.Ordinal` / `StringComparison.Ordinal`。
+- **128-bit `Position.range`（`Position.fs`）**：严格保持 **16 字节**（`Unsafe.SizeOf<range>() = 16`），零跨字布局（`codeLo`: `StartLine` 22b / `StartColumn` 21b / `EndColumn` 21b；`codeHi`: `FileIndex` 31b / `Height` 22b / `reserved` 10b / `IsSynthetic` 1b），全字段饱和截断，`Equals`/`GetHashCode` 比较完整 `(codeLo, codeHi)`。`maxLine`/`maxColumn`/`maxFileIndex` 不可标注 `[<Literal>]`（以免在 `open Position` 的 `Program.fs` 中触发 `FS3190`）。
+- **CWB / CWV v3 缓存（`Serializer.fs`）**：`currentCacheFormatVersion = 3`，写入 8 字节显式魔数与版本头（`"CWB\0"` / `"CWV\0"` + uint32 LE `3u`），旧版无头或错版缓存抛 `InvalidDataException` 并由父仓 `src/Main/Serialize.fs` 自动清理 `.meta.json` 重建；`mkConcurrentDictionaryPickler` 反序列化 `<string, StringTokens>` 必须传入 `StringComparer.Ordinal`。
+
 ## 验证门禁
 
 ```bash
 cd submodules/cwtools
-dotnet build cwtools.slnx
-dotnet test CWToolsTests/
+dotnet build cwtools.slnx -m:1
+dotnet test CWToolsTests/CWToolsTests.fsproj -c Release -m:1 --nologo
+dotnet test CWToolsCSTests/CWToolsCSTests.csproj -c Release -m:1 --nologo
 cd ../.. && dotnet build src/Main/
 ```
 
-- `dotnet test` 即使测试摘要显示 `0 failed`，仍可能因 Expecto `[E]` 级日志计数返回退出码 `1`；判断成败以摘要行为准。
+- `dotnet test` 即使测试摘要显示 `0 failed`，仍可能因 Expecto `[E]` 级日志计数返回退出码 `1`；判断成败以摘要行为准。**不要用直接运行 `CWToolsTests.exe` 替代 `dotnet test`**（实测存在失败项时直跑进程仍可能返回 `0`）。
+- 避免对共享产物的多个项目并发执行 `dotnet build`，优先加 `-m:1` 串行以防 `MSB4166` 子节点退出。
+- `CWToolsTests/BugPropertyTests.fs` 包含零依赖确定性属性测试套件（覆盖解析等价、不变量、CWB v3 与 `range` 边界）。
 - 如需针对活跃规则目录而非冻结夹具运行测试，设置环境变量 `CWTEST_STELLARIS_CONFIG=<path/to/cwtools-stellaris-config/config>`。
 
 ## 现存遗留观察（非阻塞，供后续专项处理）

@@ -12,7 +12,7 @@ Version numbers are intentionally absent; root `package.json` and `release/packa
 
 ### Runtime overview
 
-The extension spans three runtime boundaries plus three independent submodules:
+The extension spans three runtime boundaries plus four independent submodules:
 
 ```mermaid
 flowchart LR
@@ -23,7 +23,8 @@ flowchart LR
     CW["CWTools library\nsubmodules/cwtools"]
     RULES["CWT rules\nsubmodules/cwtools-stellaris-config"]
     MCP["Standalone MCP server\nsubmodules/cwtools-mcp"]
-    EXT["External MCP client"]
+    DSH["Native DSH plugin\nsubmodules/dsh-cwtool"]
+    EXT["External MCP / DSH client"]
 
     USER --> HOST
     HOST <-->|"postMessage"| WEB
@@ -31,7 +32,9 @@ flowchart LR
     LSP --> CW
     LSP --> RULES
     EXT <-->|"MCP stdio or HTTP"| MCP
+    EXT <-->|"native DSH runtime"| DSH
     MCP -->|"extension bridge or standalone LSP"| LSP
+    DSH -->|"active HTTP /cwtools/* or standalone LSP"| LSP
 ```
 
 The Extension Host is the trust boundary: it owns VS Code APIs, filesystem I/O, process startup, SecretStorage, commands, and Webview lifecycles. Webviews only render and emit intents. The F# server owns Paradox syntax, CWT rules, Shader compile-unit analysis, and game semantics.
@@ -47,11 +50,12 @@ The Extension Host is the trust boundary: it owns VS Code APIs, filesystem I/O, 
 | Workspace & mode detection | `workspaceGameDetection.ts`, `languageSelectors.ts` |
 | Shared indexes | `client/extension/indexing/` |
 | Path & filesystem helpers | `pathScope.ts`, `fileExtensions.ts`, `fsCaseInsensitive.ts` |
+| Shared UI & i18n helpers | `webviewHtml.ts`, `diagnosticI18n.ts`, `panelI18n.ts`, `shipDesign/messages.ts` |
 | Visual-editor hosts | `*Panel.ts`, `shipDesign/`, `staticGalaxyEditorProvider.ts` |
 | Vanilla comparison & Workshop | `vanillaCompare.ts`, `workshopPanel.ts`, `workshopIgnore.ts` |
 | MCP and IDE host services | `client/extension/mcp/`, `ideTools.ts`, `guiEvidence.ts` |
 
-Host code validates all Webview messages and external payloads at the boundary before executing operations. Path containment checks must use `pathScope.ts` (and `ai/workspaceSandbox.ts` for AI read policy) rather than ad-hoc prefix matching.
+Host code validates all Webview messages and external payloads at the boundary before executing operations. Path containment checks must use `pathScope.ts` (and `cwtools-shared/src/safety/paths.ts` plus nearest-existing-ancestor `realpathSync` in `cwtools-node` for symlink/junction escape rejection) rather than ad-hoc prefix matching. `webviewHtml.ts` centralizes `crypto.randomBytes(16)` CSP nonces and HTML escaping for panel shells.
 
 **Cross-layer path casing convention**:
 - **F# server (`src/LSP/`, `src/Main/`)**: internal comparison/cache keys fold to uppercase (`ToUpperInvariant()`, see `PathIdentity.normalizePath`), matching upstream CWTools.
@@ -77,7 +81,7 @@ Caches must stay bounded, filesystem-derived results must be sorted deterministi
 
 ### Webview sandbox
 
-`client/webview/` is bundled by Rollup and executes in VS Code's browser sandbox (chat, detached Agent Manager, Steam Workshop uploader, GUI, global ship design, solar system, static galaxy, event chain, tech tree, targeting weight, entity, and particle views).
+`client/webview/` is bundled by Rollup and executes in VS Code's browser sandbox (Steam Workshop uploader, GUI, global ship design, solar system, static galaxy, event chain, tech tree, targeting weight, entity, and particle views, plus `skyboxEnvWorker.ts` and shared `webviewDom.ts` helpers). Rollup also concatenates shared base stylesheets (`mapPreviewCommon.css` into `solarSystemPreview.css` and `staticGalaxyPreview.css`; `graphPreviewCommon.css` into `eventChainPreview.css` and `techTreePreview.css`); packaging must verify those outputs rather than overwriting them with raw single-file copies.
 
 ```mermaid
 sequenceDiagram
@@ -107,9 +111,13 @@ The 3D scene reuses `entityModelRuntime.ts`, addresses meshes via Host-resolved 
 ### Language server
 
 The F# / .NET 10 server splits into:
-- `src/LSP/` — reusable LSP protocol, JSON-RPC framing, document store, and tokenizer layer.
-- `src/Main/` — CWTools server executable, game loader, refresh coordinator, and feature handlers.
-- `submodules/cwtools/` — core parser, validator, scope/reference/completion engine, CWT meta-model, and Shader analysis.
+- `src/LSP/` — reusable LSP protocol, JSON-RPC framing (byte-level `Tokenizer.readLine` with a 128 MiB frame cap), clamped `DocumentStore`, and path normalization (`PathIdentity`).
+- `src/Main/` — CWTools server executable, unified `GameLoader`, `RefreshCoordinator`, SQLite `ProjectKnowledge`, and feature handlers.
+- `submodules/cwtools/` — shared `BaseGame` initialization, core parser (`FastCKParser` backtracking-free fast path with automatic `FParsec` fallback), lock-free chunked / 1024-shard `StringResourceManager` (using `.NET 10` `ReadOnlySpan<char>` alternate lookup), validator & single-pass fold engine (`RulesMemoize`, `InfoService`), parallel linear `LocalisationManager`, CWT meta-model, and Shader analysis.
+
+**Source ranges and CWB/CWV v3 cache envelope**:
+- `Position.range` occupies an exact **16 bytes** (`Unsafe.SizeOf<range>() = 16`) via zero-cross-word 128-bit bitfields (reclaiming former struct alignment padding: 22-bit `StartLine`, 21-bit `StartColumn`/`EndColumn`, 31-bit `FileIndex` with saturating clamps, 22-bit `Height`, 1-bit `IsSynthetic`). `Equals` and `GetHashCode` cover full `(codeLo, codeHi)`.
+- `CWTools.Serializer.currentCacheFormatVersion` (`3`) is the single source of truth shared with `src/Main/Program.fs` (`vanillaCacheSchemaVersion`). Serialized `.cwb`/`.cwv` files start with an 8-byte header (`"CWB\0"` / `"CWV\0"` + uint32 LE version); legacy headerless or mismatched caches throw `InvalidDataException`, remove stale `.meta.json`, and rebuild automatically on startup. `ConcurrentDictionary<string, StringTokens>` deserialization explicitly restores `StringComparer.Ordinal`. See [the performance, simplification, and CWB v3 Agent Note](.agents/notes/implemented/simplification/2026-12-07-moonshot-perf-simplify-pbt-invariants.md).
 
 ```mermaid
 flowchart LR
@@ -156,9 +164,9 @@ Project knowledge watchers call the shared `initialize_project` implementation d
 ### Standalone MCP server and native bridge
 
 `submodules/cwtools-mcp/` is maintained and published independently as three strictly one-way packages:
-- `cwtools-shared` — transport-free contracts, the authoritative domain-tool catalog, generated detection, `createToolCallHandler`, and shared pure formulas (including `targetingWeights.ts`, also consumed directly by the Extension Host).
-- `cwtools-node` — Node host services (filesystem, LSP process, revalidation, project detection; no MCP SDK dependency).
-- `cwtools-mcp` — MCP transport wiring and re-exports.
+- `cwtools-shared` — transport-free contracts, the authoritative domain-tool catalog, generated detection, `createToolCallHandler`, write transaction guards (`WriteLockQueue` sorted locking, `CandidateTransaction` `stageRevision` TOCTOU checks, BOM/zero-byte rollback, multiset snapshot diffing, `INLINE_SCRIPT` traversal rejection, shared `toFileUri` encoding), and shared pure formulas (including `targetingWeights.ts`, also consumed directly by the Extension Host).
+- `cwtools-node` — Node host services (realpath-contained filesystem, LSP process, revalidation, project detection; no MCP SDK dependency).
+- `cwtools-mcp` — MCP transport wiring and root package re-exports (`export * from 'cwtools-node'`).
 
 Both Bridge mode (connecting to an active VS Code Extension Host manifest) and Standalone mode (spawning its own LSP) enforce the same capability gate: unsupported or ambiguous workspaces expose no tools/resources and spawn no LSP; CWT-only workspaces expose only CWT-capable tools. Whitelisted domain-write and initialization tools are enabled by default in MCP; DSH keeps every write explicitly opt-in. Tools requiring unavailable IDE capabilities are not disclosed.
 
@@ -180,7 +188,7 @@ flowchart TD
     VSIX -->|"tag push"| RELEASE["GitHub Release"]
 ```
 
-`npm run compile` builds Extension Host code and Webview bundles. `package.ps1` publishes self-contained `win-x64`, `linux-x64`, and `osx-x64` servers, packages Stellaris rules, stages `release/`, and builds the universal VSIX. Pushing a matching `v<version>` tag triggers `.github/workflows/release.yml` to build, verify, publish to the VS Code Marketplace via GitHub OIDC Trusted Publishing, and create/update the GitHub Release.
+`npm run compile` builds Extension Host code and Webview bundles (including concatenated preview CSS). `package.ps1` publishes self-contained `win-x64`, `linux-x64`, and `osx-x64` servers sequentially, verifies all four Rollup-concatenated CSS files exist and are non-empty, packages Stellaris rules, merges staged runtime dependencies into `release/` without recursive directory deletes (protecting junctions/symlinks), and builds the universal VSIX. Pushing a matching `v<version>` tag triggers `.github/workflows/release.yml` to build, verify, publish to the VS Code Marketplace via GitHub OIDC Trusted Publishing, and create/update the GitHub Release.
 
 ### Design constraints at a glance
 
@@ -206,7 +214,7 @@ flowchart TD
 
 ### 运行时概览
 
-扩展横跨三个运行边界与三个独立子模块：
+扩展横跨三个运行边界与四个独立子模块：
 
 ```mermaid
 flowchart LR
@@ -217,7 +225,8 @@ flowchart LR
     CW["CWTools 库\nsubmodules/cwtools"]
     RULES["CWT 规则\nsubmodules/cwtools-stellaris-config"]
     MCP["独立 MCP 服务\nsubmodules/cwtools-mcp"]
-    EXT["外部 MCP 客户端"]
+    DSH["DSH 原生插件\nsubmodules/dsh-cwtool"]
+    EXT["外部 MCP / DSH 客户端"]
 
     USER --> HOST
     HOST <-->|"postMessage"| WEB
@@ -225,7 +234,9 @@ flowchart LR
     LSP --> CW
     LSP --> RULES
     EXT <-->|"MCP stdio 或 HTTP"| MCP
+    EXT <-->|"DSH 原生运行时"| DSH
     MCP -->|"扩展桥接或独立 LSP"| LSP
+    DSH -->|"活跃 HTTP /cwtools/* 或独立 LSP"| LSP
 ```
 
 Extension Host 是信任边界：统一负责 VS Code API、文件 I/O、进程启动、SecretStorage、命令与 Webview 生命周期。Webview 仅负责渲染与交互意图提交。F# 服务端负责 Paradox 语法、CWT 规则、Shader 编译单元分析与游戏语义。
@@ -241,11 +252,12 @@ Extension Host 是信任边界：统一负责 VS Code API、文件 I/O、进程�
 | 工作区与模式探测 | `workspaceGameDetection.ts`、`languageSelectors.ts` |
 | 共享索引 | `client/extension/indexing/` |
 | 路径与文件系统 helper | `pathScope.ts`、`fileExtensions.ts`、`fsCaseInsensitive.ts` |
+| 共享 UI 与双语文案 helper | `webviewHtml.ts`、`diagnosticI18n.ts`、`panelI18n.ts`、`shipDesign/messages.ts` |
 | 可视化编辑器宿主 | `*Panel.ts`、`shipDesign/`、`staticGalaxyEditorProvider.ts` |
 | 原版对比与创意工坊 | `vanillaCompare.ts`、`workshopPanel.ts`、`workshopIgnore.ts` |
 | MCP 与 IDE 宿主服务 | `client/extension/mcp/`、`ideTools.ts`、`guiEvidence.ts` |
 
-宿主代码在边界处校验所有 Webview 消息与外部 payload 后再执行操作。路径包含判断统一使用 `pathScope.ts`（AI 读取策略在 `ai/workspaceSandbox.ts`），不要手写前缀比对。
+宿主代码在边界处校验所有 Webview 消息与外部 payload 后再执行操作。路径包含判断统一使用 `pathScope.ts`（MCP/Node 读取策略位于 `cwtools-shared/src/safety/paths.ts` 与 `cwtools-node`，含最近存在祖先 `realpathSync` 的 symlink/junction 逃逸拒止），不要手写前缀比对。`webviewHtml.ts` 统一提供面板壳层的 `crypto.randomBytes(16)` CSP nonce 与 HTML 转义。
 
 **跨层路径大小写约定**：
 - **F# 服务端（`src/LSP/`、`src/Main/`）**：内部比较与缓存键统一折叠为大写（`ToUpperInvariant()`，见 `PathIdentity.normalizePath`），遵循上游 CWTools 约定。
@@ -271,7 +283,7 @@ flowchart TD
 
 ### Webview 沙盒
 
-`client/webview/` 由 Rollup 打包，运行在 VS Code 浏览器沙盒中（聊天、独立 Agent Manager、Steam 创意工坊、GUI、全局舰船设计、恒星系、静态银河、事件链、科技树、索敌权重、实体与粒子视图）。
+`client/webview/` 由 Rollup 打包，运行在 VS Code 浏览器沙盒中（Steam 创意工坊、GUI、全局舰船设计、恒星系、静态银河、事件链、科技树、索敌权重、实体与粒子视图，另含 `skyboxEnvWorker.ts` 与共享 `webviewDom.ts` 辅助模块）。Rollup 同时负责拼接共享基础样式表（`mapPreviewCommon.css` 拼入 `solarSystemPreview.css` 与 `staticGalaxyPreview.css`；`graphPreviewCommon.css` 拼入 `eventChainPreview.css` 与 `techTreePreview.css`）；打包阶段只校验产物存在且非空，禁止用原始单文件拷贝覆盖。
 
 ```mermaid
 sequenceDiagram
@@ -301,9 +313,13 @@ Webview 约束：
 ### 语言服务
 
 F# / .NET 10 服务端分为三层：
-- `src/LSP/` — 可复用的 LSP 协议、JSON-RPC 编解码、文档存储与词法层。
-- `src/Main/` — CWTools 服务端入口、游戏加载器、刷新协调器与功能处理器。
-- `submodules/cwtools/` — 核心解析、校验、作用域/引用/补全引擎、CWT 元模型与 Shader 分析。
+- `src/LSP/` — 可复用的 LSP 协议、JSON-RPC 编解码（字节级 `Tokenizer.readLine` 与 128 MiB 帧上限）、带边界钳位的 `DocumentStore` 与路径规范化（`PathIdentity`）。
+- `src/Main/` — CWTools 服务端入口、统一 `GameLoader`、`RefreshCoordinator`、SQLite `ProjectKnowledge` 与功能处理器。
+- `submodules/cwtools/` — `BaseGame` 共享初始化、核心解析器（`FastCKParser` 零回溯快路径 + `FParsec` 自动回退）、无锁分块与 1024 分片锁 `StringResourceManager`（基于 `.NET 10` `ReadOnlySpan<char>` 查表）、校验与单趟折叠引擎（`RulesMemoize`、`InfoService`）、并行线性 `LocalisationManager`、CWT 元模型与 Shader 分析。
+
+**源码定位与 CWB/CWV v3 缓存信封**：
+- `Position.range` 复用原结构体对齐空隙，严格保持 **16 字节**（`Unsafe.SizeOf<range>() = 16`），采用零跨字 128-bit 位域布局（`StartLine` 22b、`StartColumn`/`EndColumn` 各 21b、`FileIndex` 31b 饱和截断、`Height` 22b、`IsSynthetic` 1b）；`Equals` 与 `GetHashCode` 覆盖完整 `(codeLo, codeHi)`。
+- `CWTools.Serializer.currentCacheFormatVersion`（`3`）是唯一事实来源，由 `src/Main/Program.fs`（`vanillaCacheSchemaVersion`）直接引用。`.cwb`/`.cwv` 文件带 8 字节显式头（`"CWB\0"` / `"CWV\0"` + uint32 LE 版本号）；旧版无头或错版缓存抛 `InvalidDataException`，自动清理 `.meta.json` 并在启动时平滑重建。`ConcurrentDictionary<string, StringTokens>` 反序列化显式恢复 `StringComparer.Ordinal`。详见 [性能优化、精简与 CWB v3 Agent Note](.agents/notes/implemented/simplification/2026-12-07-moonshot-perf-simplify-pbt-invariants.md)。
 
 ```mermaid
 flowchart LR
@@ -350,9 +366,9 @@ flowchart LR
 ### 独立 MCP 服务与原生桥接
 
 `submodules/cwtools-mcp/` 独立维护与发布，包含严格单向依赖的三个包：
-- `cwtools-shared` — 传输无关契约、权威领域工具目录、生成的探测代码、`createToolCallHandler` 以及共享纯计算公式（如 `targetingWeights.ts`，Extension Host 亦直接消费）。
-- `cwtools-node` — Node 宿主服务（文件系统、LSP 进程、复验、项目探测，不依赖 MCP SDK）。
-- `cwtools-mcp` — MCP 传输层接线与重导出。
+- `cwtools-shared` — 传输无关契约、权威领域工具目录、生成的探测代码、`createToolCallHandler`、写事务守卫（`WriteLockQueue` 排序锁、`CandidateTransaction` `stageRevision` TOCTOU 检查、BOM/0 字节回滚、多重集快照比对、`INLINE_SCRIPT` 路径穿越拦截、统一 `toFileUri` 编码）以及共享纯计算公式（如 `targetingWeights.ts`，Extension Host 亦直接消费）。
+- `cwtools-node` — Node 宿主服务（带 realpath 包含校验的文件系统、LSP 进程、复验、项目探测，不依赖 MCP SDK）。
+- `cwtools-mcp` — MCP 传输层接线与包根重导出（`export * from 'cwtools-node'`）。
 
 Bridge 模式（复用已运行的 VS Code 扩展清单）与 Standalone 模式（自启 LSP）执行统一能力门禁：非支持或歧义工作区不暴露任何工具/资源且不启动 LSP；CWT-only 仅暴露 CWT 能力工具。白名单领域写入与初始化工具在 MCP 默认启用；DSH 的每项写入仍需显式授权。需要不存在 IDE 能力的工具不予披露。
 
@@ -374,7 +390,7 @@ flowchart TD
     VSIX -->|"推送标签"| RELEASE["GitHub Release"]
 ```
 
-`npm run compile` 构建 Extension Host 与 Webview bundle；`package.ps1` 发布 `win-x64`、`linux-x64`、`osx-x64` 自包含服务端、打包 Stellaris 规则、暂存 `release/` 并输出通用 VSIX。推送与两份清单版本一致的 `v<version>` 标签会触发 `.github/workflows/release.yml`，自动完成构建、校验、通过 GitHub OIDC Trusted Publishing 发布到 VS Code 市场以及创建/更新 GitHub Release。
+`npm run compile` 构建 Extension Host 与 Webview bundle（含拼接后的预览 CSS）；`package.ps1` 串行发布 `win-x64`、`linux-x64`、`osx-x64` 自包含服务端、校验 4 份 Rollup 拼接 CSS 存在且非空、打包 Stellaris 规则、以原地合并（不递归删除目录，避免跟随 junction/symlink）方式暂存运行时依赖到 `release/` 并输出通用 VSIX。推送与两份清单版本一致的 `v<version>` 标签会触发 `.github/workflows/release.yml`，自动完成构建、校验、通过 GitHub OIDC Trusted Publishing 发布到 VS Code 市场以及创建/更新 GitHub Release。
 
 ### 关键约束速查
 

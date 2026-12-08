@@ -6,7 +6,7 @@
 
 ## English
 
-Build and maintain Paradox mods in VS Code with CWTools language support, Stellaris visual editors, vanilla comparison, Shader tooling, Steam Workshop upload,.
+Build and maintain Paradox mods in VS Code with CWTools language support, Stellaris visual editors, vanilla comparison, Shader tooling, and Steam Workshop upload.
 
 ### Start here
 
@@ -22,7 +22,7 @@ For Remote-SSH, install the extension in the SSH window and keep the game data r
 - Paradox script, localisation, assets, GUI files, compile-unit-aware `.shader` / `.fxh` editing, and dedicated `.cwt` rule support (diagnostics, completion, cross-file navigation, validated hot-swap, and CWT-only mode without a game install).
 - Profiles for Stellaris, Hearts of Iron IV, Europa Universalis IV and V, Crusader Kings II and III, Imperator: Rome, Victoria II and 3, and custom CWT projects.
 - Aura tooltip localisation generator for `friendly_aura` / `hostile_aura` blocks in `common/component_templates`.
-- Incremental workspace and vanilla indexes for large mods.
+- High-throughput parsing, rule validation, parallel localisation loading, and incremental workspace/vanilla indexes with self-upgrading CWB v3 caches for large mods.
 
 Coverage depends on the active game profile and its CWT rules. Bundled rules and visual tools primarily target Stellaris.
 
@@ -69,7 +69,7 @@ When reporting an issue on [GitHub](https://github.com/Aa728848/cwtools-vscode/i
 
 ## 中文
 
-在 VS Code 中使用 CWTools 语言服务开发与维护 Paradox Mod，并集成 Stellaris 可视化编辑器、原版对比、Shader 支持、Steam 创意工坊上传与可选 AI 工作区。
+在 VS Code 中使用 CWTools 语言服务开发与维护 Paradox Mod，并集成 Stellaris 可视化编辑器、原版对比、Shader 支持与 Steam 创意工坊上传。
 
 ### 开始使用
 
@@ -85,7 +85,7 @@ When reporting an issue on [GitHub](https://github.com/Aa728848/cwtools-vscode/i
 - Paradox 脚本、本地化、资产、GUI、按真实编译单元分析的 `.shader` / `.fxh` 编辑，以及独立的 `.cwt` 规则语言支持（诊断、补全、跨文件跳转、安全热替换与无需游戏安装的 CWT-only 模式）。
 - 支持 Stellaris、Hearts of Iron IV、Europa Universalis IV / V、Crusader Kings II / III、Imperator: Rome、Victoria II / 3 与自定义 CWT 项目。
 - 针对 `common/component_templates` 中 `friendly_aura` / `hostile_aura` 块的光环 Tooltip 本地化生成。
-- 面向大型 Mod 的项目与原版增量索引。
+- 面向大型 Mod 的高速解析、规则校验、并行本地化加载，以及支持自动重建的 CWB v3 项目与原版增量索引。
 
 具体覆盖范围取决于当前游戏 Profile 与 CWT 规则。随扩展提供的规则与可视化工具主要面向 Stellaris。
 

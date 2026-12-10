@@ -1,5 +1,25 @@
 # Changelog
 
+## [3.7.1] - 2026-12-10
+
+### Remote-SSH 稳定性 / Remote-SSH Reliability
+
+- **[修复] 修复 SSH 断连后的语言服务残留与缓存并发写入（Fix orphaned language servers and concurrent cache writes after SSH disconnects）**：
+  - Remote-SSH 断开或远端扩展宿主被强制终止时，服务端先尝试正常排空，并在最多 2 秒内强制退出；重连后不再留下旧实例与新实例同时校验，避免长时间占用 CPU/内存、频繁 GC 和 `server not responding`。
+  - 原版缓存正文与元数据改为同目录临时文件写入后原子替换；启动时遇到截断或损坏的 `.cwb` 缓存会强制重建一次并重试，不再因半份缓存产生成片作用域/类型误报。
+  - English: [Fix] When a Remote-SSH connection drops or the remote extension host is killed, the server now attempts a graceful drain and exits within 2 seconds, preventing an orphaned instance from competing with the newly connected server and causing sustained CPU/memory use, frequent GC, and `server not responding`. Vanilla cache bodies and metadata are now written to a same-directory temporary file and atomically replaced; truncated or corrupt `.cwb` caches are rebuilt once and retried instead of flooding diagnostics with scope/type errors.
+
+### Stellaris 4.6.2 规则 / Stellaris 4.6.2 Rules
+
+- **[特性] 同步 Stellaris 4.6.2 脚本契约与增量规则（Sync Stellaris 4.6.2 script contracts and incremental rules）**：
+  - 补齐 `has_pop_category` 触发器和 `switch_to_ideology` 效果，更新 `change_government.add_civic`、`convert_to_ideology.amount/percentage`、7 个按 ethic 生成的殖民地修饰符，以及 `ai_budget`、`defines`、`starbase_level`、`on_actions` 与 Shader ABI 差异。
+  - 原版全量校验诊断由 3,984 条降至 3,955 条，新增 0 条；非本地化 Error 由 203 条降至 174 条。
+  - English: [Feature] Added the `has_pop_category` trigger and `switch_to_ideology` effect, updated `change_government.add_civic`, `convert_to_ideology.amount/percentage`, seven ethic-generated colony modifiers, and the 4.6.2 `ai_budget`, `defines`, `starbase_level`, `on_actions`, and Shader ABI contracts. Full vanilla diagnostics dropped from 3,984 to 3,955 with zero new findings; non-localisation errors dropped from 203 to 174.
+
+- **[修复] 放宽 `create_ambient_object.scripted_scale` 的数值与表达式支持（Accept numeric and expression values for `create_ambient_object.scripted_scale`）**：
+  - 将 `scripted_scale` 从狭窄的 `scripted_scale_type` 枚举改为 `value_field`，数字、变量和表达式写法不再误报 `CW240`，同时保留可选基数约束。
+  - English: [Fix] Changed `scripted_scale` from the narrow `scripted_scale_type` enum to `value_field`, so numeric, variable, and expression values no longer produce a false `CW240` while the optional cardinality constraint is preserved.
+
 ## [3.7.0] - 2026-12-07
 
 ### 性能 / Performance

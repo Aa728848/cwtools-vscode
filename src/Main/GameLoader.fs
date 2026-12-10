@@ -235,6 +235,27 @@ let private gameCacheFile (cp: string) (fileName: string) =
     let dir = if parent <> null then parent.FullName else cp + "/.."
     System.IO.Path.Combine(dir, fileName)
 
+/// A cache file that cannot be decoded is treated as a cache miss, not as a
+/// reason to keep validating with an empty vanilla model. FsPickler wraps the
+/// low-level stream error, so inspect the inner exception chain.
+let rec isCorruptCacheException (error: exn) =
+    match error with
+    | null -> false
+    | :? InvalidDataException -> true
+    | :? EndOfStreamException -> true
+    | :? System.Runtime.Serialization.SerializationException -> true
+    | :? MBrace.FsPickler.FsPicklerException -> isCorruptCacheException error.InnerException
+    | _ -> false
+
+/// Retry a vanilla load once after rebuilding a cache that failed to decode.
+/// A second failure propagates: the retry must never loop or rebuild again.
+let loadWithCacheRecovery (rebuild: unit -> unit) (load: unit -> 'T) =
+    try
+        load ()
+    with error when isCorruptCacheException error ->
+        rebuild ()
+        load ()
+
 let private loadCacheIfPresent cacheFile =
     if System.IO.File.Exists cacheFile then
         deserialize cacheFile

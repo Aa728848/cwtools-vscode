@@ -2,6 +2,7 @@
 #load "Locking.fs"
 
 open System
+open System.IO
 open System.Threading
 open LSP.Locking
 open TestHelpers
@@ -87,5 +88,23 @@ assertEqual true (tryTerminalizeRequest claim emit RequestTerminalCause.Cancelle
 assertEqual false (tryTerminalizeRequest claim emit RequestTerminalCause.Cancelled) "second cancellation loses terminal gate"
 assertEqual 1 emitted.Count "cancellation emitted exactly once"
 assertEqual (RequestTerminalResponse.Error(-32800, "Request cancelled")) emitted.[0].response "single cancellation response"
+
+// Transport closure is terminal: the read loop must not rely on the main queue
+// draining before the process exits. A long synchronous validation request can
+// otherwise keep an orphan server alive after the client disconnected.
+let languageServerSource =
+    File.ReadAllText(Path.Combine(__SOURCE_DIRECTORY__, "LanguageServer.fs"))
+check
+    (languageServerSource.Contains("transportCloseExitGraceMs", StringComparison.Ordinal))
+    "transport-close exit grace must remain defined"
+let transportCloseStart =
+    languageServerSource.IndexOf("processQueue.Add(Quit)", StringComparison.Ordinal)
+let watchdogStart =
+    languageServerSource.IndexOf("let watchdog = Thread", StringComparison.Ordinal)
+check (transportCloseStart >= 0) "transport-close path must still enqueue Quit"
+check (watchdogStart > transportCloseStart) "transport-close path must start an exit watchdog"
+check
+    (languageServerSource.IndexOf("Environment.Exit(0)", watchdogStart, StringComparison.Ordinal) > watchdogStart)
+    "transport-close watchdog must terminate a blocked process"
 
 printfn "LSP executable terminal regression tests passed"

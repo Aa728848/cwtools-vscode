@@ -6461,7 +6461,7 @@ type Server(client: ILanguageClient) =
                    "game", JsonValue.String(game.ToString())
                    "vanillaPath", JsonValue.String vanillaPath
                    "generatedAtUtc", JsonValue.String(DateTime.UtcNow.ToString("O")) |]
-        File.WriteAllText(metadataPath, metadata.ToString(), Encoding.UTF8)
+        CWTools.CompressionOptions.writeAllBytesAtomically metadataPath (Encoding.UTF8.GetBytes(metadata.ToString()))
 
     let checkOrSetGameCache (forceCreate: bool) =
         let sw = Stopwatch.StartNew()
@@ -6881,10 +6881,20 @@ type Server(client: ILanguageClient) =
                     preparedTypedGame <- typed
                     preparedGame <- Some game
 
+                // A stale or truncated .cwb must not leave the server validating
+                // against an empty vanilla model. Rebuild the cache once, then
+                // retry the same load; the atomic writer makes the retry safe.
+                let loadWithVanillaCacheRecovery (load: unit -> 'T) =
+                    loadWithCacheRecovery
+                        (fun () ->
+                            logError "Vanilla cache is unreadable; rebuilding it once."
+                            checkOrSetGameCache true)
+                        load
+
                 match requestedGame with
                 | CWT -> ()
                 | STL when hasStellarisVanillaData serverSettings ->
-                    let game = loadSTL serverSettings
+                    let game = loadWithVanillaCacheRecovery (fun () -> loadSTL serverSettings)
                     setPreparedGame (PreparedSTLGame(game :> IGame<STLComputedData>)) (game :> IGame)
                 | STL ->
                     effectiveGame <- Custom
@@ -6892,28 +6902,28 @@ type Server(client: ILanguageClient) =
                     let game = loadCustom { serverSettings with languages = candidateLanguages }
                     setPreparedGame (PreparedCustomGame(game :> IGame<JominiComputedData>)) (game :> IGame)
                 | HOI4 ->
-                    let game = loadHOI4 serverSettings
+                    let game = loadWithVanillaCacheRecovery (fun () -> loadHOI4 serverSettings)
                     setPreparedGame (PreparedHOI4Game(game :> IGame<HOI4ComputedData>)) (game :> IGame)
                 | EU4 ->
-                    let game = loadEU4 serverSettings
+                    let game = loadWithVanillaCacheRecovery (fun () -> loadEU4 serverSettings)
                     setPreparedGame (PreparedEU4Game(game :> IGame<EU4ComputedData>)) (game :> IGame)
                 | CK2 ->
-                    let game = loadCK2 serverSettings
+                    let game = loadWithVanillaCacheRecovery (fun () -> loadCK2 serverSettings)
                     setPreparedGame (PreparedCK2Game(game :> IGame<CK2ComputedData>)) (game :> IGame)
                 | IR ->
-                    let game = loadIR serverSettings
+                    let game = loadWithVanillaCacheRecovery (fun () -> loadIR serverSettings)
                     setPreparedGame (PreparedIRGame(game :> IGame<IRComputedData>)) (game :> IGame)
                 | VIC2 ->
-                    let game = loadVIC2 serverSettings
+                    let game = loadWithVanillaCacheRecovery (fun () -> loadVIC2 serverSettings)
                     setPreparedGame (PreparedVIC2Game(game :> IGame<VIC2ComputedData>)) (game :> IGame)
                 | CK3 ->
-                    let game = loadCK3 serverSettings
+                    let game = loadWithVanillaCacheRecovery (fun () -> loadCK3 serverSettings)
                     setPreparedGame (PreparedCK3Game(game :> IGame<CK3ComputedData>)) (game :> IGame)
                 | VIC3 ->
-                    let game = loadVIC3 serverSettings
+                    let game = loadWithVanillaCacheRecovery (fun () -> loadVIC3 serverSettings)
                     setPreparedGame (PreparedVIC3Game(game :> IGame<VIC3ComputedData>)) (game :> IGame)
                 | EU5 ->
-                    let game = loadEU5 serverSettings
+                    let game = loadWithVanillaCacheRecovery (fun () -> loadEU5 serverSettings)
                     setPreparedGame (PreparedEU5Game(game :> IGame<EU5ComputedData>)) (game :> IGame)
                 | Custom ->
                     let game = loadCustom serverSettings

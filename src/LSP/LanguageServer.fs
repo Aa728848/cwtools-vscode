@@ -19,6 +19,9 @@ open LSP.Locking
 let gameStateLock = new ReaderWriterLockSlim()
 let mutable completionLockTimeoutMs = 80
 let private editorRequestLockTimeoutMs = 500
+/// Hard upper bound between transport closure and process exit when the main
+/// queue is still inside a synchronous validation/cache writer.
+let private transportCloseExitGraceMs = 2_000
 let mutable completionImmediateFallback: (CompletionParams -> CompletionList option) option = None
 let mutable completionTimeoutFallback: (CompletionParams -> CompletionList option) option = None
 
@@ -675,8 +678,16 @@ let connect (serverFactory: ILanguageClient -> ILanguageServer, receive: BinaryR
             readLoop ()
         finally
             // A transport exception must terminate the server just like a clean EOF.
-            // Otherwise the main loop can remain blocked forever as an orphan process.
+            // Queue a graceful quit, but never let the process wait behind a long
+            // synchronous validation/cache writer: once the pipe is gone there is
+            // no client left to answer. The watchdog is a hard upper bound for a
+            // blocked main loop and a no-op when the queue drains normally.
             processQueue.Add(Quit)
+            let watchdog = Thread(fun () ->
+                Thread.Sleep(transportCloseExitGraceMs)
+                Environment.Exit(0))
+            watchdog.IsBackground <- true
+            watchdog.Start()
 
     )
         .Start()

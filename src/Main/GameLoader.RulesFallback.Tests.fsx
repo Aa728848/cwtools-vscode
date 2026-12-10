@@ -126,4 +126,67 @@ try
 finally
     cleanupTempDir root
 
+// Corrupt-cache recovery must recognize truncated CWB/CWV payloads without
+// masking ordinary I/O or permission failures.
+if not (isCorruptCacheException (InvalidDataException("truncated cache"))) then
+    failwith "A truncated cache should be classified as corrupt."
+if not (isCorruptCacheException (EndOfStreamException("truncated cache"))) then
+    failwith "An end-of-stream cache failure should be classified as corrupt."
+if isCorruptCacheException (Exception("access denied")) then
+    failwith "An ordinary cache I/O failure must not trigger a rebuild."
+
+// End-to-end shape of a truncated CWB: the real serializer throws a wrapped
+// FsPicklerException, which the classifier must recognize as recoverable.
+let corruptCache = Path.Combine(Path.GetTempPath(), $"cwtools-corrupt-{Guid.NewGuid():N}.cwb")
+try
+    File.WriteAllBytes(corruptCache, [| 0x43uy; 0x57uy; 0x42uy; 0x00uy; 3uy; 0uy; 0uy; 0uy; 1uy; 2uy |])
+    let observed =
+        try
+            CWTools.Serializer.deserialize corruptCache |> ignore
+            None
+        with error ->
+            Some error
+    match observed with
+    | Some error when isCorruptCacheException error -> ()
+    | Some error -> failwith $"Truncated cache raised an unrecognized exception: {error.GetType().FullName}"
+    | None -> failwith "A truncated cache must not deserialize successfully."
+finally
+    File.Delete corruptCache
+
+// Recovery contract: rebuild exactly once, retry exactly once, propagate a
+// second failure instead of entering a rebuild loop.
+let mutable recoveryAttempts = 0
+let mutable recoveryRebuilds = 0
+let recovered =
+    loadWithCacheRecovery
+        (fun () -> recoveryRebuilds <- recoveryRebuilds + 1)
+        (fun () ->
+            recoveryAttempts <- recoveryAttempts + 1
+            if recoveryAttempts = 1 then raise (InvalidDataException("truncated cache"))
+            "recovered")
+if recovered <> "recovered" then
+    failwith "Cache recovery must return the retried load result."
+if recoveryAttempts <> 2 || recoveryRebuilds <> 1 then
+    failwith "Cache recovery must rebuild once and retry once."
+
+recoveryAttempts <- 0
+recoveryRebuilds <- 0
+let retryFailure =
+    try
+        loadWithCacheRecovery
+            (fun () -> recoveryRebuilds <- recoveryRebuilds + 1)
+            (fun () ->
+                recoveryAttempts <- recoveryAttempts + 1
+                raise (InvalidDataException("still truncated")))
+        |> ignore
+        None
+    with error ->
+        Some error
+match retryFailure with
+| Some (:? InvalidDataException) -> ()
+| Some error -> failwith $"Unexpected retry failure type: {error.GetType().FullName}"
+| None -> failwith "A failing retry must propagate its exception."
+if recoveryAttempts <> 2 || recoveryRebuilds <> 1 then
+    failwith "A failing retry must not rebuild a second time."
+
 printfn "GameLoader rules fallback regression tests passed"

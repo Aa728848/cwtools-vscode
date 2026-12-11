@@ -503,6 +503,30 @@ parsed-source 身份未变、本地化纪元未变——三层全过才
 使下次访问按需重算；从未创建的 `Lazy` 保留原实例、**绝不强制求值**——
 全表预热只会放大峰值分配。观测计数 `ForceRecomputeStats()`（replaced/skipped）。
 
+### 12. `range.Zero` 不得归属于 FileIndex 0 对应的真实文件
+
+保存一个恰好占用 FileIndex 0 的文件时，旧文件归属判断只比较 `TypeDefInfo.range.FileName`。
+而 `range.Zero` 是内嵌/生成定义的无来源哨兵，其 `FileName` 也会解码为 FileIndex 0 的路径，
+于是该文件会瞬间“拥有”全部零范围定义。真实 Kuat + Stellaris 原版 LSP 复现中，
+保存一个含 47 个 scripted_effect 的文件竟产生 51,893 个待查定义，引用发现无法及时完成；
+核心对照还显示保存后总定义数从 15,195 降到 10,226，全量刷新才恢复。这会破坏定义导航，
+并让后续全局失效和后台规则重算在残缺类型视图上运行。
+
+新增共享纯函数 `TypeDefinitionSource.isInFiles`：`range.Zero` 永远不属于任何真实文件，
+其余范围继续按既有平台路径归一化规则比较。以下来源归属与替换入口全部共用该守卫：
+
+- `Game.fs` 与 `STLGame.fs` 的增量类型键发现；
+- `RulesManager.fs` 的 staged 与 legacy 两条定义替换路径（零范围定义必须保留）；
+- `Program.fs` 的 `typeDefinitionsForFiles` 与 `definitionsInStagedMaps`（不得扇出无来源定义）。
+
+回归覆盖分两层：`BugPropertyTests.fs` 的 `INV-30` 直接证明 FileIndex 0 冲突，
+并确认同文件真实范围仍被索引；`FolderValidationTests.fs` 增加公开保存行为测试，
+覆盖 scripted_effect 正文保存后的调用方 CW263、定义索引与 `GoToType`。
+
+真实模组修复后，同一 LSP 保存代次只归属 47 个定义、发现 25 个实际引用方并正常提交，
+保存前后目标 CW263 均为 0，跳转目标不变；核心 FileIndex 0 对照保持 15,195 个定义，
+与全量刷新一致。
+
 ## Alternatives considered
 
 1. **在 `submodules/cwtools` 让 `CommitTypeIndex` 也重建服务。**

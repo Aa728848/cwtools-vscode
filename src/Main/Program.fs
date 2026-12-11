@@ -3366,7 +3366,7 @@ type Server(client: ILanguageClient) =
         |> List.collect (fun (typeName, infos) ->
             infos
             |> Array.choose (fun info ->
-                if targetFiles.Contains(normaliseCachePath info.range.FileName) then
+                if TypeDefinitionSource.isInFiles normaliseCachePath targetFiles info then
                     Some(typeName, info.id)
                 else
                     None)
@@ -3390,7 +3390,7 @@ type Server(client: ILanguageClient) =
             |> List.collect (fun (typeName, infos) ->
                 infos
                 |> Array.choose (fun info ->
-                    if targetFiles.Contains(normaliseCachePath info.range.FileName) then
+                    if TypeDefinitionSource.isInFiles normaliseCachePath targetFiles info then
                         Some(typeName, info.id)
                     else
                         None)

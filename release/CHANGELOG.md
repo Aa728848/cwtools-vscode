@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.7.2] - 2026-12-11
+
+### 保存与定义索引 / Save & Definition Indexing
+
+- **[修复] 修复保存文件后的大面积误报与定义跳转失效（Fix widespread false diagnostics and broken definition navigation after saving）**：
+  - 修复无来源的 `range.Zero` 被误归属于 FileIndex 0 对应真实文件的问题；保存该文件时不再误删内嵌或生成定义，也不会让后续校验在残缺的类型索引上运行。
+  - 类型键发现、增量定义替换与引用方重算现在只处理真实来源范围，避免保存 scripted_effect 等定义文件时触发无关的全库扇出和长时间等待。
+  - English: [Fix] Source-less `range.Zero` entries are no longer treated as belonging to the real file assigned FileIndex 0. Saving that file no longer removes embedded or generated definitions, corrupts definition navigation, or revalidates against an incomplete type index. Type discovery, incremental replacement, and referrer refreshes now consider only real source ranges, preventing unrelated workspace-wide fan-out and prolonged saves.
+
 ## [3.7.1] - 2026-12-10
 
 ### Remote-SSH 稳定性 / Remote-SSH Reliability

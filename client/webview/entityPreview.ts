@@ -2591,14 +2591,26 @@ async function loadAttachChildren(
                 // binding its animation tracks to child bones.
                 const childBonePrefix = `${child.entityName}__`;
                 const firstChildSkelShape = parsed.shapes.find(s => s.skeleton.length > 0);
+                let childSkeleton: THREE.Skeleton | null = null;
+                let childBindScale = 1;
+                let childLeafBoneIndex = 0;
                 if (firstChildSkelShape) {
-                    const childSkelResult = buildSkeletonFromParsedBones(firstChildSkelShape.skeleton, childMeshScale);
+                    const childSkelResult = buildSkeletonFromParsedBones(firstChildSkelShape.skeleton, childMeshScale, true);
                     if (childSkelResult) {
+                        childBindScale = childSkelResult.bindScale;
                         // Prefix all child bone names to avoid name collisions
                         for (const bone of childSkelResult.orderedBones) {
                             bone.name = `${childBonePrefix}${bone.name}`;
                         }
                         childGroup.add(childSkelResult.root);
+                        childSkeleton = new THREE.Skeleton(childSkelResult.orderedBones);
+                        let deepest = childSkeleton.bones[0];
+                        while (deepest) {
+                            const next = deepest.children.find((c): c is THREE.Bone => c instanceof THREE.Bone);
+                            if (!next) break;
+                            deepest = next;
+                        }
+                        if (deepest) childLeafBoneIndex = Math.max(0, childSkeleton.bones.indexOf(deepest));
                     }
                 }
 
@@ -2606,12 +2618,15 @@ async function loadAttachChildren(
                 const materialUpgradeTasks: Array<{ mesh: THREE.Mesh | THREE.SkinnedMesh, textures: ResolvedTextures }> = [];
                 let submeshIndexCounter = 0;
                 for (const shape of parsed.shapes) {
+                    const shapeIsSkinned = submeshIsSkinned(childSkeleton !== null, shape.skeleton.length > 0);
                     let meshIndexInShape = 0;
                     for (const subMesh of shape.meshes) {
                         const submeshIndex = submeshIndexCounter++;
                         const currentMeshIndexInShape = meshIndexInShape++;
                         
-                        const geo = buildGeometry(subMesh, childMeshScale);
+                        // Same authored-scale rule as the root path: the bones stay scale-free
+                        // and the skinned geometry carries the rig's `1 / bindScale`.
+                        const geo = buildGeometry(subMesh, shapeIsSkinned ? childMeshScale / childBindScale : childMeshScale);
                         const meshMat = subMesh.material;
                         const textures = resolveSubmeshTextures(submeshIndex, subMesh.name, {
                             shader: meshMat.shader,
@@ -2621,10 +2636,27 @@ async function loadAttachChildren(
                         }, childEntityData, currentMeshIndexInShape, true);
 
                         const material = createPlaceholderMaterial(textures);
-                        // The attached sub-models are unified as rigid bodies (ordinary Mesh),
-                        // SkinnedMesh is not passed through attach.
-                        // The sub-model only follows the bone's position/rotation/scale value changes and is not affected by skinning.
-                        const mesh = new THREE.Mesh(geo, material);
+                        let mesh: THREE.Mesh | THREE.SkinnedMesh;
+                        if (shapeIsSkinned && childSkeleton) {
+                            // A submesh without its own `skin` belongs to an object that did declare a
+                            // skeleton; bind it rigidly to the deepest bone, as the root path does.
+                            if (!subMesh.skin) {
+                                const vc = subMesh.positions.length / 3;
+                                const si = new Uint16Array(vc * 4);
+                                const sw = new Float32Array(vc * 4);
+                                for (let v = 0; v < vc; v++) {
+                                    si[v * 4] = childLeafBoneIndex;
+                                    sw[v * 4] = 1.0;
+                                }
+                                geo.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4));
+                                geo.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
+                            }
+                            const skinned = new THREE.SkinnedMesh(geo, material);
+                            skinned.bind(childSkeleton, new THREE.Matrix4());
+                            mesh = skinned;
+                        } else {
+                            mesh = new THREE.Mesh(geo, material);
+                        }
                         mesh.name = `${child.entityName}_submesh_${submeshIndex}`;
 
                         totalTriangles += (subMesh.indices.length / 3);

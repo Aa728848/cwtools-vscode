@@ -106,12 +106,38 @@ export function applyLocatorTransform(obj: THREE.Object3D, loc: ParsedLocator, i
 interface SkeletonBuildResult {
     root: THREE.Bone;
     orderedBones: THREE.Bone[];
+    /**
+     * The uniform scale the rig was authored at (`1/30` for `TTZJ_YHTT_war_ship.mesh`, `1` for a
+     * vanilla mesh). Only meaningful when `normalizeBindScale` is set; the caller bakes it into the
+     * skinned geometry instead of leaving it on the bones.
+     */
+    bindScale: number;
 }
 
-/** Build a THREE.Bone hierarchy from PDX parsed bone data. */
+/** Uniform scale of a matrix's basis; a degenerate matrix answers 1. */
+function multiplierFromMatrix(matrix: THREE.Matrix4): number {
+    const scale = new THREE.Vector3();
+    scale.setFromMatrixScale(matrix);
+    return Math.cbrt(Math.abs(scale.x * scale.y * scale.z)) || 1;
+}
+
+/**
+ * Build a THREE.Bone hierarchy from PDX parsed bone data.
+ *
+ * Inverting `inverseBindMatrix` gives the rig's bind pose. Some Maya exports put a uniform scale
+ * on that pose (`TTZJ_YHTT_war_ship.mesh` is authored at `1/30`), which the engine does not keep on
+ * the pose: its vertex shader draws `vertex x inverseBind`, and an idle-animation capture reconstructs
+ * the joint as `skin x tx^-1` with unit scale. three cancels the pose scale against its own computed
+ * inverse while skinning, so a mesh built at raw vertex size draws thirty times larger than the game.
+ *
+ * `normalizeBindScale` moves that authored scale from the bones to the result: bones are divided by
+ * it (rotations and hierarchy unchanged) and the caller scales skinned geometry by `1 / bindScale`.
+ * The default is off so callers that only mount rigid meshes keep their previous coordinates.
+ */
 export function buildSkeletonFromParsedBones(
     parsedBones: ParsedBone[],
     positionScale = 1.0,
+    normalizeBindScale = false,
 ): SkeletonBuildResult | null {
     if (parsedBones.length === 0) return null;
 
@@ -152,12 +178,28 @@ export function buildSkeletonFromParsedBones(
         worldMatrices.push(invBind.clone().invert());
     }
 
+    const rootIdx = parsedBones.findIndex(b => b.parentIndex < 0);
+    const authoredScale = rootIdx >= 0 ? multiplierFromMatrix(worldMatrices[rootIdx]!) : 1;
+    const bindScale = normalizeBindScale && Number.isFinite(authoredScale) && authoredScale > 1e-6
+        ? authoredScale
+        : 1;
+
+    // Dividing translation and basis by the same number keeps the hierarchy's proportions and its
+    // rotations exactly as authored, while the pose itself becomes scale-free.
+    const poseMatrices = bindScale === 1 ? worldMatrices : worldMatrices.map(world => {
+        const pos = new THREE.Vector3(); const rot = new THREE.Quaternion(); const scl = new THREE.Vector3();
+        world.decompose(pos, rot, scl);
+        pos.divideScalar(bindScale);
+        scl.divideScalar(bindScale);
+        return new THREE.Matrix4().compose(pos, rot, scl);
+    });
+
     for (let i = 0; i < parsedBones.length; i++) {
         const pb = parsedBones[i]!;
-        const worldMat = worldMatrices[i]!;
+        const worldMat = poseMatrices[i]!;
         let localMat: THREE.Matrix4;
         if (pb.parentIndex >= 0 && pb.parentIndex < parsedBones.length) {
-            localMat = worldMatrices[pb.parentIndex]!.clone().invert().multiply(worldMat);
+            localMat = poseMatrices[pb.parentIndex]!.clone().invert().multiply(worldMat);
         } else {
             localMat = worldMat;
         }
@@ -169,11 +211,10 @@ export function buildSkeletonFromParsedBones(
         if (scl.x > 0.001 && scl.y > 0.001 && scl.z > 0.001) bones[i]!.scale.copy(scl);
     }
 
-    const rootIdx = parsedBones.findIndex(b => b.parentIndex < 0);
     const root = rootIdx >= 0 ? bones[rootIdx]! : bones[0]!;
     root.updateWorldMatrix(false, true);
 
-    return { root, orderedBones: bones };
+    return { root, orderedBones: bones, bindScale };
 }
 
 /**

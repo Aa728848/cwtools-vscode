@@ -114,11 +114,30 @@ interface SkeletonBuildResult {
     bindScale: number;
 }
 
-/** Uniform scale of a matrix's basis; a degenerate matrix answers 1. */
-function multiplierFromMatrix(matrix: THREE.Matrix4): number {
+const UNIFORM_BIND_SCALE_TOLERANCE = 1e-4;
+
+/**
+ * Uniform scale of a matrix's basis. Non-uniform, sheared, or degenerate bases answer 1 so callers
+ * keep the authored transform instead of applying a geometric mean that the engine never used.
+ */
+function uniformMultiplierFromMatrix(matrix: THREE.Matrix4): number {
     const scale = new THREE.Vector3();
     scale.setFromMatrixScale(matrix);
-    return Math.cbrt(Math.abs(scale.x * scale.y * scale.z)) || 1;
+    if (![scale.x, scale.y, scale.z].every(axis => Number.isFinite(axis) && axis > 1e-6)) return 1;
+
+    const minScale = Math.min(scale.x, scale.y, scale.z);
+    const maxScale = Math.max(scale.x, scale.y, scale.z);
+    if (maxScale - minScale > maxScale * UNIFORM_BIND_SCALE_TOLERANCE) return 1;
+
+    const basisX = new THREE.Vector3().setFromMatrixColumn(matrix, 0).normalize();
+    const basisY = new THREE.Vector3().setFromMatrixColumn(matrix, 1).normalize();
+    const basisZ = new THREE.Vector3().setFromMatrixColumn(matrix, 2).normalize();
+    if (Math.abs(basisX.dot(basisY)) > UNIFORM_BIND_SCALE_TOLERANCE
+        || Math.abs(basisX.dot(basisZ)) > UNIFORM_BIND_SCALE_TOLERANCE
+        || Math.abs(basisY.dot(basisZ)) > UNIFORM_BIND_SCALE_TOLERANCE) return 1;
+
+    // Per-axis cube roots avoid overflowing or underflowing the three-factor product.
+    return Math.cbrt(scale.x) * Math.cbrt(scale.y) * Math.cbrt(scale.z);
 }
 
 /**
@@ -179,7 +198,7 @@ export function buildSkeletonFromParsedBones(
     }
 
     const rootIdx = parsedBones.findIndex(b => b.parentIndex < 0);
-    const authoredScale = rootIdx >= 0 ? multiplierFromMatrix(worldMatrices[rootIdx]!) : 1;
+    const authoredScale = rootIdx >= 0 ? uniformMultiplierFromMatrix(worldMatrices[rootIdx]!) : 1;
     const bindScale = normalizeBindScale && Number.isFinite(authoredScale) && authoredScale > 1e-6
         ? authoredScale
         : 1;

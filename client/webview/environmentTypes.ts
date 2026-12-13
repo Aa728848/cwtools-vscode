@@ -42,6 +42,18 @@ export interface EnvironmentPreset {
     systemBackLightHsv?: [number, number, number];
     tonemapMiddleGrey?: number;
     tonemapWhiteLuminance?: number;
+    /** Star surface colours, sRGB 0-1, from the star class's `lava_*` fields. */
+    lavaBrightColor?: [number, number, number];
+    lavaBrightIntensity?: number;
+    lavaHotStoneColor?: [number, number, number];
+    lavaHotStoneIntensity?: number;
+    lavaColdStoneColor?: [number, number, number];
+    lavaColdStoneIntensity?: number;
+    /** Star surface textures and the HDR light range. */
+    lavaNoiseUri?: string;
+    lavaDiffuseUri?: string;
+    stoneDiffuseUri?: string;
+    lightHdrRange?: number;
 }
 
 /** Message posted from extension to webview with all available presets. */

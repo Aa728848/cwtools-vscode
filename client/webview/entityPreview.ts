@@ -130,6 +130,17 @@ interface EntityData {
     attaches?: Array<{ locatorName: string; entityName: string }>;
     states?: EntityStateData[];
     defaultState?: string;
+    planetClasses?: Array<{
+        key: string;
+        entityScale: number;
+        atmosphereColor?: [number, number, number];
+        atmosphereIntensity?: number;
+        atmosphereWidth?: number;
+        planetSizeMin?: number;
+        planetSizeMax?: number;
+    }>;
+    planetClassKey?: string | null;
+    starClassWorld?: string | null;
     attachData?: AttachData[];
 }
 

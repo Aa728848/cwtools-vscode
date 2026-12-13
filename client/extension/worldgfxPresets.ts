@@ -188,6 +188,43 @@ function asHsvTriplet(v: GfxValue | GfxValue[] | undefined): [number, number, nu
     return undefined;
 }
 
+function hsvToRgb(h: number, s: number, v: number): [number, number, number] {
+    const i = Math.floor(h * 6);
+    const f = h * 6 - i;
+    const p = v * (1 - s);
+    const q = v * (1 - f * s);
+    const t = v * (1 - (1 - f) * s);
+    switch (i % 6) {
+        case 0: return [v, t, p];
+        case 1: return [q, v, p];
+        case 2: return [p, v, t];
+        case 3: return [p, q, v];
+        case 4: return [t, p, v];
+        default: return [v, p, q];
+    }
+}
+
+function asColorTriplet(v: GfxValue | GfxValue[] | undefined): [number, number, number] | undefined {
+    if (v && typeof v === 'object' && !Array.isArray(v) && 'hsv' in v) {
+        const arr = (v as { hsv: number[] }).hsv;
+        return arr.length >= 3 ? hsvToRgb(arr[0]!, arr[1]!, arr[2]!) : undefined;
+    }
+    if (v && typeof v === 'object' && !Array.isArray(v) && 'rgb' in v) {
+        const arr = (v as { rgb: number[] }).rgb;
+        if (arr.length < 3) return undefined;
+        const scale = arr.some(value => value > 1) ? 255 : 1;
+        return [arr[0]! / scale, arr[1]! / scale, arr[2]! / scale];
+    }
+    if (Array.isArray(v) && v.length >= 3) {
+        const arr = v as number[];
+        if (arr.every(value => typeof value === 'number')) {
+            const scale = arr.some(value => value > 1) ? 255 : 1;
+            return [arr[0]! / scale, arr[1]! / scale, arr[2]! / scale];
+        }
+    }
+    return undefined;
+}
+
 function isYes(v: GfxValue | GfxValue[] | undefined): boolean {
     return v === 'yes' || v === 'true' || v === 1;
 }
@@ -287,6 +324,33 @@ export function parseWorldGfxFile(content: string, fileName: string): Environmen
     if (midGrey !== undefined) preset.tonemapMiddleGrey = midGrey;
     const whiteLum = asNumber(obj['tonemap_whiteluminance']);
     if (whiteLum !== undefined) preset.tonemapWhiteLuminance = whiteLum;
+
+    const lavaBright = asColorTriplet(obj['lava_bright_color']);
+    if (lavaBright) preset.lavaBrightColor = lavaBright;
+    const lavaBrightIntensity = asNumber(obj['lava_bright_intensity']);
+    if (lavaBrightIntensity !== undefined) preset.lavaBrightIntensity = lavaBrightIntensity;
+    const lavaHot = asColorTriplet(obj['lava_hot_stone_color']);
+    if (lavaHot) preset.lavaHotStoneColor = lavaHot;
+    const lavaHotIntensity = asNumber(obj['lava_hot_stone_intensity']);
+    if (lavaHotIntensity !== undefined) preset.lavaHotStoneIntensity = lavaHotIntensity;
+    const lavaCold = asColorTriplet(obj['lava_cold_stone_color']);
+    if (lavaCold) preset.lavaColdStoneColor = lavaCold;
+    const lavaColdIntensity = asNumber(obj['lava_cold_stone_intensity']);
+    if (lavaColdIntensity !== undefined) preset.lavaColdStoneIntensity = lavaColdIntensity;
+    const lightHdrRange = asNumber(obj['light_hdr_range']);
+    if (lightHdrRange !== undefined) preset.lightHdrRange = lightHdrRange;
+
+    const starPaths = preset as {
+        lavaNoisePath?: string;
+        lavaDiffusePath?: string;
+        stoneDiffusePath?: string;
+    };
+    const lavaNoise = asString(obj['tex_lava_noise']);
+    if (lavaNoise) starPaths.lavaNoisePath = lavaNoise;
+    const lavaDiffuse = asString(obj['tex_lava_diffuse']);
+    if (lavaDiffuse) starPaths.lavaDiffusePath = lavaDiffuse;
+    const stoneDiffuse = asString(obj['tex_stone_diffuse']);
+    if (stoneDiffuse) starPaths.stoneDiffusePath = stoneDiffuse;
     return preset;
 }
 
@@ -355,6 +419,26 @@ export function loadEnvironmentPresets(
                 const r = resolveTexture(raw.environmentMapPath, searchRoots);
                 if (r) preset.environmentMapUri = toUri(r);
                 delete raw.environmentMapPath;
+            }
+            const starRaw = preset as {
+                lavaNoisePath?: string;
+                lavaDiffusePath?: string;
+                stoneDiffusePath?: string;
+            };
+            if (starRaw.lavaNoisePath) {
+                const r = resolveTexture(starRaw.lavaNoisePath, searchRoots);
+                if (r) preset.lavaNoiseUri = toUri(r);
+                delete starRaw.lavaNoisePath;
+            }
+            if (starRaw.lavaDiffusePath) {
+                const r = resolveTexture(starRaw.lavaDiffusePath, searchRoots);
+                if (r) preset.lavaDiffuseUri = toUri(r);
+                delete starRaw.lavaDiffusePath;
+            }
+            if (starRaw.stoneDiffusePath) {
+                const r = resolveTexture(starRaw.stoneDiffusePath, searchRoots);
+                if (r) preset.stoneDiffuseUri = toUri(r);
+                delete starRaw.stoneDiffusePath;
             }
             byId.set(preset.id, preset);
         }

@@ -9,6 +9,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { buildEntityGraph, parseAssetFile, type EntityDefinition, type EntityGameData, type EntityGraph, type StateDefinition } from './entityAssetParser';
 import { getNewAttachCycle } from './entityAttachDiagnostics';
+import { classesForEntity, loadCelestialClasses, starWorldFor } from './planetClasses';
 import { applyDraftTextEdits } from './entityDraftEditing';
 import { resolveEntitySelectionIndex } from './entitySelection';
 import {
@@ -1697,6 +1698,11 @@ export class EntityPanel {
             document.uri.fsPath,
         );
 
+        const celestial = await loadCelestialClasses(searchRoots);
+        const planetClasses = classesForEntity(entity.name, celestial);
+        const planetClassKey = planetClasses[0]?.key ?? null;
+        const starClassWorld = starWorldFor(planetClassKey, celestial);
+
         await this._panel.webview.postMessage({
             command: 'render',
             entity: {
@@ -1717,6 +1723,17 @@ export class EntityPanel {
                 states: entity.states.map(stateJson),
                 defaultState: entity.defaultState,
                 gameData: gameDataJson(entity.gameData),
+                planetClasses: planetClasses.map(info => ({
+                    key: info.key,
+                    entityScale: info.entityScale,
+                    atmosphereColor: info.atmosphereColor,
+                    atmosphereIntensity: info.atmosphereIntensity,
+                    atmosphereWidth: info.atmosphereWidth,
+                    planetSizeMin: info.planetSizeMin,
+                    planetSizeMax: info.planetSizeMax,
+                })),
+                planetClassKey,
+                starClassWorld: starClassWorld ?? null,
                 attachData,
             },
             meshBase64,

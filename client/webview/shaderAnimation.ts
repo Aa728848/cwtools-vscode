@@ -2,8 +2,8 @@
  * The page's shared shader clock.
  *
  * Procedural materials keep a `time` uniform holder; this set is stepped once per frame. The same
- * holder is what `extraDimensional.ts` registers, so pausing the preview freezes the dual-flow
- * stream with everything else.
+ * holder is what `extraDimensional.ts` and the star surface register, so pausing the preview
+ * freezes the dual-flow stream and the lava noise with everything else.
  */
 export interface ShaderAnimatable {
     time: { value: number };

@@ -10,6 +10,14 @@ import { installBlackHoleBillboardMaterial, updateBlackHoleBillboardCamera } fro
 import { installAstralRiftMaterial } from './pdxShaderInjections/astralRift';
 import { installReanimatedLeviathanMaterial } from './pdxShaderInjections/reanimatedLeviathan';
 import { installPlanetRingsMaterial } from './pdxShaderInjections/planetRings';
+import { installStarMaterial } from './pdxShaderInjections/star';
+import type { StarSurfacePreset } from './starSurface';
+
+// A MeshBasicMaterial only defines vMapUv/the map sampler when it has a map. The star fragment
+// always samples map; use one shared white texel when the entity has no diffuse texture so the
+// shader still compiles and the lava colours drive the surface.
+const STAR_WHITE_MAP = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+STAR_WHITE_MAP.needsUpdate = true;
 
 export interface ResolvedMeshSetting {
     name: string;
@@ -40,6 +48,10 @@ interface MaterialUpgradeOptions {
     isCurrent(): boolean;
     onError(error: unknown): void;
     customizeShader?(shader: THREE.WebGLProgramParametersWithUniforms, hasSpecularMap: boolean): void;
+    /** The current world's lava colours and textures for `PdxMeshStar`. */
+    starPreset?(): StarSurfacePreset | null;
+    /** The entity's planet-class atmosphere colour/intensity. */
+    atmosphere?(): { color?: [number, number, number]; intensity?: number } | null;
 }
 
 interface ScriptLocatorTransform {
@@ -470,7 +482,8 @@ type ShaderCategory =
     | 'pbr' | 'additive' | 'invisible'
     | 'extraDimensional' | 'extraDimensionalUpdated'
     | 'blackHole' | 'blackHoleBillboard'
-    | 'astralRift' | 'reanimatedLeviathan' | 'planetRings';
+    | 'astralRift' | 'reanimatedLeviathan' | 'planetRings'
+    | 'star' | 'atmosphere';
 
 /**
  * Classify a PDX shader effect name into a render category.
@@ -493,6 +506,8 @@ export function classifyShader(shaderName: string): ShaderCategory {
     if (s.includes('pdxmeshastralrift')) return 'astralRift';
     if (s.includes('pdxmeshreanimatedleviathan')) return 'reanimatedLeviathan';
     if (s.includes('pdxmeshplanetrings') || s.includes('pdxmeshrings')) return 'planetRings';
+    if (s.includes('pdxmeshstar') || s.includes('pdxmeshneutronstarshell')) return 'star';
+    if (s.includes('pdxmeshatmosphere')) return 'atmosphere';
 
     // Additive / alpha blend / flow additive / simple / hologram
     if (s.includes('additive') || s.includes('alphablend') ||
@@ -637,7 +652,7 @@ async function upgradeExtraDimensionalUpdatedMaterial(
 
 async function upgradeBlackHoleMaterial(
     mesh: THREE.Mesh,
-    textures: ResolvedTextures,
+    _textures: ResolvedTextures,
     options: MaterialUpgradeOptions,
 ): Promise<void> {
     const material = new THREE.MeshBasicMaterial({
@@ -647,8 +662,6 @@ async function upgradeBlackHoleMaterial(
         opacity: 1,
     });
     const uniforms = installBlackHoleMaterial(material);
-    uniforms.bloomFactor.value = typeof textures.bloomFactor === 'number' && Number.isFinite(textures.bloomFactor)
-        ? Math.min(textures.bloomFactor, 5.0) : 1.0;
     mesh.onBeforeRender = (_renderer, _scene, camera) => updateBlackHoleCamera(uniforms, camera);
     material.userData.pdxBlackHole = uniforms;
     await installFamilyMaterial(mesh, material, options);
@@ -792,6 +805,71 @@ async function upgradeExtraDimensionalMaterial(
     mesh.material = material;
 }
 
+async function upgradeStarMaterial(
+    mesh: THREE.Mesh,
+    textures: ResolvedTextures,
+    options: MaterialUpgradeOptions,
+): Promise<void> {
+    const preset = options.starPreset?.() ?? null;
+    const mapUri = textures.diffuse ?? preset?.lavaDiffuseUri ?? undefined;
+    const map = mapUri ? await options.textureCache.load(mapUri) : null;
+    if (map) map.colorSpace = THREE.SRGBColorSpace;
+    const neutron = textures.shader.toLowerCase().includes('neutronstar');
+    const material = new THREE.MeshBasicMaterial({
+        map: map ?? STAR_WHITE_MAP,
+        transparent: neutron,
+        depthWrite: !neutron,
+        blending: neutron ? THREE.AdditiveBlending : THREE.NormalBlending,
+        side: THREE.FrontSide,
+    });
+    const uniforms = installStarMaterial(material);
+    const intensity = (value: number | null | undefined, fallback: number) =>
+        typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
+    const color = (rgb: [number, number, number] | null | undefined, fallback: [number, number, number]) => {
+        const source = rgb ?? fallback;
+        uniforms.lavaBrightColor.value.set(
+            Math.max(0, source[0]) * intensity(preset?.lavaBrightIntensity, 10),
+            Math.max(0, source[1]) * intensity(preset?.lavaBrightIntensity, 10),
+            Math.max(0, source[2]) * intensity(preset?.lavaBrightIntensity, 10), 1);
+    };
+    color(preset?.lavaBrightColor, [0.9, 0.35, 0.1]);
+    const hot = preset?.lavaHotStoneColor ?? [0.9, 0.55, 0.2];
+    const hotI = intensity(preset?.lavaHotStoneIntensity, 5);
+    uniforms.lavaHotStoneColor.value.set(hot[0] * hotI, hot[1] * hotI, hot[2] * hotI, 1);
+    const cold = preset?.lavaColdStoneColor ?? [0.5, 0.3, 0.2];
+    const coldI = intensity(preset?.lavaColdStoneIntensity, 10);
+    uniforms.lavaColdStoneColor.value.set(cold[0] * coldI, cold[1] * coldI, cold[2] * coldI, 1);
+    const atmosphere = options.atmosphere?.();
+    if (atmosphere?.color) {
+        uniforms.starAtmosphereColor.value.set(
+            atmosphere.color[0], atmosphere.color[1], atmosphere.color[2],
+            atmosphere.intensity ?? 1,
+        );
+    }
+    material.userData.pdxStar = uniforms;
+    if (mesh.material instanceof THREE.Material) mesh.material.dispose();
+    mesh.material = material;
+}
+
+async function upgradeAtmosphereMaterial(
+    mesh: THREE.Mesh,
+    _textures: ResolvedTextures,
+    options: MaterialUpgradeOptions,
+): Promise<void> {
+    const atmosphere = options.atmosphere?.();
+    const color = atmosphere?.color ?? [0.35, 0.55, 0.9];
+    const material = new THREE.MeshBasicMaterial({
+        color: new THREE.Color().setRGB(color[0], color[1], color[2], THREE.SRGBColorSpace),
+        transparent: true,
+        opacity: Math.max(0, Math.min(1, atmosphere?.intensity ?? 1)),
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+    });
+    if (mesh.material instanceof THREE.Material) mesh.material.dispose();
+    mesh.material = material;
+}
+
 /**
  * Fetch textures asynchronously and upgrade the material.
  */
@@ -800,6 +878,22 @@ export async function upgradeSubmeshMaterial(
     textures: ResolvedTextures,
     options: MaterialUpgradeOptions,
 ): Promise<void> {
+    if (textures.shaderCategory === 'star') {
+        try {
+            await upgradeStarMaterial(mesh, textures, options);
+        } catch (error) {
+            if (options.isCurrent()) options.onError(error);
+        }
+        return;
+    }
+    if (textures.shaderCategory === 'atmosphere') {
+        try {
+            await upgradeAtmosphereMaterial(mesh, textures, options);
+        } catch (error) {
+            if (options.isCurrent()) options.onError(error);
+        }
+        return;
+    }
     const familyUpgrade =
         textures.shaderCategory === 'extraDimensionalUpdated' ? upgradeExtraDimensionalUpdatedMaterial
         : textures.shaderCategory === 'blackHoleBillboard' ? upgradeBlackHoleBillboardMaterial

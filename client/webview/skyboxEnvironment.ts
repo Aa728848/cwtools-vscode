@@ -183,6 +183,10 @@ export class SkyboxEnvironment {
         return this.presets.length > 0;
     }
 
+    hasPreset(presetId: string): boolean {
+        return this.presets.some(preset => preset.id === presetId);
+    }
+
     get currentPreset(): EnvironmentPreset | null {
         return this.current?.preset ?? null;
     }

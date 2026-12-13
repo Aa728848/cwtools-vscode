@@ -149,6 +149,17 @@ interface EntityData {
     states?: EntityStateData[];
     defaultState?: string;
     gameData?: EntityGameData | null;
+    planetClasses?: Array<{
+        key: string;
+        entityScale: number;
+        atmosphereColor?: [number, number, number];
+        atmosphereIntensity?: number;
+        atmosphereWidth?: number;
+        planetSizeMin?: number;
+        planetSizeMax?: number;
+    }>;
+    planetClassKey?: string | null;
+    starClassWorld?: string | null;
     attachData?: AttachData[];
 }
 
@@ -2490,6 +2501,13 @@ function upgradeSubmeshMaterial(mesh: THREE.Mesh, textures: ResolvedTextures): P
         getEnvMapIntensity: currentEnvMapIntensity,
         isCurrent: () => !isDisposed && epoch === modelEpoch && mesh.parent !== null,
         onError: error => console.error('[Material] Upgrade failed:', error),
+        starPreset: () => envController?.currentPreset ?? null,
+        atmosphere: () => {
+            const info = currentEntity?.planetClasses?.[0];
+            return info
+                ? { color: info.atmosphereColor, intensity: info.atmosphereIntensity }
+                : null;
+        },
         customizeShader(shader, hasSpecAtCompile) {
             shader.uniforms.pdxFlagColor = flagColorUniform;
             shader.fragmentShader = 'uniform vec3 pdxFlagColor;\n' + shader.fragmentShader;
@@ -4651,6 +4669,14 @@ async function handleWindowMessage(event: MessageEvent) {
             entityNameEl.textContent = data.entity.name || data.fileName;
             emptyState.style.display = 'none';
             document.title = `Entity: ${data.entity.name || data.fileName}`;
+            // A star's planet class names the worldgfx world that supplies its lava palette and
+            // textures. Select that preset before the material upgrade runs; a manually chosen
+            // environment otherwise wins only until the next star render.
+            const starWorld = data.entity.starClassWorld;
+            if (starWorld && envController?.hasPreset(starWorld)
+                && envController.currentPreset?.id !== starWorld) {
+                await envController.applyPreset(starWorld);
+            }
             // Decode base64 mesh data to ArrayBuffer
             let meshBuffer: ArrayBuffer | undefined;
             if (data.meshBase64) {

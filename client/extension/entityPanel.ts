@@ -161,6 +161,34 @@ function isEntityPanelMessage(input: unknown): input is EntityPanelMessage {
  * `animationSpeed` / `looping` / `propagateState`, which made an attached `animation_speed = 0`
  * entity spin while its standalone preview was frozen.
  */
+/**
+ * Every `particle = "…"` event reachable from [entity], including attached children.
+ *
+ * The preview used to scan only the root entity's states, so a body whose own script fires nothing
+ * but whose turret/effect section does resolved zero effects and looked like "the model preview
+ * does not know particles".
+ */
+function referencedParticleNames(
+    entity: EntityDefinition,
+    graph: EntityGraph,
+    depth = 0,
+    visited = new Set<string>(),
+): Set<string> {
+    const names = new Set<string>();
+    if (depth > 8 || visited.has(entity.name)) return names;
+    visited.add(entity.name);
+    for (const state of entity.states) {
+        for (const event of state.particleEvents) names.add(event.particle);
+    }
+    for (const attach of entity.attaches) {
+        const child = graph.entities.get(attach.entityName);
+        if (child) {
+            for (const name of referencedParticleNames(child, graph, depth + 1, visited)) names.add(name);
+        }
+    }
+    return names;
+}
+
 function stateJson(state: StateDefinition): Record<string, unknown> {
     return {
         name: state.name,
@@ -1649,10 +1677,9 @@ export class EntityPanel {
             }
         }
 
-        const particleNames = new Set<string>();
-        for (const state of entity.states) {
-            for (const event of state.particleEvents) particleNames.add(event.particle);
-        }
+        const particleNames = this._entityGraph
+            ? referencedParticleNames(entity, this._entityGraph)
+            : new Set<string>();
         const particleResources = await resolveNamedParticleResources(
             particleNames,
             searchRoots,

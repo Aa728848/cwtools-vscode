@@ -27,7 +27,12 @@ Status: implemented
 3. `client/webview/attachState.ts` 提供纯函数：
    `stateSpeed`、`stateChanceWeight`、`chooseStateVariant`、`stateStartTime`、
    `mappedChildState`、`childStateTarget`。
-4. `client/webview/entityPreview.ts`
+4. **attach 子实体的粒子事件**：宿主 `referencedParticleNames` 现在递归扫描
+   `entity.attaches` 指向的子实体状态，不再只扫根实体；webview 把单一根时间线换成
+   每个实体一份 `ParticleStateRuntime`（自己的 `elapsed` / `fired` / `instances`），
+   子状态切换时用 `setParticleRuntimeEvents` 重指，并按 `playbackRate × animationSpeed`
+   推进。锚点查找改为在该实体自己的子树里做（`findParticleAnchor(node, entityRoot)`）。
+5. `client/webview/entityPreview.ts`
    - `ChildMixerEntry` 记录 `states` / `currentStateName` / `defaultState` / `currentStateSpeed` /
      状态时钟 / `attachGroup` / `parentEntityRoot` / `entityRoot` / `playbackRate`。
    - 加载时按 `propagate_state` → `get_state_from_parent` → 子 `default_state` 选初始状态。
@@ -36,7 +41,8 @@ Status: implemented
    - 动画循环按 `delta × playbackRate × animationSpeed` 推进子 mixer，并按 `state_time` /
      `next_state` 切换；`time_offset` 用 `stateStartTime`，`animation_blend_time` 用
      `crossFadeTo`（默认 0）。
-5. `attachState.test.ts` 覆盖速度、chance 权重、组映射/继承回退、`time_offset`。
+6. `attachState.test.ts` 覆盖速度、chance 权重、组映射/继承回退、`time_offset`；
+   `attachParticles.test.ts` 钉住“宿主递归收集粒子名”和“每个实体一份粒子时间线”的接线。
 
 ## Alternatives considered
 
@@ -56,4 +62,6 @@ Status: implemented
   字段生效。
 - 依赖 `cwtools-mcp` 的子模块 PR；根仓库 PR 需要在该 PR 合并后 bump 指针。
 - 依赖 `meshSkinning.ts` / #4 的 per-object 规则（本分支基于 #4）；#4 合并后 rebase。
+- 挂件上的粒子事件现在能真正解析并播放；根实体与每个 attach 子实体各自有一条粒子时间线，
+  父状态切换只重指有映射/继承关系的子实体。
 - 子实体状态递归有 `visiting` 集合，两个实体互相映射不会无限递归。

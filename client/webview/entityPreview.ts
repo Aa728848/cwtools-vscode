@@ -342,12 +342,22 @@ interface ActiveParticleInstance {
     renderer: ParticleRenderer;
     anchor: THREE.Object3D;
 }
+interface ParticleStateRuntime {
+    entityRoot: THREE.Object3D;
+    states: EntityStateData[];
+    stateName?: string;
+    events: StateParticleEventData[];
+    elapsed: number;
+    fired: Set<number>;
+    instances: ActiveParticleInstance[];
+    playbackRate: number;
+    currentStateSpeed: number;
+}
 const activeParticleInstances: ActiveParticleInstance[] = [];
+const particleRuntimes: ParticleStateRuntime[] = [];
 let particleEffects: Record<string, ParticleEffect> = {};
 let particleTextures: Record<string, ParticleTexturePayload> = {};
 let activeEntityState: EntityStateData | undefined;
-let stateParticleElapsed = 0;
-const firedStateParticleEvents = new Set<number>();
 const MAX_ACTIVE_PARTICLE_INSTANCES = 64;
 const particleAttachmentMatrix = new THREE.Matrix4();
 // Snapshot of selected locator's original position/rotation at selection time
@@ -806,33 +816,41 @@ function clearParticleInstances(): void {
 
 function disposeStateParticles(): void {
     clearParticleInstances();
+    particleRuntimes.length = 0;
     activeEntityState = undefined;
-    stateParticleElapsed = 0;
-    firedStateParticleEvents.clear();
 }
 
 function seekStateParticles(time: number): void {
-    if (!activeEntityState) return;
-    clearParticleInstances();
-    firedStateParticleEvents.clear();
-    stateParticleElapsed = 0;
-    fireDueStateParticleEvents();
+    const runtime = particleRuntimes.find(candidate => candidate.entityRoot === currentModel);
+    if (!runtime) return;
+    for (const instance of runtime.instances) {
+        const index = activeParticleInstances.indexOf(instance);
+        if (index >= 0) activeParticleInstances.splice(index, 1);
+        instance.renderer.dispose();
+    }
+    runtime.instances = [];
+    runtime.fired.clear();
+    runtime.elapsed = 0;
+    fireDueStateParticleEvents(runtime);
     const target = Math.max(0, Math.min(time, 60));
-    while (stateParticleElapsed < target) {
-        const step = Math.min(1 / 30, target - stateParticleElapsed);
-        stateParticleElapsed += step;
-        fireDueStateParticleEvents();
-        for (const instance of activeParticleInstances) instance.simulation.update(step);
+    while (runtime.elapsed < target) {
+        const step = Math.min(1 / 30, target - runtime.elapsed);
+        runtime.elapsed += step;
+        fireDueStateParticleEvents(runtime);
+        for (const instance of runtime.instances) instance.simulation.update(step);
     }
 }
 
-function findParticleAnchor(nodeName: string | undefined): THREE.Object3D | undefined {
-    if (!currentModel) return undefined;
-    if (!nodeName) return currentModel;
+function findParticleAnchor(
+    nodeName: string | undefined,
+    entityRoot: THREE.Object3D | null = currentModel,
+): THREE.Object3D | undefined {
+    if (!entityRoot) return undefined;
+    if (!nodeName) return entityRoot;
     let exactLocator: THREE.Object3D | undefined;
     let exactNode: THREE.Object3D | undefined;
     let prefixedBone: THREE.Object3D | undefined;
-    currentModel.traverse(obj => {
+    entityRoot.traverse(obj => {
         if (obj.name === nodeName) {
             if (obj.userData?.isLocator && !exactLocator) exactLocator = obj;
             if (!exactNode) exactNode = obj;
@@ -840,12 +858,12 @@ function findParticleAnchor(nodeName: string | undefined): THREE.Object3D | unde
             prefixedBone = obj;
         }
     });
-    return exactLocator ?? exactNode ?? prefixedBone ?? (nodeName === 'root' ? currentModel : undefined);
+    return exactLocator ?? exactNode ?? prefixedBone ?? (nodeName === 'root' ? entityRoot : undefined);
 }
 
-function triggerStateParticleEvent(event: StateParticleEventData): void {
+function triggerStateParticleEvent(event: StateParticleEventData, runtime: ParticleStateRuntime): void {
     const effect = particleEffects[event.particle];
-    const anchor = findParticleAnchor(event.node);
+    const anchor = findParticleAnchor(event.node, runtime.entityRoot);
     if (!effect || !anchor) {
         vscode.postMessage({
             command: 'log',
@@ -861,22 +879,90 @@ function triggerStateParticleEvent(event: StateParticleEventData): void {
         return;
     }
     if (activeParticleInstances.length >= MAX_ACTIVE_PARTICLE_INSTANCES) {
-        activeParticleInstances.shift()?.renderer.dispose();
+        const evicted = activeParticleInstances.shift();
+        evicted?.renderer.dispose();
     }
     const simulation = new ParticleEffectSimulation(effect);
     const particleRenderer = new ParticleRenderer(scene);
     particleRenderer.setSystems(simulation.systems, particleTextures);
-    activeParticleInstances.push({ simulation, renderer: particleRenderer, anchor });
+    const instance = { simulation, renderer: particleRenderer, anchor };
+    runtime.instances.push(instance);
+    activeParticleInstances.push(instance);
 }
 
-function fireDueStateParticleEvents(): void {
-    for (const [index, event] of (activeEntityState?.particleEvents ?? []).entries()) {
-        if (firedStateParticleEvents.has(index)) continue;
+function fireDueStateParticleEvents(runtime: ParticleStateRuntime): void {
+    for (const [index, event] of runtime.events.entries()) {
+        if (runtime.fired.has(index)) continue;
         const eventTime = event.kind === 'start_event' ? 0 : Math.max(0, event.time || 0);
-        if (eventTime > stateParticleElapsed + 1e-6) continue;
-        firedStateParticleEvents.add(index);
-        triggerStateParticleEvent(event);
+        if (eventTime > runtime.elapsed + 1e-6) continue;
+        runtime.fired.add(index);
+        triggerStateParticleEvent(event, runtime);
     }
+}
+
+function sameParticleEvents(a: readonly StateParticleEventData[], b: readonly StateParticleEventData[]): boolean {
+    return a.length === b.length && a.every((event, index) => {
+        const other = b[index];
+        return !!other && event.kind === other.kind && event.time === other.time
+            && event.node === other.node && event.particle === other.particle;
+    });
+}
+
+/**
+ * Point one entity's particle timeline at [stateName].
+ *
+ * Every attached entity has its own timeline: its own state clock, its own fired set and its own
+ * instances. The root and the children are updated independently; a parent state change only
+ * re-points the children through `propagate_state` / `get_state_from_parent`.
+ */
+function setParticleRuntimeEvents(
+    entityRoot: THREE.Object3D,
+    states: EntityStateData[],
+    stateName: string | undefined,
+    animationName: string | undefined,
+    playbackRate = 1,
+): void {
+    const activeState = states.find(state => state.name === stateName && (!animationName || state.animation === animationName))
+        ?? states.find(state => state.name === stateName);
+    const events = activeState?.particleEvents ?? [];
+    const existing = particleRuntimes.find(runtime => runtime.entityRoot === entityRoot);
+    if (existing && sameParticleEvents(existing.events, events)) {
+        existing.stateName = stateName;
+        existing.states = states;
+        existing.playbackRate = playbackRate;
+        existing.currentStateSpeed = stateSpeed(activeState);
+        return;
+    }
+    if (existing) {
+        for (const instance of existing.instances) {
+            const index = activeParticleInstances.indexOf(instance);
+            if (index >= 0) activeParticleInstances.splice(index, 1);
+            instance.renderer.dispose();
+        }
+        existing.states = states;
+        existing.stateName = stateName;
+        existing.events = events;
+        existing.elapsed = 0;
+        existing.fired.clear();
+        existing.instances = [];
+        existing.playbackRate = playbackRate;
+        existing.currentStateSpeed = stateSpeed(activeState);
+        fireDueStateParticleEvents(existing);
+        return;
+    }
+    const runtime: ParticleStateRuntime = {
+        entityRoot,
+        states,
+        stateName,
+        events,
+        elapsed: 0,
+        fired: new Set<number>(),
+        instances: [],
+        playbackRate,
+        currentStateSpeed: stateSpeed(activeState),
+    };
+    particleRuntimes.push(runtime);
+    fireDueStateParticleEvents(runtime);
 }
 
 /**
@@ -929,6 +1015,9 @@ function switchChildState(
             entry.stateClockLimitSeconds = state.stateTime!;
         }
     }
+    setParticleRuntimeEvents(
+        entry.entityRoot, entry.states ?? [], stateName, state?.animation, entry.playbackRate,
+    );
 
     if (!propagate) return;
     const mapped = state?.propagateState;
@@ -959,7 +1048,6 @@ function propagateChildStates(
 }
 
 function activateEntityState(stateName: string, animationName?: string): void {
-    disposeStateParticles();
     const states = currentEntity?.states ?? [];
     activeEntityState = states.find(state => state.name === stateName && (!animationName || state.animation === animationName))
         ?? states.find(state => state.name === stateName);
@@ -970,15 +1058,21 @@ function activateEntityState(stateName: string, animationName?: string): void {
         const loopButton = document.getElementById('btn-anim-loop');
         if (loopButton) loopButton.textContent = animLooping ? '🔁' : '➡️';
     }
-    if (currentModel) propagateChildStates(activeEntityState, stateName, currentModel);
-    fireDueStateParticleEvents();
+    if (currentModel) {
+        setParticleRuntimeEvents(currentModel, states, stateName, animationName, 1);
+        propagateChildStates(activeEntityState, stateName, currentModel);
+    }
 }
 
 function updateStateParticles(delta: number): void {
     if (isAnimPlaying) {
-        stateParticleElapsed += delta * (mixer?.timeScale ?? 1);
-        fireDueStateParticleEvents();
-        for (const instance of activeParticleInstances) instance.simulation.update(delta * (mixer?.timeScale ?? 1));
+        for (const runtime of particleRuntimes) {
+            const rootScale = runtime.entityRoot === currentModel ? (mixer?.timeScale ?? 1) : 1;
+            const step = delta * runtime.playbackRate * runtime.currentStateSpeed * rootScale;
+            runtime.elapsed += step;
+            fireDueStateParticleEvents(runtime);
+            for (const instance of runtime.instances) instance.simulation.update(step);
+        }
     }
     currentModel?.updateMatrixWorld(true);
     for (const instance of activeParticleInstances) {
@@ -2899,6 +2993,10 @@ async function loadAttachChildren(
                 isAnimPlaying = true;
                 clock.start();
             }
+            setParticleRuntimeEvents(
+                childGroup, childStates, targetStateName, targetStateData?.animation,
+                child.playbackRate ?? 1,
+            );
 
             // Recursively load grandchildren, propagating the active state and its own mapping.
             if (child.attachData && child.attachData.length > 0) {

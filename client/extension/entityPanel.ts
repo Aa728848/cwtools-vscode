@@ -1648,6 +1648,7 @@ export class EntityPanel {
                     position: l.position,
                     rotation: l.rotation,
                     scale: l.scale,
+                    parentJoint: l.parentJoint,
                 })),
                 attaches: entity.attaches,
                 states: entity.states.map(s => ({
@@ -1814,7 +1815,7 @@ export class EntityPanel {
         textureMap: Record<string, string>;
         scale?: number;
         meshScale?: number;
-        locators: Array<{ name: string; position?: [number, number, number]; rotation?: [number, number, number]; scale?: number }>;
+        locators: Array<{ name: string; position?: [number, number, number]; rotation?: [number, number, number]; scale?: number; parentJoint?: string | null }>;
         attachData?: unknown[];
         defaultState?: string;
         getStateFromParent?: boolean;
@@ -1832,7 +1833,7 @@ export class EntityPanel {
             textureMap: Record<string, string>;
             scale?: number;
             meshScale?: number;
-            locators: Array<{ name: string; position?: [number, number, number]; rotation?: [number, number, number]; scale?: number }>;
+            locators: Array<{ name: string; position?: [number, number, number]; rotation?: [number, number, number]; scale?: number; parentJoint?: string | null }>;
             attachData?: unknown[];
             defaultState?: string;
             getStateFromParent?: boolean;
@@ -1965,6 +1966,7 @@ export class EntityPanel {
                         position: l.position,
                         rotation: l.rotation,
                         scale: l.scale,
+                        parentJoint: l.parentJoint,
                     })),
                     attachData: childAttachData,
                     defaultState: childEntity.defaultState,

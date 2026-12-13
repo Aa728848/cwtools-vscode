@@ -108,6 +108,7 @@ interface AttachData {
         position?: [number, number, number];
         rotation?: [number, number, number];
         scale?: number;
+        parentJoint?: string | null;
     }>;
     attachData?: AttachData[];
     defaultState?: string;
@@ -127,6 +128,7 @@ interface EntityData {
         position?: [number, number, number];
         rotation?: [number, number, number];
         scale?: number;
+        parentJoint?: string | null;
     }>;
     attaches?: Array<{ locatorName: string; entityName: string }>;
     states?: EntityStateData[];
@@ -1272,6 +1274,27 @@ function createLocatorGroup(name: string, size: number, source: string): THREE.G
 
 
 
+
+/**
+ * Mount a script locator on the joint it names (`parent_joint`).
+ *
+ * `InternalUpdateTransforms` (dump 3718096) composes an entity locator's matrix with the joint it
+ * names; a locator that declares one but stays in `locatorHelpers` does not follow the animation.
+ * Attached-entity bones are renamed `<entityName>__<bone>`, hence [bonePrefix].
+ */
+function mountScriptLocatorOnJoint(
+    group: THREE.Object3D,
+    parentGroup: THREE.Object3D,
+    joint: string | null | undefined,
+    bonePrefix = '',
+): boolean {
+    if (!joint) return false;
+    const named = (bonePrefix ? parentGroup.getObjectByName(`${bonePrefix}${joint}`) : undefined)
+        ?? parentGroup.getObjectByName(joint);
+    if (!(named instanceof THREE.Bone)) return false;
+    named.add(group);
+    return true;
+}
 
 function findLocatorAtScreenPoint(clientX: number, clientY: number): THREE.Object3D | null {
     if (!locatorHelpers) return null;
@@ -2461,8 +2484,9 @@ async function loadModel(entity: EntityData, meshBuffer: ArrayBuffer | undefined
                 } else if (loc.position) {
                     const group = createLocatorGroup(loc.name, 0.4, 'script');
                     applyScriptLocatorTransform(group, loc);
-                    locatorHelpers.add(group);
-
+                    if (!mountScriptLocatorOnJoint(group, modelGroup, loc.parentJoint)) {
+                        locatorHelpers.add(group);
+                    }
                 }
             }
         }
@@ -2710,7 +2734,9 @@ async function loadAttachChildren(
                     } else {
                         const group = createLocatorGroup(loc.name, 0.3, 'script');
                         applyScriptLocatorTransform(group, loc);
-                        childLocatorGroup.add(group);
+                        if (!mountScriptLocatorOnJoint(group, childGroup, loc.parentJoint, `${child.entityName}__`)) {
+                            childLocatorGroup.add(group);
+                        }
                     }
                 }
             }

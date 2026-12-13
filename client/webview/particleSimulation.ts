@@ -12,7 +12,10 @@ export interface ParticleInstanceData {
     rights: Float32Array;
     ups: Float32Array;
     colors: Float32Array;
+    /** Whole sprite-sheet tile index per instance. */
     frames: Float32Array;
+    /** Cross-fade weight from {@link frames} into the next tile, per instance. */
+    frameBlends: Float32Array;
 }
 
 interface ForceMap {
@@ -168,6 +171,24 @@ function makeBuffer(capacity: number): ParticleInstanceData {
         ups: new Float32Array(capacity * 3),
         colors: new Float32Array(capacity * 4),
         frames: new Float32Array(capacity),
+        frameBlends: new Float32Array(capacity),
+    };
+}
+
+/**
+ * The engine's animated sprite-sheet branch (`InternalParticleUpdateInstance`, dump 8433202-8433216):
+ * `frame = xTiles * yTiles * lifeProgress * spritesheet_animation_loop`. The integer part is the
+ * current tile and the fraction is the shader's cross-fade weight into the next tile
+ * (`gfx/FX/particle.shader:158-199`). `loop` is therefore cycles per particle lifetime, not seconds:
+ * the default 1.0 plays one sheet cycle over the particle's life.
+ */
+export function animatedSheetFrame(progress: number, frameCount: number, loop: number): { frame: number; blend: number } {
+    if (frameCount <= 1) return { frame: 0, blend: 0 };
+    const position = frameCount * progress * Math.max(0, loop);
+    const whole = Math.floor(position);
+    return {
+        frame: ((whole % frameCount) + frameCount) % frameCount,
+        blend: position - whole,
     };
 }
 
@@ -538,22 +559,32 @@ export class ParticleSystemSim {
             this.buffer.colors[colorOffset + 1] = clamp01(scalarValueAt(this.subsystem.color?.g, 255, progress, seed + 33, this.curves, context) / 255);
             this.buffer.colors[colorOffset + 2] = clamp01(scalarValueAt(this.subsystem.color?.b, 255, progress, seed + 34, this.curves, context) / 255);
             this.buffer.colors[colorOffset + 3] = clamp01(scalarValueAt(this.subsystem.color?.alpha, 255, progress, seed + 35, this.curves, context) / 255);
-            this.buffer.frames[count] = this.frameForParticle(frameCount, progress, ageSeconds, seed);
+            this.writeSpriteFrame(count, frameCount, progress, seed);
             count++;
         }
         this.buffer.count = count;
     }
 
-    private frameForParticle(frameCount: number, progress: number, ageSeconds: number, seed: number): number {
-        if (frameCount <= 1) return 0;
-        if (this.subsystem.spritesheetAnimation === false) {
-            return Math.floor(seeded(seed, 36) * frameCount);
+    /**
+     * `spritesheet_animation` defaults to **false** in the engine (`SSubsystemReader` sets the field
+     * to 0); the non-animated path picks one random tile per particle at spawn (dump 8431793-8431798).
+     * Reading a missing key as "animate by progress" made multi-tile vanilla subsystems flicker
+     * through every tile instead of holding one sprite.
+     */
+    private writeSpriteFrame(outputIndex: number, frameCount: number, progress: number, seed: number): void {
+        if (frameCount <= 1) {
+            this.buffer.frames[outputIndex] = 0;
+            this.buffer.frameBlends[outputIndex] = 0;
+            return;
         }
-        if (this.subsystem.spritesheetAnimation === true && (this.subsystem.spritesheetAnimationLoop ?? 0) > 0) {
-            const loopSeconds = Math.max(0.001, this.subsystem.spritesheetAnimationLoop ?? 1);
-            return Math.floor((ageSeconds / loopSeconds * frameCount) % frameCount);
+        if (this.subsystem.spritesheetAnimation !== true) {
+            this.buffer.frames[outputIndex] = Math.floor(seeded(seed, 36) * frameCount);
+            this.buffer.frameBlends[outputIndex] = 0;
+            return;
         }
-        return Math.min(frameCount - 1, Math.floor(progress * frameCount));
+        const animated = animatedSheetFrame(progress, frameCount, this.subsystem.spritesheetAnimationLoop ?? 1);
+        this.buffer.frames[outputIndex] = animated.frame;
+        this.buffer.frameBlends[outputIndex] = animated.blend;
     }
 
     private writeTrailTail(outputIndex: number, particleIndex: number): void {

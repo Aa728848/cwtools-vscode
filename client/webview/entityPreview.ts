@@ -140,6 +140,7 @@ interface StateParticleEventData {
     particle: string;
     keepParticle?: boolean;
     triggerOnce?: boolean;
+    useParentNodes?: boolean;
 }
 
 interface EntityStateData {
@@ -812,13 +813,21 @@ function seekStateParticles(time: number): void {
     }
 }
 
-function findParticleAnchor(nodeName: string | undefined): THREE.Object3D | undefined {
-    if (!currentModel) return undefined;
-    if (!nodeName) return currentModel;
+interface ParticleAnchorMatch {
+    anchor?: THREE.Object3D;
+    matched: boolean;
+}
+
+function findParticleAnchor(
+    nodeName: string | undefined,
+    entityRoot: THREE.Object3D | null = currentModel,
+): ParticleAnchorMatch {
+    if (!entityRoot) return { matched: false };
+    if (!nodeName) return { anchor: entityRoot, matched: true };
     let exactLocator: THREE.Object3D | undefined;
     let exactNode: THREE.Object3D | undefined;
     let prefixedBone: THREE.Object3D | undefined;
-    currentModel.traverse(obj => {
+    entityRoot.traverse(obj => {
         if (obj.name === nodeName) {
             if (obj.userData?.isLocator && !exactLocator) exactLocator = obj;
             if (!exactNode) exactNode = obj;
@@ -826,26 +835,47 @@ function findParticleAnchor(nodeName: string | undefined): THREE.Object3D | unde
             prefixedBone = obj;
         }
     });
-    return exactLocator ?? exactNode ?? prefixedBone ?? (nodeName === 'root' ? currentModel : undefined);
+    const anchor = exactLocator ?? exactNode ?? prefixedBone
+        ?? (nodeName === 'root' ? entityRoot : undefined);
+    return { anchor, matched: anchor !== undefined };
 }
 
 function triggerStateParticleEvent(event: StateParticleEventData): void {
     const effect = particleEffects[event.particle];
-    const anchor = findParticleAnchor(event.node);
-    if (!effect || !anchor) {
+    let match = findParticleAnchor(event.node);
+    // `use_parent_nodes = yes`: a weapon entity's wind-up locators live on the ship it is attached
+    // to, not on the weapon's own mesh. The engine resolves the node against the parent chain; walk
+    // the scene parents here, nearest first.
+    if (!match.matched && event.useParentNodes === true && event.node) {
+        let parent = currentModel?.parent ?? null;
+        while (parent && !match.matched) {
+            const fromParent = findParticleAnchor(event.node, parent);
+            if (fromParent.matched) match = fromParent;
+            parent = parent.parent;
+        }
+    }
+    if (!effect) {
         vscode.postMessage({
             command: 'log',
             level: 'warn',
-            text: !effect
-                ? (isChinese
-                    ? `无法解析粒子效果“${event.particle}”。`
-                    : `Particle effect "${event.particle}" could not be resolved.`)
-                : (isChinese
-                    ? `粒子效果“${event.particle}”已载入，但当前实体中不存在挂载节点“${event.node}”。`
-                    : `Particle effect "${event.particle}" was loaded, but attach node "${event.node}" does not exist in the current entity.`),
+            text: isChinese
+                ? `无法解析粒子效果“${event.particle}”。`
+                : `Particle effect "${event.particle}" could not be resolved.`,
         });
         return;
     }
+    if (!match.matched && event.node) {
+        vscode.postMessage({
+            command: 'log',
+            level: 'warn',
+            text: isChinese
+                ? `粒子效果“${event.particle}”的挂载节点“${event.node}”在当前实体中不存在，已按引擎的方式挂在实体原点上。`
+                : `Particle effect "${event.particle}" names attach node "${event.node}", which this entity does not have; ` +
+                  'it plays at the entity\'s own origin, as the game plays it.',
+        });
+    }
+    const anchor = match.anchor ?? currentModel;
+    if (!anchor) return;
     if (activeParticleInstances.length >= MAX_ACTIVE_PARTICLE_INSTANCES) {
         activeParticleInstances.shift()?.renderer.dispose();
     }

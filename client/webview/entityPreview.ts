@@ -10,12 +10,17 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { parsePdxMesh, parsePdxAnim, type ParsedMeshFile, type ParsedAnimation } from './pdxMeshParser';
+import {
+    childStateTarget, chooseStateVariant, mappedChildState, stateSpeed, stateStartTime, type AttachStateData,
+} from './attachState';
 import { pdxFlagColorLightingFragment } from './pdxShaders';
+import { advanceShaderTime, clearAnimatables } from './shaderAnimation';
 import {
     EntityTextureCache, applyLocatorTransform, applyScriptLocatorTransform, buildGeometry,
     buildSkeletonFromParsedBones, createPlaceholderMaterial, decodeModelBase64, resolveSubmeshTextures, scaleFloat32Array,
     upgradeSubmeshMaterial as upgradeEntityMaterial, type ResolvedMeshSetting, type ResolvedTextures,
 } from './entityModelRuntime';
+import { submeshIsSkinned } from './meshSkinning';
 import { Icons } from './svgIcons';
 import {
     applyLocatorTransformDelta,
@@ -94,6 +99,13 @@ applyI18n();
 
 
 
+interface EntityGameData {
+    bloomFactor?: number;
+    uvAnimationSpeed?: number;
+    uvAnimationDirection?: [number, number];
+    dissolveOnDeath?: number;
+}
+
 interface AttachData {
     locatorName: string;
     entityName: string;
@@ -107,10 +119,15 @@ interface AttachData {
         position?: [number, number, number];
         rotation?: [number, number, number];
         scale?: number;
+        parentJoint?: string | null;
     }>;
     attachData?: AttachData[];
     defaultState?: string;
     getStateFromParent?: boolean;
+    group?: string;
+    playbackRate?: number;
+    states?: EntityStateData[];
+    gameData?: EntityGameData | null;
     animations?: Array<{ stateName: string; animName: string; animBase64: string }>;
 }
 
@@ -126,10 +143,23 @@ interface EntityData {
         position?: [number, number, number];
         rotation?: [number, number, number];
         scale?: number;
+        parentJoint?: string | null;
     }>;
     attaches?: Array<{ locatorName: string; entityName: string }>;
     states?: EntityStateData[];
     defaultState?: string;
+    gameData?: EntityGameData | null;
+    planetClasses?: Array<{
+        key: string;
+        entityScale: number;
+        atmosphereColor?: [number, number, number];
+        atmosphereIntensity?: number;
+        atmosphereWidth?: number;
+        planetSizeMin?: number;
+        planetSizeMax?: number;
+    }>;
+    planetClassKey?: string | null;
+    starClassWorld?: string | null;
     attachData?: AttachData[];
 }
 
@@ -140,13 +170,10 @@ interface StateParticleEventData {
     particle: string;
     keepParticle?: boolean;
     triggerOnce?: boolean;
+    useParentNodes?: boolean;
 }
 
-interface EntityStateData {
-    name: string;
-    animation?: string;
-    stateTime?: number;
-    looping?: boolean;
+interface EntityStateData extends AttachStateData {
     particleEvents?: StateParticleEventData[];
 }
 
@@ -313,9 +340,23 @@ let skeletonHelper: THREE.SkeletonHelper | null = null;
 let mixer: THREE.AnimationMixer | null = null;
 interface ChildMixerEntry {
     mixer: THREE.AnimationMixer;
-    clips: Map<string, THREE.AnimationClip>; // stateName → clip
+    clips: Map<string, THREE.AnimationClip>; // animation name or state name → clip
     getStateFromParent: boolean;
     currentAction: THREE.AnimationAction | null;
+    states?: EntityStateData[];
+    currentStateName?: string;
+    /** The exact variant block selected for [currentStateName]. */
+    currentStateData?: EntityStateData;
+    defaultState?: string;
+    currentStateSpeed: number;
+    stateClockSeconds: number;
+    stateClockLimitSeconds: number;
+    attachGroup?: string;
+    /** The entity root this entry was mounted under; `propagate_state` maps direct children only. */
+    parentEntityRoot: THREE.Object3D;
+    /** This entry's own entity root; its states map onto entries mounted under it. */
+    entityRoot: THREE.Object3D;
+    playbackRate: number;
 }
 const childMixers: ChildMixerEntry[] = [];
 const clock = new THREE.Clock();
@@ -327,15 +368,26 @@ interface ActiveParticleInstance {
     simulation: ParticleEffectSimulation;
     renderer: ParticleRenderer;
     anchor: THREE.Object3D;
+    /** The anchor's matrix at this frame, used to bake non-`local_space` particles at spawn. */
+    attachment: THREE.Matrix4;
+}
+interface ParticleStateRuntime {
+    entityRoot: THREE.Object3D;
+    states: EntityStateData[];
+    stateName?: string;
+    events: StateParticleEventData[];
+    elapsed: number;
+    fired: Set<number>;
+    instances: ActiveParticleInstance[];
+    playbackRate: number;
+    currentStateSpeed: number;
 }
 const activeParticleInstances: ActiveParticleInstance[] = [];
+const particleRuntimes: ParticleStateRuntime[] = [];
 let particleEffects: Record<string, ParticleEffect> = {};
 let particleTextures: Record<string, ParticleTexturePayload> = {};
 let activeEntityState: EntityStateData | undefined;
-let stateParticleElapsed = 0;
-const firedStateParticleEvents = new Set<number>();
 const MAX_ACTIVE_PARTICLE_INSTANCES = 64;
-const particleAttachmentMatrix = new THREE.Matrix4();
 // Snapshot of selected locator's original position/rotation at selection time
 let selectedLocatorSnapshot: { px: number; py: number; pz: number; rx: number; ry: number; rz: number } | null = null;
 interface SmartDuplicateState {
@@ -792,33 +844,46 @@ function clearParticleInstances(): void {
 
 function disposeStateParticles(): void {
     clearParticleInstances();
+    particleRuntimes.length = 0;
     activeEntityState = undefined;
-    stateParticleElapsed = 0;
-    firedStateParticleEvents.clear();
 }
 
 function seekStateParticles(time: number): void {
-    if (!activeEntityState) return;
-    clearParticleInstances();
-    firedStateParticleEvents.clear();
-    stateParticleElapsed = 0;
-    fireDueStateParticleEvents();
+    const runtime = particleRuntimes.find(candidate => candidate.entityRoot === currentModel);
+    if (!runtime) return;
+    for (const instance of runtime.instances) {
+        const index = activeParticleInstances.indexOf(instance);
+        if (index >= 0) activeParticleInstances.splice(index, 1);
+        instance.renderer.dispose();
+    }
+    runtime.instances = [];
+    runtime.fired.clear();
+    runtime.elapsed = 0;
+    fireDueStateParticleEvents(runtime);
     const target = Math.max(0, Math.min(time, 60));
-    while (stateParticleElapsed < target) {
-        const step = Math.min(1 / 30, target - stateParticleElapsed);
-        stateParticleElapsed += step;
-        fireDueStateParticleEvents();
-        for (const instance of activeParticleInstances) instance.simulation.update(step);
+    while (runtime.elapsed < target) {
+        const step = Math.min(1 / 30, target - runtime.elapsed);
+        runtime.elapsed += step;
+        fireDueStateParticleEvents(runtime);
+        for (const instance of runtime.instances) instance.simulation.update(step);
     }
 }
 
-function findParticleAnchor(nodeName: string | undefined): THREE.Object3D | undefined {
-    if (!currentModel) return undefined;
-    if (!nodeName) return currentModel;
+interface ParticleAnchorMatch {
+    anchor?: THREE.Object3D;
+    matched: boolean;
+}
+
+function findParticleAnchor(
+    nodeName: string | undefined,
+    entityRoot: THREE.Object3D | null = currentModel,
+): ParticleAnchorMatch {
+    if (!entityRoot) return { matched: false };
+    if (!nodeName) return { anchor: entityRoot, matched: true };
     let exactLocator: THREE.Object3D | undefined;
     let exactNode: THREE.Object3D | undefined;
     let prefixedBone: THREE.Object3D | undefined;
-    currentModel.traverse(obj => {
+    entityRoot.traverse(obj => {
         if (obj.name === nodeName) {
             if (obj.userData?.isLocator && !exactLocator) exactLocator = obj;
             if (!exactNode) exactNode = obj;
@@ -826,47 +891,236 @@ function findParticleAnchor(nodeName: string | undefined): THREE.Object3D | unde
             prefixedBone = obj;
         }
     });
-    return exactLocator ?? exactNode ?? prefixedBone ?? (nodeName === 'root' ? currentModel : undefined);
+    const anchor = exactLocator ?? exactNode ?? prefixedBone
+        ?? (nodeName === 'root' ? entityRoot : undefined);
+    return { anchor, matched: anchor !== undefined };
 }
 
-function triggerStateParticleEvent(event: StateParticleEventData): void {
+function triggerStateParticleEvent(event: StateParticleEventData, runtime: ParticleStateRuntime): void {
     const effect = particleEffects[event.particle];
-    const anchor = findParticleAnchor(event.node);
-    if (!effect || !anchor) {
+    let match = findParticleAnchor(event.node, runtime.entityRoot);
+    // `use_parent_nodes = yes`: a weapon entity's wind-up locators live on the ship it is attached
+    // to, not on the weapon's own mesh. The engine resolves the node against the parent chain; walk
+    // the scene parents here, nearest first.
+    if (!match.matched && event.useParentNodes === true && event.node) {
+        let parent = runtime.entityRoot.parent ?? null;
+        while (parent && !match.matched) {
+            const fromParent = findParticleAnchor(event.node, parent);
+            if (fromParent.matched) match = fromParent;
+            parent = parent.parent;
+        }
+    }
+    if (!effect) {
         vscode.postMessage({
             command: 'log',
             level: 'warn',
-            text: !effect
-                ? (isChinese
-                    ? `无法解析粒子效果“${event.particle}”。`
-                    : `Particle effect "${event.particle}" could not be resolved.`)
-                : (isChinese
-                    ? `粒子效果“${event.particle}”已载入，但当前实体中不存在挂载节点“${event.node}”。`
-                    : `Particle effect "${event.particle}" was loaded, but attach node "${event.node}" does not exist in the current entity.`),
+            text: isChinese
+                ? `无法解析粒子效果“${event.particle}”。`
+                : `Particle effect "${event.particle}" could not be resolved.`,
         });
         return;
     }
+    if (!match.matched && event.node) {
+        vscode.postMessage({
+            command: 'log',
+            level: 'warn',
+            text: isChinese
+                ? `粒子效果“${event.particle}”的挂载节点“${event.node}”在当前实体中不存在，已按引擎的方式挂在实体原点上。`
+                : `Particle effect "${event.particle}" names attach node "${event.node}", which this entity does not have; ` +
+                  'it plays at the entity\'s own origin, as the game plays it.',
+        });
+    }
+    const anchor = match.anchor ?? runtime.entityRoot;
+    if (!anchor) return;
     if (activeParticleInstances.length >= MAX_ACTIVE_PARTICLE_INSTANCES) {
-        activeParticleInstances.shift()?.renderer.dispose();
+        const evicted = activeParticleInstances.shift();
+        if (evicted) {
+            // The runtime list holds the same object; leaving it there would keep updating and
+            // disposing a renderer whose GPU resources are already gone.
+            for (const other of particleRuntimes) {
+                const index = other.instances.indexOf(evicted);
+                if (index >= 0) other.instances.splice(index, 1);
+            }
+            evicted.renderer.dispose();
+        }
     }
     const simulation = new ParticleEffectSimulation(effect);
+    const attachment = new THREE.Matrix4();
+    composeParticleAttachmentMatrix(anchor.matrixWorld, attachment);
+    simulation.spawnTransform = attachment;
     const particleRenderer = new ParticleRenderer(scene);
-    particleRenderer.setSystems(simulation.systems, particleTextures);
-    activeParticleInstances.push({ simulation, renderer: particleRenderer, anchor });
+    particleRenderer.setSystems(simulation.renderSystems, particleTextures);
+    const instance = { simulation, renderer: particleRenderer, anchor, attachment };
+    runtime.instances.push(instance);
+    activeParticleInstances.push(instance);
 }
 
-function fireDueStateParticleEvents(): void {
-    for (const [index, event] of (activeEntityState?.particleEvents ?? []).entries()) {
-        if (firedStateParticleEvents.has(index)) continue;
+function fireDueStateParticleEvents(runtime: ParticleStateRuntime): void {
+    for (const [index, event] of runtime.events.entries()) {
+        if (runtime.fired.has(index)) continue;
         const eventTime = event.kind === 'start_event' ? 0 : Math.max(0, event.time || 0);
-        if (eventTime > stateParticleElapsed + 1e-6) continue;
-        firedStateParticleEvents.add(index);
-        triggerStateParticleEvent(event);
+        if (eventTime > runtime.elapsed + 1e-6) continue;
+        runtime.fired.add(index);
+        triggerStateParticleEvent(event, runtime);
+    }
+}
+
+function sameParticleEvents(a: readonly StateParticleEventData[], b: readonly StateParticleEventData[]): boolean {
+    return a.length === b.length && a.every((event, index) => {
+        const other = b[index];
+        return !!other && event.kind === other.kind && event.time === other.time
+            && event.node === other.node && event.particle === other.particle
+            && event.keepParticle === other.keepParticle
+            && event.triggerOnce === other.triggerOnce
+            && event.useParentNodes === other.useParentNodes;
+    });
+}
+
+/**
+ * Point one entity's particle timeline at [stateName].
+ *
+ * Every attached entity has its own timeline: its own state clock, its own fired set and its own
+ * instances. The root and the children are updated independently; a parent state change only
+ * re-points the children through `propagate_state` / `get_state_from_parent`.
+ */
+function setParticleRuntimeEvents(
+    entityRoot: THREE.Object3D,
+    states: EntityStateData[],
+    stateName: string | undefined,
+    animationName: string | undefined,
+    playbackRate = 1,
+    selectedState?: EntityStateData,
+): void {
+    const activeState = selectedState
+        ?? states.find(state => state.name === stateName && (!animationName || state.animation === animationName))
+        ?? states.find(state => state.name === stateName);
+    const events = activeState?.particleEvents ?? [];
+    const existing = particleRuntimes.find(runtime => runtime.entityRoot === entityRoot);
+    if (existing && sameParticleEvents(existing.events, events)) {
+        existing.stateName = stateName;
+        existing.states = states;
+        existing.playbackRate = playbackRate;
+        existing.currentStateSpeed = stateSpeed(activeState);
+        return;
+    }
+    if (existing) {
+        for (const instance of existing.instances) {
+            const index = activeParticleInstances.indexOf(instance);
+            if (index >= 0) activeParticleInstances.splice(index, 1);
+            instance.renderer.dispose();
+        }
+        existing.states = states;
+        existing.stateName = stateName;
+        existing.events = events;
+        existing.elapsed = 0;
+        existing.fired.clear();
+        existing.instances = [];
+        existing.playbackRate = playbackRate;
+        existing.currentStateSpeed = stateSpeed(activeState);
+        fireDueStateParticleEvents(existing);
+        return;
+    }
+    const runtime: ParticleStateRuntime = {
+        entityRoot,
+        states,
+        stateName,
+        events,
+        elapsed: 0,
+        fired: new Set<number>(),
+        instances: [],
+        playbackRate,
+        currentStateSpeed: stateSpeed(activeState),
+    };
+    particleRuntimes.push(runtime);
+    fireDueStateParticleEvents(runtime);
+}
+
+/**
+ * Drive one attached entity's own state machine into [stateName].
+ *
+ * The parent's switch only re-points an entry; between those moments the child advances its own
+ * `state_time` / `next_state` chain and uses its own `animation_speed` and `playback_rate`.
+ */
+function switchChildState(
+    entry: ChildMixerEntry,
+    stateName: string,
+    propagate = true,
+    visiting = new Set<ChildMixerEntry>(),
+): void {
+    if (visiting.has(entry)) return;
+    visiting.add(entry);
+    const previous = entry.currentStateName ?? null;
+    const state = chooseStateVariant(entry.states, stateName, previous);
+    entry.currentStateName = stateName;
+    entry.currentStateData = state;
+    entry.currentStateSpeed = stateSpeed(state);
+    entry.stateClockSeconds = 0;
+    entry.stateClockLimitSeconds = 0;
+
+    const clipKey = state?.animation ?? stateName;
+    const clip = entry.clips.get(clipKey) ?? entry.clips.get(stateName);
+    const old = entry.currentAction;
+    if (clip) {
+        const loop = state?.looping !== false;
+        const action = entry.mixer.clipAction(clip);
+        action.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+        action.clampWhenFinished = !loop;
+        action.reset();
+        action.time = stateStartTime(clip.duration, state);
+        action.play();
+        entry.currentAction = action;
+        const blend = Math.max(0, Number(state?.animationBlendTime) || 0);
+        if (old && old !== action) {
+            if (blend > 0) old.crossFadeTo(action, blend, true);
+            else old.stop();
+        }
+        if (state?.nextState && (state.stateTime ?? 0) > 0) {
+            entry.stateClockLimitSeconds = state.stateTime!;
+        } else if (state?.nextState && !loop) {
+            entry.stateClockLimitSeconds = clip.duration;
+        }
+    } else {
+        old?.stop();
+        entry.currentAction = null;
+        if (state?.nextState && (state.stateTime ?? 0) > 0) {
+            entry.stateClockLimitSeconds = state.stateTime!;
+        }
+    }
+    setParticleRuntimeEvents(
+        entry.entityRoot, entry.states ?? [], stateName, state?.animation, entry.playbackRate, state,
+    );
+
+    if (!propagate) return;
+    const mapped = state?.propagateState;
+    if (!mapped) return;
+    for (const other of childMixers) {
+        if (other === entry || other.parentEntityRoot !== entry.entityRoot) continue;
+        const wanted = other.attachGroup !== undefined ? mapped[other.attachGroup] : undefined;
+        if (wanted && other.currentStateName !== wanted) switchChildState(other, wanted, true, visiting);
+    }
+}
+
+/** Re-point the direct children of [parentRoot] after the parent enters [parentState]. */
+function propagateChildStates(
+    parentState: EntityStateData | undefined,
+    parentName: string,
+    parentRoot: THREE.Object3D,
+): void {
+    for (const entry of childMixers) {
+        if (entry.parentEntityRoot !== parentRoot) continue;
+        const wanted = mappedChildState(
+            parentState,
+            entry.attachGroup,
+            entry.getStateFromParent,
+            parentName,
+        );
+        // A parent-driven switch must still run the child's own propagate_state for its
+        // grandchildren; switchChildState uses its visiting set to stop cycles.
+        if (wanted && entry.currentStateName !== wanted) switchChildState(entry, wanted);
     }
 }
 
 function activateEntityState(stateName: string, animationName?: string): void {
-    disposeStateParticles();
     const states = currentEntity?.states ?? [];
     activeEntityState = states.find(state => state.name === stateName && (!animationName || state.animation === animationName))
         ?? states.find(state => state.name === stateName);
@@ -877,20 +1131,32 @@ function activateEntityState(stateName: string, animationName?: string): void {
         const loopButton = document.getElementById('btn-anim-loop');
         if (loopButton) loopButton.textContent = animLooping ? '🔁' : '➡️';
     }
-    fireDueStateParticleEvents();
+    if (currentModel) {
+        setParticleRuntimeEvents(currentModel, states, stateName, animationName, 1);
+        propagateChildStates(activeEntityState, stateName, currentModel);
+    }
 }
 
 function updateStateParticles(delta: number): void {
-    if (isAnimPlaying) {
-        stateParticleElapsed += delta * (mixer?.timeScale ?? 1);
-        fireDueStateParticleEvents();
-        for (const instance of activeParticleInstances) instance.simulation.update(delta * (mixer?.timeScale ?? 1));
-    }
+    // The anchor matrix is needed before the simulation spawns: a non-`local_space` particle is
+    // baked into world space at spawn, so it must see this frame's transform, not last frame's.
     currentModel?.updateMatrixWorld(true);
     for (const instance of activeParticleInstances) {
         instance.anchor.updateWorldMatrix(true, false);
-        composeParticleAttachmentMatrix(instance.anchor.matrixWorld, particleAttachmentMatrix);
-        instance.renderer.update(camera, particleAttachmentMatrix);
+        composeParticleAttachmentMatrix(instance.anchor.matrixWorld, instance.attachment);
+        instance.simulation.spawnTransform = instance.attachment;
+    }
+    if (isAnimPlaying) {
+        for (const runtime of particleRuntimes) {
+            const rootScale = runtime.entityRoot === currentModel ? (mixer?.timeScale ?? 1) : 1;
+            const step = delta * runtime.playbackRate * runtime.currentStateSpeed * rootScale;
+            runtime.elapsed += step;
+            fireDueStateParticleEvents(runtime);
+            for (const instance of runtime.instances) instance.simulation.update(step);
+        }
+    }
+    for (const instance of activeParticleInstances) {
+        instance.renderer.update(camera, instance.attachment);
     }
 }
 
@@ -954,7 +1220,17 @@ function animate() {
             mixer.update(delta);
             updateTimelineUI();
         }
-        for (const cm of childMixers) cm.mixer.update(delta);
+        for (const cm of childMixers) {
+            const step = delta * cm.playbackRate * cm.currentStateSpeed;
+            cm.mixer.update(step);
+            cm.stateClockSeconds += Math.abs(step);
+            const state = cm.currentStateData;
+            if (state?.nextState && cm.stateClockLimitSeconds > 0
+                && cm.stateClockSeconds >= cm.stateClockLimitSeconds) {
+                switchChildState(cm, state.nextState);
+            }
+        }
+        advanceShaderTime(delta);
     }
 
 
@@ -1271,6 +1547,27 @@ function createLocatorGroup(name: string, size: number, source: string): THREE.G
 
 
 
+
+/**
+ * Mount a script locator on the joint it names (`parent_joint`).
+ *
+ * `InternalUpdateTransforms` (dump 3718096) composes an entity locator's matrix with the joint it
+ * names; a locator that declares one but stays in `locatorHelpers` does not follow the animation.
+ * Attached-entity bones are renamed `<entityName>__<bone>`, hence [bonePrefix].
+ */
+function mountScriptLocatorOnJoint(
+    group: THREE.Object3D,
+    parentGroup: THREE.Object3D,
+    joint: string | null | undefined,
+    bonePrefix = '',
+): boolean {
+    if (!joint) return false;
+    const named = (bonePrefix ? parentGroup.getObjectByName(`${bonePrefix}${joint}`) : undefined)
+        ?? parentGroup.getObjectByName(joint);
+    if (!(named instanceof THREE.Bone)) return false;
+    named.add(group);
+    return true;
+}
 
 function findLocatorAtScreenPoint(clientX: number, clientY: number): THREE.Object3D | null {
     if (!locatorHelpers) return null;
@@ -2002,6 +2299,10 @@ function pdxAnimToClip(
         const tCount = bone.translations ? Math.floor(bone.translations.length / 3) : 0;
         const qCount = bone.rotations ? Math.floor(bone.rotations.length / 4) : 0;
         const sCount = bone.scales ? bone.scales.length : 0;
+        // Only a *sampled* scale is a pose. The parser also fills the declared `s` of an unmasked
+        // channel with its single base value, but that value is a rig record: TTZJ_YHTT's bones
+        // declare `1` while their bind is `1/30`, and keying it shrank the whole ship thirtyfold.
+        const sampledScale = (bone.animatedChannels ?? '').includes('s');
 
         if (tCount === 0 && qCount === 0 && sCount === 0) continue;
 
@@ -2030,8 +2331,8 @@ function pdxAnimToClip(
             ));
         }
 
-        // Scale track (uniform → expand to xyz)
-        if (bone.scales && sCount > 0) {
+        // Scale track (uniform → expand to xyz); only when `sa` actually samples scale.
+        if (sampledScale && bone.scales && sCount > 0) {
             const scaleData = new Float32Array(sCount * 3);
             for (let i = 0; i < sCount; i++) {
                 const s = bone.scales[i]!;
@@ -2200,6 +2501,13 @@ function upgradeSubmeshMaterial(mesh: THREE.Mesh, textures: ResolvedTextures): P
         getEnvMapIntensity: currentEnvMapIntensity,
         isCurrent: () => !isDisposed && epoch === modelEpoch && mesh.parent !== null,
         onError: error => console.error('[Material] Upgrade failed:', error),
+        starPreset: () => envController?.currentPreset ?? null,
+        atmosphere: () => {
+            const info = currentEntity?.planetClasses?.[0];
+            return info
+                ? { color: info.atmosphereColor, intensity: info.atmosphereIntensity }
+                : null;
+        },
         customizeShader(shader, hasSpecAtCompile) {
             shader.uniforms.pdxFlagColor = flagColorUniform;
             shader.fragmentShader = 'uniform vec3 pdxFlagColor;\n' + shader.fragmentShader;
@@ -2221,6 +2529,7 @@ async function loadModel(entity: EntityData, meshBuffer: ArrayBuffer | undefined
     // Deselect and clear labels
     deselectLocator();
     disposeStateParticles();
+    clearAnimatables();
     lastHiddenLocators = [];
     clearLocatorLabels();
 
@@ -2284,7 +2593,11 @@ async function loadModel(entity: EntityData, meshBuffer: ArrayBuffer | undefined
 
         // Load attach children if any
         if (entity.attachData && entity.attachData.length > 0) {
-            await loadAttachChildren(entity.attachData, locatorHelpers, modelGroup, entity.defaultState);
+            const initialState = chooseStateVariant(entity.states, entity.defaultState ?? '', null);
+            await loadAttachChildren(
+                entity.attachData, locatorHelpers, modelGroup,
+                initialState?.name ?? entity.defaultState, initialState,
+            );
         }
 
         fitCameraToModel(modelGroup);
@@ -2357,6 +2670,9 @@ async function loadModel(entity: EntityData, meshBuffer: ArrayBuffer | undefined
         const materialUpgradeTasks: Array<{ mesh: THREE.Mesh | THREE.SkinnedMesh, textures: ResolvedTextures }> = [];
         let rootSubmeshIndexCounter = 0;
         for (const shape of parsed.shapes) {
+            // The file is a list of objects, each with its own `skeleton`; an object that declared
+            // none is drawn in place even when another object in the file is animated.
+            const shapeIsSkinned = submeshIsSkinned(sharedSkeleton !== null, shape.skeleton.length > 0);
             let meshIndexInShape = 0;
             for (const subMesh of shape.meshes) {
                 const submeshIndex = rootSubmeshIndexCounter++;
@@ -2364,7 +2680,7 @@ async function loadModel(entity: EntityData, meshBuffer: ArrayBuffer | undefined
                 
                 // Skinned submeshes are drawn at the rig's authored scale; the bind scale is baked
                 // here so the bones can stay scale-free (see `buildSkeletonFromParsedBones`).
-                const geo = buildGeometry(subMesh, sharedSkeleton ? meshScale / sharedBindScale : meshScale);
+                const geo = buildGeometry(subMesh, shapeIsSkinned ? meshScale / sharedBindScale : meshScale);
                 const meshMat = subMesh.material;
                 const textures = resolveSubmeshTextures(submeshIndex, subMesh.name, {
                     shader: meshMat.shader,
@@ -2375,7 +2691,7 @@ async function loadModel(entity: EntityData, meshBuffer: ArrayBuffer | undefined
 
                 const material = createPlaceholderMaterial(textures);
                 let mesh: THREE.Mesh | THREE.SkinnedMesh;
-                if (sharedSkeleton) {
+                if (shapeIsSkinned && sharedSkeleton) {
                     // Non-skinned meshes: bind all verts to leaf bone
                     if (!subMesh.skin) {
                         const vc = subMesh.positions.length / 3;
@@ -2445,16 +2761,20 @@ async function loadModel(entity: EntityData, meshBuffer: ArrayBuffer | undefined
         // Script-defined locators (override or new)
         if (entity.locators) {
             for (const loc of entity.locators) {
-                const existing = locatorHelpers.getObjectByName(loc.name);
+                const existing: THREE.Object3D | undefined = locatorHelpers.getObjectByName(loc.name);
                 if (existing && loc.position) {
                     applyScriptLocatorTransform(existing, loc);
                     existing.userData = { source: 'override', isLocator: true };
+                    if (loc.parentJoint && !mountScriptLocatorOnJoint(existing, modelGroup, loc.parentJoint)) {
+                        if (existing.parent !== locatorHelpers) locatorHelpers.add(existing);
+                    }
                     updateLocatorVisualVisibility(existing);
                 } else if (loc.position) {
                     const group = createLocatorGroup(loc.name, 0.4, 'script');
                     applyScriptLocatorTransform(group, loc);
-                    locatorHelpers.add(group);
-
+                    if (!mountScriptLocatorOnJoint(group, modelGroup, loc.parentJoint)) {
+                        locatorHelpers.add(group);
+                    }
                 }
             }
         }
@@ -2483,7 +2803,11 @@ async function loadModel(entity: EntityData, meshBuffer: ArrayBuffer | undefined
         // ── Recursive Attach Loading ─────────────────────────────────
         if (entity.attachData && entity.attachData.length > 0) {
             setProgress(80, 'Loading attachments...');
-            await loadAttachChildren(entity.attachData, locatorHelpers, modelGroup, entity.defaultState);
+            const initialState = chooseStateVariant(entity.states, entity.defaultState ?? '', null);
+            await loadAttachChildren(
+                entity.attachData, locatorHelpers, modelGroup,
+                initialState?.name ?? entity.defaultState, initialState,
+            );
         }
 
         // Fit camera to model (only mesh geometry, not bones/locators)
@@ -2513,6 +2837,7 @@ async function loadAttachChildren(
     parentLocators: THREE.Group,
     parentGroup: THREE.Group,
     parentStateName?: string,
+    parentState?: EntityStateData,
 ) {
     await Promise.all(children.map(async (child) => {
         try {
@@ -2578,6 +2903,7 @@ async function loadAttachChildren(
                     name: child.entityName,
                     resolvedMeshSettings: child.resolvedMeshSettings,
                     textureMap: child.textureMap,
+                    gameData: child.gameData,
                 };
 
                 // Build skeleton for child entity.
@@ -2587,14 +2913,26 @@ async function loadAttachChildren(
                 // binding its animation tracks to child bones.
                 const childBonePrefix = `${child.entityName}__`;
                 const firstChildSkelShape = parsed.shapes.find(s => s.skeleton.length > 0);
+                let childSkeleton: THREE.Skeleton | null = null;
+                let childBindScale = 1;
+                let childLeafBoneIndex = 0;
                 if (firstChildSkelShape) {
-                    const childSkelResult = buildSkeletonFromParsedBones(firstChildSkelShape.skeleton, childMeshScale);
+                    const childSkelResult = buildSkeletonFromParsedBones(firstChildSkelShape.skeleton, childMeshScale, true);
                     if (childSkelResult) {
+                        childBindScale = childSkelResult.bindScale;
                         // Prefix all child bone names to avoid name collisions
                         for (const bone of childSkelResult.orderedBones) {
                             bone.name = `${childBonePrefix}${bone.name}`;
                         }
                         childGroup.add(childSkelResult.root);
+                        childSkeleton = new THREE.Skeleton(childSkelResult.orderedBones);
+                        let deepest = childSkeleton.bones[0];
+                        while (deepest) {
+                            const next = deepest.children.find((c): c is THREE.Bone => c instanceof THREE.Bone);
+                            if (!next) break;
+                            deepest = next;
+                        }
+                        if (deepest) childLeafBoneIndex = Math.max(0, childSkeleton.bones.indexOf(deepest));
                     }
                 }
 
@@ -2602,12 +2940,15 @@ async function loadAttachChildren(
                 const materialUpgradeTasks: Array<{ mesh: THREE.Mesh | THREE.SkinnedMesh, textures: ResolvedTextures }> = [];
                 let submeshIndexCounter = 0;
                 for (const shape of parsed.shapes) {
+                    const shapeIsSkinned = submeshIsSkinned(childSkeleton !== null, shape.skeleton.length > 0);
                     let meshIndexInShape = 0;
                     for (const subMesh of shape.meshes) {
                         const submeshIndex = submeshIndexCounter++;
                         const currentMeshIndexInShape = meshIndexInShape++;
                         
-                        const geo = buildGeometry(subMesh, childMeshScale);
+                        // Same authored-scale rule as the root path: the bones stay scale-free
+                        // and the skinned geometry carries the rig's `1 / bindScale`.
+                        const geo = buildGeometry(subMesh, shapeIsSkinned ? childMeshScale / childBindScale : childMeshScale);
                         const meshMat = subMesh.material;
                         const textures = resolveSubmeshTextures(submeshIndex, subMesh.name, {
                             shader: meshMat.shader,
@@ -2617,10 +2958,27 @@ async function loadAttachChildren(
                         }, childEntityData, currentMeshIndexInShape, true);
 
                         const material = createPlaceholderMaterial(textures);
-                        // The attached sub-models are unified as rigid bodies (ordinary Mesh),
-                        // SkinnedMesh is not passed through attach.
-                        // The sub-model only follows the bone's position/rotation/scale value changes and is not affected by skinning.
-                        const mesh = new THREE.Mesh(geo, material);
+                        let mesh: THREE.Mesh | THREE.SkinnedMesh;
+                        if (shapeIsSkinned && childSkeleton) {
+                            // A submesh without its own `skin` belongs to an object that did declare a
+                            // skeleton; bind it rigidly to the deepest bone, as the root path does.
+                            if (!subMesh.skin) {
+                                const vc = subMesh.positions.length / 3;
+                                const si = new Uint16Array(vc * 4);
+                                const sw = new Float32Array(vc * 4);
+                                for (let v = 0; v < vc; v++) {
+                                    si[v * 4] = childLeafBoneIndex;
+                                    sw[v * 4] = 1.0;
+                                }
+                                geo.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4));
+                                geo.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
+                            }
+                            const skinned = new THREE.SkinnedMesh(geo, material);
+                            skinned.bind(childSkeleton, new THREE.Matrix4());
+                            mesh = skinned;
+                        } else {
+                            mesh = new THREE.Mesh(geo, material);
+                        }
                         mesh.name = `${child.entityName}_submesh_${submeshIndex}`;
 
                         totalTriangles += (subMesh.indices.length / 3);
@@ -2639,9 +2997,12 @@ async function loadAttachChildren(
                 for (const loc of parsed.locators) {
                     const group = createLocatorGroup(loc.name, 0.3, 'mesh');
                     applyLocatorTransform(group, loc);
-                    // Scale mesh-embedded locator positions from mesh space to entity space
-                    if (childMeshScale !== 1.0) {
-                        group.position.multiplyScalar(childMeshScale);
+                    // The child skeleton is normalized and the skinned geometry carries
+                    // childMeshScale / childBindScale; locators in that same mesh space have to
+                    // receive the same factor or an attach mounted on a non-unit bind rig drifts.
+                    const childLocatorScale = childSkeleton ? childMeshScale / childBindScale : childMeshScale;
+                    if (childLocatorScale !== 1.0) {
+                        group.position.multiplyScalar(childLocatorScale);
                     }
                     // Mirror root entity logic: attach to specific parent bone if defined
                     // Use prefixed bone name since child bones were renamed
@@ -2662,15 +3023,22 @@ async function loadAttachChildren(
             // Add script-defined locators (override existing mesh locators or add new ones)
             if (child.locators && child.locators.length > 0) {
                 for (const loc of child.locators) {
-                    const existing = childLocatorGroup.getObjectByName(loc.name);
+                    const existing: THREE.Object3D | undefined = childLocatorGroup.getObjectByName(loc.name);
                     if (existing) {
                         applyScriptLocatorTransform(existing, loc);
                         existing.userData = { source: 'override', isLocator: true };
+                        if (loc.parentJoint && !mountScriptLocatorOnJoint(
+                            existing, childGroup, loc.parentJoint, `${child.entityName}__`,
+                        )) {
+                            if (existing.parent !== childLocatorGroup) childLocatorGroup.add(existing);
+                        }
                         updateLocatorVisualVisibility(existing);
                     } else {
                         const group = createLocatorGroup(loc.name, 0.3, 'script');
                         applyScriptLocatorTransform(group, loc);
-                        childLocatorGroup.add(group);
+                        if (!mountScriptLocatorOnJoint(group, childGroup, loc.parentJoint, `${child.entityName}__`)) {
+                            childLocatorGroup.add(group);
+                        }
                     }
                 }
             }
@@ -2708,78 +3076,99 @@ async function loadAttachChildren(
             }
 
 
-            // Initialize child entity animations
-            let childActiveState: string | undefined;
-            if (child.animations && child.animations.length > 0) {
-                const childMixer = new THREE.AnimationMixer(childGroup);
-                // Only collect THIS child entity's bones (already prefixed with childBonePrefix).
-                // Avoid traversing into grandchild entities which have their own prefixed bones.
-                const childBones: THREE.Bone[] = [];
-                const childSkelBone = childGroup.children.find(c => c instanceof THREE.Bone);
-                if (childSkelBone) {
-                    childSkelBone.traverse(obj => {
-                        if (obj instanceof THREE.Bone) childBones.push(obj);
-                    });
-                }
-                // Build bone name map: animation bone index → prefixed scene bone name.
-                // The animation file uses un-prefixed names, but scene bones are prefixed,
-                // so we map by index order (same as the skeleton construction order).
-                const childBoneNameMap = new Map<number, string>();
-                for (let i = 0; i < childBones.length; i++) childBoneNameMap.set(i, childBones[i]!.name);
-
-                const clipMap = new Map<string, THREE.AnimationClip>();
-                for (const animEntry of child.animations) {
-                    try {
-                        const bin = atob(animEntry.animBase64);
-                        const buf = new Uint8Array(bin.length);
-                        for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
-                        const clip = pdxAnimToClip(parsePdxAnim(buf.buffer), animEntry.animName, childBoneNameMap, childMeshScale);
-                        clipMap.set(animEntry.stateName, clip);
-                    } catch {
-                    }
-                }
-
-                // Determine which state to play:
-                // getStateFromParent = true → use parent's state
-                // getStateFromParent = false/undefined (default no) → use child's own defaultState
-                const targetState = child.getStateFromParent === true
-                    ? parentStateName
-                    : child.defaultState;
-                childActiveState = targetState;
-
-                // If a specific target state is set, only play that state's clip.
-                // Don't fall back to first clip — a state without animation means "stay static".
-                // Only use the first clip as fallback when no target state is specified at all.
-                const targetClip = targetState
-                    ? clipMap.get(targetState)
-                    : clipMap.values().next().value;
-                let childCurrentAction: THREE.AnimationAction | null = null;
-                if (targetClip) {
-                    childCurrentAction = childMixer.clipAction(targetClip);
-                    childCurrentAction.setLoop(THREE.LoopRepeat, Infinity);
-                    childCurrentAction.play();
-                }
-
-                childMixers.push({
-                    mixer: childMixer,
-                    clips: clipMap,
-                    getStateFromParent: child.getStateFromParent === true,
-                    currentAction: childCurrentAction,
+            // Initialize the child entity's own state machine. `propagate_state` on the parent state
+            // wins over `get_state_from_parent` and the child's default; with neither, the child
+            // keeps its own default state.
+            const childStates = child.states ?? [];
+            const targetStateName = childStateTarget(
+                parentState,
+                child.group,
+                child.getStateFromParent === true,
+                parentStateName ?? '',
+                child.defaultState,
+            );
+            const targetStateData = chooseStateVariant(childStates, targetStateName ?? '', null);
+            const childActiveState = targetStateName;
+            const childMixer = new THREE.AnimationMixer(childGroup);
+            // Only collect THIS child entity's bones (already prefixed with childBonePrefix).
+            // Avoid traversing into grandchild entities which have their own prefixed bones.
+            const childBones: THREE.Bone[] = [];
+            const childSkelBone = childGroup.children.find(c => c instanceof THREE.Bone);
+            if (childSkelBone) {
+                childSkelBone.traverse(obj => {
+                    if (obj instanceof THREE.Bone) childBones.push(obj);
                 });
-                isAnimPlaying = true;
-                clock.start();
-            } else {
-                // No animations — propagate state correctly:
-                // getStateFromParent=yes → pass parent's state through
-                // getStateFromParent=no/undefined → use own defaultState
-                childActiveState = child.getStateFromParent === true
-                    ? parentStateName
-                    : child.defaultState;
+            }
+            // Build bone name map: animation bone index → prefixed scene bone name.
+            // The animation file uses un-prefixed names, but scene bones are prefixed,
+            // so we map by index order (same as the skeleton construction order).
+            const childBoneNameMap = new Map<number, string>();
+            for (let i = 0; i < childBones.length; i++) childBoneNameMap.set(i, childBones[i]!.name);
+
+            const clipMap = new Map<string, THREE.AnimationClip>();
+            for (const animEntry of child.animations ?? []) {
+                try {
+                    const bin = atob(animEntry.animBase64);
+                    const buf = new Uint8Array(bin.length);
+                    for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+                    const clip = pdxAnimToClip(parsePdxAnim(buf.buffer), animEntry.animName, childBoneNameMap, childMeshScale);
+                    // A state may share an animation with another state; key by both so the state
+                    // machine can find the clip by `state.animation` or by the state name.
+                    clipMap.set(animEntry.animName, clip);
+                    if (!clipMap.has(animEntry.stateName)) clipMap.set(animEntry.stateName, clip);
+                } catch {
+                }
             }
 
-            // Recursively load grandchildren, propagating the active state
+            const clipKey = targetStateData?.animation ?? targetStateName;
+            const targetClip = clipKey ? clipMap.get(clipKey) : undefined;
+            let childCurrentAction: THREE.AnimationAction | null = null;
+            if (targetClip) {
+                childCurrentAction = childMixer.clipAction(targetClip);
+                const loop = targetStateData?.looping !== false;
+                childCurrentAction.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+                childCurrentAction.clampWhenFinished = !loop;
+                childCurrentAction.reset();
+                childCurrentAction.time = stateStartTime(targetClip.duration, targetStateData);
+                childCurrentAction.play();
+            }
+
+            childMixers.push({
+                mixer: childMixer,
+                clips: clipMap,
+                getStateFromParent: child.getStateFromParent === true,
+                currentAction: childCurrentAction,
+                states: childStates,
+                currentStateName: targetStateName,
+                currentStateData: targetStateData,
+                defaultState: child.defaultState,
+                currentStateSpeed: stateSpeed(targetStateData),
+                stateClockSeconds: 0,
+                stateClockLimitSeconds: targetStateData?.nextState
+                    ? ((targetStateData.stateTime ?? 0) > 0
+                        ? targetStateData.stateTime!
+                        : (targetClip && targetStateData.looping === false ? targetClip.duration : 0))
+                    : 0,
+                attachGroup: child.group,
+                parentEntityRoot: parentGroup,
+                entityRoot: childGroup,
+                playbackRate: child.playbackRate ?? 1,
+            });
+            if (childCurrentAction) {
+                isAnimPlaying = true;
+                clock.start();
+            }
+            setParticleRuntimeEvents(
+                childGroup, childStates, targetStateName, targetStateData?.animation,
+                child.playbackRate ?? 1, targetStateData,
+            );
+
+            // Recursively load grandchildren, propagating the active state and its own mapping.
             if (child.attachData && child.attachData.length > 0) {
-                await loadAttachChildren(child.attachData as AttachData[], childLocatorGroup, childGroup, childActiveState);
+                await loadAttachChildren(
+                    child.attachData as AttachData[], childLocatorGroup, childGroup,
+                    childActiveState, targetStateData,
+                );
             }
         } catch (e) {
             console.warn(`[Attach] Failed to load "${child.entityName}":`, e);
@@ -3310,26 +3699,9 @@ document.getElementById('sel-state')?.addEventListener('change', (e) => {
         currentAction.stop();
         currentAction = null;
     }
+    // activateEntityState propagates through the per-child state machine; the old loop here
+    // replaced only the action and left the state clock, playback rate and particle runtime stale.
     activateEntityState(stateName, animName);
-
-    // Propagate state change to all getStateFromParent child mixers
-    for (const entry of childMixers) {
-        if (!entry.getStateFromParent) continue;
-        const childClip = entry.clips.get(stateName);
-        if (childClip) {
-            const newAction = entry.mixer.clipAction(childClip);
-            newAction.setLoop(THREE.LoopRepeat, Infinity);
-            if (entry.currentAction && entry.currentAction !== newAction) {
-                newAction.reset();
-                newAction.play();
-                entry.currentAction.crossFadeTo(newAction, 0.3, true);
-            } else {
-                newAction.reset();
-                newAction.play();
-            }
-            entry.currentAction = newAction;
-        }
-    }
 });
 
 // Animation timeline controls
@@ -4297,6 +4669,14 @@ async function handleWindowMessage(event: MessageEvent) {
             entityNameEl.textContent = data.entity.name || data.fileName;
             emptyState.style.display = 'none';
             document.title = `Entity: ${data.entity.name || data.fileName}`;
+            // A star's planet class names the worldgfx world that supplies its lava palette and
+            // textures. Select that preset before the material upgrade runs; a manually chosen
+            // environment otherwise wins only until the next star render.
+            const starWorld = data.entity.starClassWorld;
+            if (starWorld && envController?.hasPreset(starWorld)
+                && envController.currentPreset?.id !== starWorld) {
+                await envController.applyPreset(starWorld);
+            }
             // Decode base64 mesh data to ArrayBuffer
             let meshBuffer: ArrayBuffer | undefined;
             if (data.meshBase64) {
@@ -4392,7 +4772,11 @@ async function handleWindowMessage(event: MessageEvent) {
                 // Remove any existing attach at this locator first
                 removeAttachAtLocator(locName);
                 // Load the new attached entity
-                await loadAttachChildren([attachData], locatorHelpers, currentModel, currentEntity?.defaultState);
+                const initialState = chooseStateVariant(currentEntity?.states, currentEntity?.defaultState ?? '', null);
+                await loadAttachChildren(
+                    [attachData], locatorHelpers, currentModel,
+                    initialState?.name ?? currentEntity?.defaultState, initialState,
+                );
                 rebuildVertexSnapMeshCache();
                 // Rebuild the entity tree in the sidebar
                 buildEntityTree();

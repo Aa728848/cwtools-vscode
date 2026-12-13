@@ -13,11 +13,13 @@ interface Batch {
     rotAttr: THREE.InstancedBufferAttribute;
     colorAttr: THREE.InstancedBufferAttribute;
     frameAttr: THREE.InstancedBufferAttribute;
+    frameBlendAttr: THREE.InstancedBufferAttribute;
     rightAttr: THREE.InstancedBufferAttribute;
     upAttr: THREE.InstancedBufferAttribute;
     sortOrder: number[];
     sortDepths: number[];
-    sortByCameraDepth: boolean;
+    sortMode: 'depth' | 'distance' | 'age' | null;
+    invertSort: boolean;
     disposed: boolean;
     texture?: THREE.Texture;
 }
@@ -29,6 +31,7 @@ attribute float instanceSize;
 attribute float instanceRot;
 attribute vec4 instanceColor;
 attribute float instanceFrame;
+attribute float instanceFrameBlend;
 attribute vec3 instanceRight;
 attribute vec3 instanceUp;
 uniform vec3 uCameraRight;
@@ -38,7 +41,10 @@ uniform float uBillboard;
 uniform float uTrail;
 uniform float uCols;
 uniform float uRows;
+uniform vec2 uTexel;
 varying vec2 vUv;
+varying vec2 vUvNext;
+varying float vFrameBlend;
 varying vec4 vColor;
 void main() {
     vec2 local = position.xy;
@@ -55,12 +61,24 @@ void main() {
     trailSide = length(trailSide) > 0.0001 ? normalize(trailSide) : right;
     vec3 trailPos = mix(instanceTail, instancePos, local.y + 0.5) + trailSide * local.x * instanceSize;
     vec3 worldPos = mix(quadPos, trailPos, uTrail);
-    float frame = max(0.0, instanceFrame);
-    float col = mod(frame, uCols);
-    float row = max(0.0, uRows - 1.0 - floor(frame / uCols));
+    float frames = max(1.0, uCols * uRows);
+    float frame = mod(max(0.0, instanceFrame), frames);
+    float next = mod(frame + 1.0, frames);
     vec2 tile = vec2(1.0 / uCols, 1.0 / uRows);
-    vUv = vec2((uv.x + col) * tile.x, (uv.y + row) * tile.y);
-    vColor = instanceColor;
+    // HalfPixelWH (gfx/FX/particle.shader:172-178): inset each tile by half a texel so linear
+    // filtering at a tile edge cannot sample the neighbouring tile. The inset must be per tile;
+    // scaling the whole atlas by (1 - 2 * uTexel) leaves the internal tile seams un-inset.
+    vec2 origin0 = vec2(mod(frame, uCols),
+                        max(0.0, uRows - 1.0 - floor(frame / uCols))) * tile;
+    vec2 origin1 = vec2(mod(next, uCols),
+                        max(0.0, uRows - 1.0 - floor(next / uCols))) * tile;
+    vec2 tileUv = max(vec2(0.0), tile - 2.0 * uTexel);
+    vUv = origin0 + uTexel + uv * tileUv;
+    vUvNext = origin1 + uTexel + uv * tileUv;
+    vFrameBlend = clamp(instanceFrameBlend, 0.0, 1.0);
+    // gfx/FX/particle.shader:158/182: the asset's vertex colour is gamma-space, converted with
+    // ToLinear before the fragment multiplies it by the (sRGB-decoded) texture.
+    vColor = vec4(pow(max(instanceColor.rgb, vec3(0.0)), vec3(2.2)), instanceColor.a);
     gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
 }`;
 
@@ -68,9 +86,11 @@ const FRAGMENT_SHADER = `
 uniform sampler2D uMap;
 uniform float uUseTexture;
 varying vec2 vUv;
+varying vec2 vUvNext;
+varying float vFrameBlend;
 varying vec4 vColor;
 void main() {
-    vec4 texel = mix(vec4(1.0), texture2D(uMap, vUv), uUseTexture);
+    vec4 texel = mix(vec4(1.0), mix(texture2D(uMap, vUv), texture2D(uMap, vUvNext), vFrameBlend), uUseTexture);
     vec4 outColor = texel * vColor;
     outColor.a *= 0.8;
     if (outColor.a < 0.01) discard;
@@ -97,6 +117,23 @@ function configureParticleTexture(texture: THREE.Texture, mipmaps = true): void 
     texture.wrapT = THREE.RepeatWrapping;
     texture.magFilter = THREE.LinearFilter;
     texture.minFilter = mipmaps ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
+}
+
+/**
+ * Half a texel in full-texture UV, the engine's `HalfPixelWH` (`gfx/FX/particle.shader:172-178`).
+ * A 1×1 placeholder answers (0.5, 0.5); the real value is installed when the image loads.
+ */
+export function halfTexelOf(texture: THREE.Texture): THREE.Vector2 {
+    const image = texture.image as { width?: number; height?: number } | undefined;
+    return new THREE.Vector2(
+        0.5 / Math.max(1, image?.width ?? 1),
+        0.5 / Math.max(1, image?.height ?? 1),
+    );
+}
+
+/** `ParticleAdditiveNoDepth` binds `DepthStencilNoZ`; every other particle effect depth-tests. */
+export function usesNoDepth(shaderName: string | undefined): boolean {
+    return (shaderName ?? '').toLowerCase().includes('nodepth');
 }
 
 function createGeometry(capacity: number): Batch['geometry'] {
@@ -128,9 +165,14 @@ function isAdditive(subsystem: Subsystem): boolean {
     return shader.includes('additive') || (!shader.includes('alphablend') && !shader.includes('prealpha'));
 }
 
-function shouldSortByCameraDepth(subsystem: Subsystem): boolean {
+/**
+ * `CParticleSortInstance::SortSystem` (dump 8448357): case 1 = camera-forward dot (`depth`),
+ * case 2 = squared camera distance (`distance`), case 3 = particle age. The reader's default 0
+ * means **no sort**; the function never invents one for non-additive systems.
+ */
+export function sortModeOf(subsystem: Subsystem): 'depth' | 'distance' | 'age' | null {
     const sort = subsystem.sort?.toLowerCase();
-    return sort === 'depth' || sort === 'distance' || !isAdditive(subsystem);
+    return sort === 'depth' || sort === 'distance' || sort === 'age' ? sort : null;
 }
 
 export class ParticleRenderer {
@@ -138,6 +180,7 @@ export class ParticleRenderer {
     private batches: Batch[] = [];
     private readonly loader = new THREE.TextureLoader();
     private readonly cameraPosition = new THREE.Vector3();
+    private readonly cameraForward = new THREE.Vector3();
     private readonly transformedPosition = new THREE.Vector3();
     private readonly transformedTail = new THREE.Vector3();
     private readonly transformedRight = new THREE.Vector3();
@@ -161,16 +204,18 @@ export class ParticleRenderer {
         const up = new THREE.Vector3(elements[4] ?? 0, elements[5] ?? 1, elements[6] ?? 0);
         const forward = new THREE.Vector3(-(elements[8] ?? 0), -(elements[9] ?? 0), -(elements[10] ?? 1));
         this.cameraPosition.setFromMatrixPosition(camera.matrixWorld);
+        this.cameraForward.copy(forward);
         for (const batch of this.batches) {
             const buffer = batch.system.buffer;
             batch.geometry.instanceCount = buffer.count;
-            this.copyInstanceData(batch, localToWorld);
+            this.copyInstanceData(batch, localToWorld, !batch.system.bakedIntoWorld);
             batch.posAttr.needsUpdate = true;
             batch.tailAttr.needsUpdate = true;
             batch.sizeAttr.needsUpdate = true;
             batch.rotAttr.needsUpdate = true;
             batch.colorAttr.needsUpdate = true;
             batch.frameAttr.needsUpdate = true;
+            batch.frameBlendAttr.needsUpdate = true;
             batch.rightAttr.needsUpdate = true;
             batch.upAttr.needsUpdate = true;
             batch.material.uniforms.uCameraRight!.value.copy(right);
@@ -179,7 +224,7 @@ export class ParticleRenderer {
         }
     }
 
-    private copyInstanceData(batch: Batch, localToWorld?: THREE.Matrix4): void {
+    private copyInstanceData(batch: Batch, localToWorld?: THREE.Matrix4, applyPositions = true): void {
         const buffer = batch.system.buffer;
         const count = buffer.count;
         const posArray = batch.posAttr.array as Float32Array;
@@ -188,39 +233,51 @@ export class ParticleRenderer {
         const rotArray = batch.rotAttr.array as Float32Array;
         const colorArray = batch.colorAttr.array as Float32Array;
         const frameArray = batch.frameAttr.array as Float32Array;
+        const frameBlendArray = batch.frameBlendAttr.array as Float32Array;
         const rightArray = batch.rightAttr.array as Float32Array;
         const upArray = batch.upAttr.array as Float32Array;
 
-        if (!localToWorld && (!batch.sortByCameraDepth || count <= 1)) {
+        if (!localToWorld && (!batch.sortMode || count <= 1)) {
             posArray.set(buffer.positions.subarray(0, count * 3));
             tailArray.set(buffer.trailTails.subarray(0, count * 3));
             sizeArray.set(buffer.sizes.subarray(0, count));
             rotArray.set(buffer.rotations.subarray(0, count));
             colorArray.set(buffer.colors.subarray(0, count * 4));
             frameArray.set(buffer.frames.subarray(0, count));
+            frameBlendArray.set(buffer.frameBlends.subarray(0, count));
             rightArray.set(buffer.rights.subarray(0, count * 3));
             upArray.set(buffer.ups.subarray(0, count * 3));
             return;
         }
 
         batch.sortOrder.length = count;
-        if (batch.sortByCameraDepth && count > 1) {
+        if (batch.sortMode && count > 1) {
             batch.sortDepths.length = count;
             for (let i = 0; i < count; i++) {
+                batch.sortOrder[i] = i;
+                if (batch.sortMode === 'age') {
+                    batch.sortDepths[i] = buffer.ages[i] ?? 0;
+                    continue;
+                }
                 const offset = i * 3;
                 this.transformedPosition.set(
                     buffer.positions[offset] ?? 0,
                     buffer.positions[offset + 1] ?? 0,
                     buffer.positions[offset + 2] ?? 0,
                 );
-                if (localToWorld) this.transformedPosition.applyMatrix4(localToWorld);
+                if (localToWorld && applyPositions) this.transformedPosition.applyMatrix4(localToWorld);
                 const dx = this.transformedPosition.x - this.cameraPosition.x;
                 const dy = this.transformedPosition.y - this.cameraPosition.y;
                 const dz = this.transformedPosition.z - this.cameraPosition.z;
-                batch.sortOrder[i] = i;
-                batch.sortDepths[i] = dx * dx + dy * dy + dz * dz;
+                batch.sortDepths[i] = batch.sortMode === 'depth'
+                    ? dx * this.cameraForward.x + dy * this.cameraForward.y + dz * this.cameraForward.z
+                    : dx * dx + dy * dy + dz * dz;
             }
-            batch.sortOrder.sort((a, b) => (batch.sortDepths[b] ?? 0) - (batch.sortDepths[a] ?? 0));
+            batch.sortOrder.sort((a, b) => {
+                const da = batch.sortDepths[a] ?? 0;
+                const db = batch.sortDepths[b] ?? 0;
+                return batch.invertSort ? da - db : db - da;
+            });
         } else {
             for (let i = 0; i < count; i++) batch.sortOrder[i] = i;
         }
@@ -258,8 +315,10 @@ export class ParticleRenderer {
                 buffer.ups[src3 + 2] ?? 0,
             );
             if (localToWorld) {
-                this.transformedPosition.applyMatrix4(localToWorld);
-                this.transformedTail.applyMatrix4(localToWorld);
+                if (applyPositions) {
+                    this.transformedPosition.applyMatrix4(localToWorld);
+                    this.transformedTail.applyMatrix4(localToWorld);
+                }
                 this.transformedRight.transformDirection(localToWorld);
                 this.transformedUp.transformDirection(localToWorld);
             }
@@ -282,6 +341,7 @@ export class ParticleRenderer {
             colorArray[dst4 + 2] = buffer.colors[src4 + 2] ?? 1;
             colorArray[dst4 + 3] = buffer.colors[src4 + 3] ?? 1;
             frameArray[dst] = buffer.frames[src] ?? 0;
+            frameBlendArray[dst] = buffer.frameBlends[src] ?? 0;
         }
     }
 
@@ -304,6 +364,7 @@ export class ParticleRenderer {
         const rotAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity), 1);
         const colorAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity * 4), 4);
         const frameAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity), 1);
+        const frameBlendAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity), 1);
         const rightAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity * 3), 3);
         const upAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity * 3), 3);
         geometry.setAttribute('instancePos', posAttr);
@@ -312,6 +373,7 @@ export class ParticleRenderer {
         geometry.setAttribute('instanceRot', rotAttr);
         geometry.setAttribute('instanceColor', colorAttr);
         geometry.setAttribute('instanceFrame', frameAttr);
+        geometry.setAttribute('instanceFrameBlend', frameBlendAttr);
         geometry.setAttribute('instanceRight', rightAttr);
         geometry.setAttribute('instanceUp', upAttr);
 
@@ -323,11 +385,15 @@ export class ParticleRenderer {
         const cols = Math.max(1, system.subsystem.texture?.x ?? 1);
         const rows = Math.max(1, system.subsystem.texture?.y ?? 1);
         const additive = isAdditive(system.subsystem);
+        // `ParticleAdditiveNoDepth` is the one effect in `gfx/FX/particle.shader` that binds
+        // `DepthStencilNoZ` (`DepthEnable = no`); the other effects test against the scene.
+        const shaderName = system.subsystem.texture?.shader?.toLowerCase() ?? '';
+        const noDepth = usesNoDepth(shaderName);
         const material = new THREE.ShaderMaterial({
             vertexShader: VERTEX_SHADER,
             fragmentShader: FRAGMENT_SHADER,
             transparent: true,
-            depthTest: true,
+            depthTest: !noDepth,
             depthWrite: false,
             side: THREE.DoubleSide,
             blending: blendMode(system.subsystem),
@@ -337,6 +403,7 @@ export class ParticleRenderer {
                 uUseTexture: { value: expectedTexture ? 1 : 0 },
                 uCols: { value: cols },
                 uRows: { value: rows },
+                uTexel: { value: halfTexelOf(texture) },
                 uCameraRight: { value: new THREE.Vector3(1, 0, 0) },
                 uCameraUp: { value: new THREE.Vector3(0, 1, 0) },
                 uCameraForward: { value: new THREE.Vector3(0, 0, -1) },
@@ -359,11 +426,13 @@ export class ParticleRenderer {
             rotAttr,
             colorAttr,
             frameAttr,
+            frameBlendAttr,
             rightAttr,
             upAttr,
             sortOrder: [],
             sortDepths: [],
-            sortByCameraDepth: shouldSortByCameraDepth(system.subsystem),
+            sortMode: sortModeOf(system.subsystem),
+            invertSort: system.subsystem.invert === true,
             disposed: false,
             texture,
         };
@@ -378,6 +447,7 @@ export class ParticleRenderer {
                 batch.texture = loadedTexture;
                 batch.material.uniforms.uMap!.value = loadedTexture;
                 batch.material.uniforms.uUseTexture!.value = 1;
+                batch.material.uniforms.uTexel!.value = halfTexelOf(loadedTexture);
             }, undefined, () => {
                 if (!batch.disposed) {
                     batch.material.uniforms.uUseTexture!.value = 1;

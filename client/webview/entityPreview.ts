@@ -2002,6 +2002,10 @@ function pdxAnimToClip(
         const tCount = bone.translations ? Math.floor(bone.translations.length / 3) : 0;
         const qCount = bone.rotations ? Math.floor(bone.rotations.length / 4) : 0;
         const sCount = bone.scales ? bone.scales.length : 0;
+        // Only a *sampled* scale is a pose. The parser also fills the declared `s` of an unmasked
+        // channel with its single base value, but that value is a rig record: TTZJ_YHTT's bones
+        // declare `1` while their bind is `1/30`, and keying it shrank the whole ship thirtyfold.
+        const sampledScale = (bone.animatedChannels ?? '').includes('s');
 
         if (tCount === 0 && qCount === 0 && sCount === 0) continue;
 
@@ -2030,8 +2034,8 @@ function pdxAnimToClip(
             ));
         }
 
-        // Scale track (uniform → expand to xyz)
-        if (bone.scales && sCount > 0) {
+        // Scale track (uniform → expand to xyz); only when `sa` actually samples scale.
+        if (sampledScale && bone.scales && sCount > 0) {
             const scaleData = new Float32Array(sCount * 3);
             for (let i = 0; i < sCount; i++) {
                 const s = bone.scales[i]!;

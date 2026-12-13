@@ -11,6 +11,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { parsePdxMesh, parsePdxAnim, type ParsedMeshFile, type ParsedAnimation } from './pdxMeshParser';
 import { pdxFlagColorLightingFragment } from './pdxShaders';
+import { advanceShaderTime, clearAnimatables } from './shaderAnimation';
 import {
     EntityTextureCache, applyLocatorTransform, applyScriptLocatorTransform, buildGeometry,
     buildSkeletonFromParsedBones, createPlaceholderMaterial, decodeModelBase64, resolveSubmeshTextures, scaleFloat32Array,
@@ -94,6 +95,13 @@ applyI18n();
 
 
 
+interface EntityGameData {
+    bloomFactor?: number;
+    uvAnimationSpeed?: number;
+    uvAnimationDirection?: [number, number];
+    dissolveOnDeath?: number;
+}
+
 interface AttachData {
     locatorName: string;
     entityName: string;
@@ -111,6 +119,7 @@ interface AttachData {
     attachData?: AttachData[];
     defaultState?: string;
     getStateFromParent?: boolean;
+    gameData?: EntityGameData | null;
     animations?: Array<{ stateName: string; animName: string; animBase64: string }>;
 }
 
@@ -130,6 +139,7 @@ interface EntityData {
     attaches?: Array<{ locatorName: string; entityName: string }>;
     states?: EntityStateData[];
     defaultState?: string;
+    gameData?: EntityGameData | null;
     attachData?: AttachData[];
 }
 
@@ -955,6 +965,7 @@ function animate() {
             updateTimelineUI();
         }
         for (const cm of childMixers) cm.mixer.update(delta);
+        advanceShaderTime(delta);
     }
 
 
@@ -2221,6 +2232,7 @@ async function loadModel(entity: EntityData, meshBuffer: ArrayBuffer | undefined
     // Deselect and clear labels
     deselectLocator();
     disposeStateParticles();
+    clearAnimatables();
     lastHiddenLocators = [];
     clearLocatorLabels();
 
@@ -2578,6 +2590,7 @@ async function loadAttachChildren(
                     name: child.entityName,
                     resolvedMeshSettings: child.resolvedMeshSettings,
                     textureMap: child.textureMap,
+                    gameData: child.gameData,
                 };
 
                 // Build skeleton for child entity.

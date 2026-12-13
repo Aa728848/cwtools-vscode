@@ -7,7 +7,7 @@ import { getNonce } from './webviewHtml';
 import { panelText } from './panelI18n';
 import * as path from 'path';
 import * as fs from 'fs';
-import { buildEntityGraph, parseAssetFile, type EntityDefinition, type EntityGraph } from './entityAssetParser';
+import { buildEntityGraph, parseAssetFile, type EntityDefinition, type EntityGraph, type EntityGameData } from './entityAssetParser';
 import { getNewAttachCycle } from './entityAttachDiagnostics';
 import { applyDraftTextEdits } from './entityDraftEditing';
 import { resolveEntitySelectionIndex } from './entitySelection';
@@ -152,6 +152,17 @@ function isEntityPanelMessage(input: unknown): input is EntityPanelMessage {
     };
     const validator = validators[input.command];
     return validator ? validator(input) : false;
+}
+
+/** The entity's `game_data`, in the shape the extra-dimensional material family reads. */
+function gameDataJson(gameData: EntityGameData | undefined): Record<string, unknown> | null {
+    if (!gameData) return null;
+    return {
+        bloomFactor: gameData.bloomFactor,
+        uvAnimationSpeed: gameData.uvAnimationSpeed,
+        uvAnimationDirection: gameData.uvAnimationDirection,
+        dissolveOnDeath: gameData.dissolveOnDeath,
+    };
 }
 
 export class EntityPanel {
@@ -1658,6 +1669,7 @@ export class EntityPanel {
                     particleEvents: s.particleEvents,
                 })),
                 defaultState: entity.defaultState,
+                gameData: gameDataJson(entity.gameData),
                 attachData,
             },
             meshBase64,
@@ -1818,6 +1830,7 @@ export class EntityPanel {
         attachData?: unknown[];
         defaultState?: string;
         getStateFromParent?: boolean;
+        gameData?: Record<string, unknown> | null;
         animations?: Array<{ stateName: string; animName: string; animBase64: string }>;
     }>> {
         if (currentDepth >= maxDepth || !entity.attaches || entity.attaches.length === 0) {
@@ -1836,6 +1849,7 @@ export class EntityPanel {
             attachData?: unknown[];
             defaultState?: string;
             getStateFromParent?: boolean;
+            gameData?: Record<string, unknown> | null;
             animations?: Array<{ stateName: string; animName: string; animBase64: string }>;
         }> = [];
 
@@ -1969,6 +1983,7 @@ export class EntityPanel {
                     attachData: childAttachData,
                     defaultState: childEntity.defaultState,
                     getStateFromParent: childEntity.getStateFromParent,
+                    gameData: gameDataJson(childEntity.gameData),
                     animations: childAnimations,
                 };
             } catch (e) {

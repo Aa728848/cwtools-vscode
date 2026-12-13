@@ -3,6 +3,7 @@ import type { ParsedBone, ParsedLocator, ParsedSubMesh } from './pdxMeshParser';
 import { pdxScriptEuler } from './pdxLocatorRotation';
 import { decompressBC1, decompressBC3, rgb565 } from './bcDecode';
 import { pdxHelperFunctions, pdxNormalFragmentMaps, pdxRoughnessFragment, pdxMetalnessFragment, pdxEmissiveFragment } from './pdxShaders';
+import { installExtraDimensionalMaterial } from './pdxShaderInjections/extraDimensional';
 
 export interface ResolvedMeshSetting {
     name: string;
@@ -13,9 +14,17 @@ export interface ResolvedMeshSetting {
     shader?: string;
 }
 
+interface EntityGameData {
+    bloomFactor?: number;
+    uvAnimationSpeed?: number;
+    uvAnimationDirection?: [number, number];
+    dissolveOnDeath?: number;
+}
+
 interface EntityMaterialData {
     resolvedMeshSettings?: readonly ResolvedMeshSetting[];
     textureMap?: Readonly<Record<string, string>>;
+    gameData?: EntityGameData | null;
 }
 
 interface MaterialUpgradeOptions {
@@ -451,7 +460,7 @@ export function resolveMeshTextureUri(textureMap: Readonly<Record<string, string
 // ── Shader Classification ────────────────────────────────────────────────────
 
 /** Shader categories determine how we render each submesh */
-type ShaderCategory = 'pbr' | 'additive' | 'invisible';
+type ShaderCategory = 'pbr' | 'additive' | 'invisible' | 'extraDimensional';
 
 /**
  * Classify a PDX shader effect name into a render category.
@@ -459,12 +468,15 @@ type ShaderCategory = 'pbr' | 'additive' | 'invisible';
  * - additive: Additive/alpha blend effects → transparent in preview
  * - invisible: Shadow-only / invisible effects → transparent
  */
-function classifyShader(shaderName: string): ShaderCategory {
+export function classifyShader(shaderName: string): ShaderCategory {
     if (!shaderName) return 'pbr'; // default
     const s = shaderName.toLowerCase();
 
     // Invisible / shadow-only / collision shaders
     if (s.includes('invisible') || s.includes('shadow') || s === 'collision') return 'invisible';
+
+    // The classic extra-dimensional hull: unlit procedural rim + dual flowing diffuse.
+    if (s.includes('pdxmeshextradimensionalship') && !s.includes('updated')) return 'extraDimensional';
 
     // Additive / alpha blend / flow additive / simple / hologram
     if (s.includes('additive') || s.includes('alphablend') ||
@@ -483,6 +495,10 @@ export interface ResolvedTextures {
     shader: string;
     shaderCategory: ShaderCategory;
     definedCount: number;
+    uvAnimationSpeed?: number;
+    uvAnimationDirection?: [number, number];
+    bloomFactor?: number;
+    dissolveOnDeath?: number;
 }
 
 /**
@@ -528,6 +544,10 @@ export function resolveSubmeshTextures(
         shader,
         shaderCategory,
         definedCount,
+        uvAnimationSpeed: entity.gameData?.uvAnimationSpeed,
+        uvAnimationDirection: entity.gameData?.uvAnimationDirection,
+        bloomFactor: entity.gameData?.bloomFactor,
+        dissolveOnDeath: entity.gameData?.dissolveOnDeath,
     };
 
     if (debug) console.log(`[Material] Submesh ${submeshIndex} "${submeshName}" shader="${shader}" cat=${shaderCategory} defined=${definedCount} ms=${ms ? `found(${ms.name})` : 'none'} resolved=(${result.diffuse ? '✓' : '✗'}, ${result.normal ? '✓' : '✗'}, ${result.specular ? '✓' : '✗'})`);
@@ -556,6 +576,46 @@ export function createPlaceholderMaterial(textures: ResolvedTextures, hideSingle
     });
 }
 
+async function upgradeExtraDimensionalMaterial(
+    mesh: THREE.Mesh,
+    textures: ResolvedTextures,
+    options: MaterialUpgradeOptions,
+): Promise<void> {
+    if (!textures.diffuse || !options.isCurrent()) return;
+    const diffuse = await options.textureCache.load(textures.diffuse);
+    if (!options.isCurrent()) {
+        diffuse?.dispose();
+        return;
+    }
+    if (!diffuse) return;
+    diffuse.colorSpace = THREE.SRGBColorSpace;
+    const normal = textures.normal ? await options.textureCache.load(textures.normal) : null;
+    if (normal) normal.colorSpace = THREE.LinearSRGBColorSpace;
+
+    const material = new THREE.MeshBasicMaterial({
+        map: diffuse,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+    });
+    const uniforms = installExtraDimensionalMaterial(material, {
+        normalMap: normal ?? undefined,
+    });
+    if (textures.uvAnimationSpeed && textures.uvAnimationDirection) {
+        uniforms.uvAnimationDir.value.set(
+            textures.uvAnimationDirection[0] * textures.uvAnimationSpeed,
+            textures.uvAnimationDirection[1] * textures.uvAnimationSpeed,
+        );
+    }
+    if (typeof textures.bloomFactor === 'number' && Number.isFinite(textures.bloomFactor)) {
+        uniforms.bloomFactor.value = Math.min(textures.bloomFactor, 5.0);
+    }
+    material.userData.pdxExtraDimensional = uniforms;
+    material.needsUpdate = true;
+    if (mesh.material instanceof THREE.Material) mesh.material.dispose();
+    mesh.material = material;
+}
+
 /**
  * Fetch textures asynchronously and upgrade the material.
  */
@@ -564,6 +624,14 @@ export async function upgradeSubmeshMaterial(
     textures: ResolvedTextures,
     options: MaterialUpgradeOptions,
 ): Promise<void> {
+    if (textures.shaderCategory === 'extraDimensional') {
+        try {
+            await upgradeExtraDimensionalMaterial(mesh, textures, options);
+        } catch (error) {
+            if (options.isCurrent()) options.onError(error);
+        }
+        return;
+    }
     if (textures.shaderCategory !== 'pbr' || ((options.hideSingleTexture ?? true) && textures.definedCount === 1)) {
         return;
     }

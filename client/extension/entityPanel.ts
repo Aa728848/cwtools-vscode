@@ -7,7 +7,7 @@ import { getNonce } from './webviewHtml';
 import { panelText } from './panelI18n';
 import * as path from 'path';
 import * as fs from 'fs';
-import { buildEntityGraph, parseAssetFile, type EntityDefinition, type EntityGraph, type StateDefinition } from './entityAssetParser';
+import { buildEntityGraph, parseAssetFile, type EntityDefinition, type EntityGameData, type EntityGraph, type StateDefinition } from './entityAssetParser';
 import { getNewAttachCycle } from './entityAttachDiagnostics';
 import { applyDraftTextEdits } from './entityDraftEditing';
 import { resolveEntitySelectionIndex } from './entitySelection';
@@ -204,6 +204,17 @@ function stateJson(state: StateDefinition): Record<string, unknown> {
         chanceByPrevious: state.chanceByPrevious,
         chanceDefault: state.chanceDefault,
         particleEvents: state.particleEvents,
+    };
+}
+
+/** The entity's `game_data`, in the shape the extra-dimensional material family reads. */
+function gameDataJson(gameData: EntityGameData | undefined): Record<string, unknown> | null {
+    if (!gameData) return null;
+    return {
+        bloomFactor: gameData.bloomFactor,
+        uvAnimationSpeed: gameData.uvAnimationSpeed,
+        uvAnimationDirection: gameData.uvAnimationDirection,
+        dissolveOnDeath: gameData.dissolveOnDeath,
     };
 }
 
@@ -1705,6 +1716,7 @@ export class EntityPanel {
                 attaches: entity.attaches,
                 states: entity.states.map(stateJson),
                 defaultState: entity.defaultState,
+                gameData: gameDataJson(entity.gameData),
                 attachData,
             },
             meshBase64,
@@ -1868,6 +1880,7 @@ export class EntityPanel {
         group?: string;
         playbackRate?: number;
         states?: Array<Record<string, unknown>>;
+        gameData?: Record<string, unknown> | null;
         animations?: Array<{ stateName: string; animName: string; animBase64: string }>;
     }>> {
         if (currentDepth >= maxDepth || !entity.attaches || entity.attaches.length === 0) {
@@ -1889,6 +1902,7 @@ export class EntityPanel {
             group?: string;
             playbackRate?: number;
             states?: Array<Record<string, unknown>>;
+            gameData?: Record<string, unknown> | null;
             animations?: Array<{ stateName: string; animName: string; animBase64: string }>;
         }> = [];
 
@@ -2026,6 +2040,7 @@ export class EntityPanel {
                     group: attach.group,
                     playbackRate: childEntity.playbackRate,
                     states: childEntity.states.map(stateJson),
+                    gameData: gameDataJson(childEntity.gameData),
                     animations: childAnimations,
                 };
             } catch (e) {

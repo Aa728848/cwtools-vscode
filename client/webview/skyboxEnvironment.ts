@@ -16,6 +16,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { hsvToRgb, type EnvironmentPreset } from './environmentTypes';
+import { environmentMapUniform } from './environmentCube';
 
 export interface SkyboxEnvironmentHooks {
     /** Panel hides its built-in fallback lights (preset lighting takes over) */
@@ -280,6 +281,7 @@ export class SkyboxEnvironment {
                 this.environmentRT?.dispose();
                 this.environmentRT = rt;
                 this.environmentTexture = cube;
+                environmentMapUniform.value = cube;
                 this.scene.environment = rt.texture;
                 this.envMapIntensity = preset.cubemapIntensity ?? 0.4;
                 this.applyEnvMapIntensity();
@@ -512,6 +514,7 @@ export class SkyboxEnvironment {
         this.backgroundTexture = null;
         this.scene.background = null;
         this.environmentTexture = null;
+        environmentMapUniform.value = null;
         this.environmentRT?.dispose();
         this.environmentRT = null;
         this.scene.environment = null;

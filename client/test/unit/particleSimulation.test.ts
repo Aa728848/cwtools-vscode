@@ -71,9 +71,34 @@ describe('particle curve and simulation', () => {
         expect(new Set(frames).size).to.be.greaterThan(1);
     });
 
-    it('animates implicit texture grids over short particle lifetimes', () => {
+    it('holds one tile when spritesheet_animation is omitted', () => {
         const effect: ParticleEffect = {
-            name: 'implicit_flipbook_grid',
+            name: 'default_flipbook_grid',
+            subsystems: [{
+                name: 'shards',
+                maxAmount: 4,
+                emitterType: 'point',
+                life: { value: 1 },
+                emission: { value: 20 },
+                texture: { file: 'gfx/particles/shards.dds', x: 2, y: 2 },
+            }],
+            animations: [],
+            forces: [],
+        };
+        const sim = new ParticleEffectSimulation(effect);
+        sim.update(0.05);
+        const buffer = sim.systems[0]!.buffer;
+        expect(buffer.count).to.be.greaterThan(0);
+        const first = buffer.frames[0];
+        const firstBlend = buffer.frameBlends[0];
+        sim.update(0.2);
+        expect(buffer.frames[0]).to.equal(first);
+        expect(buffer.frameBlends[0]).to.equal(firstBlend);
+    });
+
+    it('animates texture grids when spritesheet_animation is on', () => {
+        const effect: ParticleEffect = {
+            name: 'explicit_flipbook_grid',
             subsystems: [{
                 name: 'fire',
                 maxAmount: 1,
@@ -83,6 +108,7 @@ describe('particle curve and simulation', () => {
                 emission: { value: 200 },
                 velocity: { value: 0 },
                 texture: { file: 'gfx/particles/fire05.dds', x: 2, y: 2 },
+                spritesheetAnimation: true,
             }],
             animations: [],
             forces: [],

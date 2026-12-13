@@ -31,7 +31,6 @@
  */
 
 import * as THREE from 'three';
-import { registerAnimatables } from '../shaderAnimation';
 import { environmentMapUniform } from '../environmentCube';
 
 export interface BlackHoleUniforms {

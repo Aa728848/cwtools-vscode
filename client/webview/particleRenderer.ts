@@ -64,14 +64,16 @@ void main() {
     float frame = mod(max(0.0, instanceFrame), frames);
     float next = mod(frame + 1.0, frames);
     vec2 tile = vec2(1.0 / uCols, 1.0 / uRows);
-    vec2 uv0 = vec2((uv.x + mod(frame, uCols)) * tile.x,
-                    (uv.y + max(0.0, uRows - 1.0 - floor(frame / uCols))) * tile.y);
-    vec2 uv1 = vec2((uv.x + mod(next, uCols)) * tile.x,
-                    (uv.y + max(0.0, uRows - 1.0 - floor(next / uCols))) * tile.y);
     // HalfPixelWH (gfx/FX/particle.shader:172-178): inset each tile by half a texel so linear
-    // filtering at a tile edge cannot sample the neighbouring tile.
-    vUv = uTexel + uv0 * (1.0 - 2.0 * uTexel);
-    vUvNext = uTexel + uv1 * (1.0 - 2.0 * uTexel);
+    // filtering at a tile edge cannot sample the neighbouring tile. The inset must be per tile;
+    // scaling the whole atlas by (1 - 2 * uTexel) leaves the internal tile seams un-inset.
+    vec2 origin0 = vec2(mod(frame, uCols),
+                        max(0.0, uRows - 1.0 - floor(frame / uCols))) * tile;
+    vec2 origin1 = vec2(mod(next, uCols),
+                        max(0.0, uRows - 1.0 - floor(next / uCols))) * tile;
+    vec2 tileUv = max(vec2(0.0), tile - 2.0 * uTexel);
+    vUv = origin0 + uTexel + uv * tileUv;
+    vUvNext = origin1 + uTexel + uv * tileUv;
     vFrameBlend = clamp(instanceFrameBlend, 0.0, 1.0);
     // gfx/FX/particle.shader:158/182: the asset's vertex colour is gamma-space, converted with
     // ToLinear before the fragment multiplies it by the (sRGB-decoded) texture.

@@ -34,6 +34,8 @@ describe('particle sprite rendering', () => {
     it('keeps the cross-fade, half-texel inset, and no-depth paths wired', () => {
         expect(renderer).to.include('instanceFrameBlend');
         expect(renderer).to.include('uniform vec2 uTexel;');
+        expect(renderer).to.include('vec2 tileUv = max(vec2(0.0), tile - 2.0 * uTexel);');
+        expect(renderer).to.include('vUv = origin0 + uTexel + uv * tileUv;');
         expect(renderer).to.include('vUvNext');
         expect(renderer).to.include('vFrameBlend');
         expect(renderer).to.include('pow(max(instanceColor.rgb');

@@ -26,4 +26,11 @@ describe('per-object mesh skinning', () => {
         expect(preview).to.include('shapeIsSkinned ? meshScale / sharedBindScale : meshScale');
         expect(preview).to.include('if (shapeIsSkinned && sharedSkeleton)');
     });
+
+    it('applies the same rule to attached entities', () => {
+        expect(preview).to.include('buildSkeletonFromParsedBones(firstChildSkelShape.skeleton, childMeshScale, true)');
+        expect(preview).to.include('submeshIsSkinned(childSkeleton !== null, shape.skeleton.length > 0)');
+        expect(preview).to.include('shapeIsSkinned ? childMeshScale / childBindScale : childMeshScale');
+        expect(preview).to.include('if (shapeIsSkinned && childSkeleton)');
+    });
 });

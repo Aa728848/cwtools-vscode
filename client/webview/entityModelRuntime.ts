@@ -11,7 +11,19 @@ import { installAstralRiftMaterial } from './pdxShaderInjections/astralRift';
 import { installReanimatedLeviathanMaterial } from './pdxShaderInjections/reanimatedLeviathan';
 import { installPlanetRingsMaterial } from './pdxShaderInjections/planetRings';
 import { installStarMaterial } from './pdxShaderInjections/star';
-import type { StarSurfacePreset } from './starSurface';
+
+interface StarSurfacePreset {
+    lavaBrightColor?: [number, number, number] | null;
+    lavaHotStoneColor?: [number, number, number] | null;
+    lavaColdStoneColor?: [number, number, number] | null;
+    lavaBrightIntensity?: number | null;
+    lavaHotStoneIntensity?: number | null;
+    lavaColdStoneIntensity?: number | null;
+    lavaNoiseUri?: string | null;
+    lavaDiffuseUri?: string | null;
+    stoneDiffuseUri?: string | null;
+    lightHdrRange?: number | null;
+}
 
 // A MeshBasicMaterial only defines vMapUv/the map sampler when it has a map. The star fragment
 // always samples map; use one shared white texel when the entity has no diffuse texture so the

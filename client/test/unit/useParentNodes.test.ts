@@ -12,7 +12,7 @@ describe('particle use_parent_nodes', () => {
 
     it('walks the parent entity chain before falling back to the local origin', () => {
         expect(preview).to.include('event.useParentNodes === true');
-        expect(preview).to.include('currentModel?.parent');
+        expect(preview).to.include('runtime.entityRoot.parent');
         expect(preview).to.include('findParticleAnchor(event.node, parent)');
         expect(preview).to.include("it plays at the entity\\'s own origin");
     });

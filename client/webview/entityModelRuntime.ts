@@ -4,7 +4,19 @@ import { pdxScriptEuler } from './pdxLocatorRotation';
 import { decompressBC1, decompressBC3, rgb565 } from './bcDecode';
 import { pdxHelperFunctions, pdxNormalFragmentMaps, pdxRoughnessFragment, pdxMetalnessFragment, pdxEmissiveFragment } from './pdxShaders';
 import { installStarMaterial } from './pdxShaderInjections/star';
-import type { StarSurfacePreset } from './starSurface';
+
+interface StarSurfacePreset {
+    lavaBrightColor?: [number, number, number] | null;
+    lavaHotStoneColor?: [number, number, number] | null;
+    lavaColdStoneColor?: [number, number, number] | null;
+    lavaBrightIntensity?: number | null;
+    lavaHotStoneIntensity?: number | null;
+    lavaColdStoneIntensity?: number | null;
+    lavaNoiseUri?: string | null;
+    lavaDiffuseUri?: string | null;
+    stoneDiffuseUri?: string | null;
+    lightHdrRange?: number | null;
+}
 
 export interface ResolvedMeshSetting {
     name: string;

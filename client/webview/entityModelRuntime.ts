@@ -3,6 +3,8 @@ import type { ParsedBone, ParsedLocator, ParsedSubMesh } from './pdxMeshParser';
 import { pdxScriptEuler } from './pdxLocatorRotation';
 import { decompressBC1, decompressBC3, rgb565 } from './bcDecode';
 import { pdxHelperFunctions, pdxNormalFragmentMaps, pdxRoughnessFragment, pdxMetalnessFragment, pdxEmissiveFragment } from './pdxShaders';
+import { installStarMaterial } from './pdxShaderInjections/star';
+import type { StarSurfacePreset } from './starSurface';
 
 export interface ResolvedMeshSetting {
     name: string;
@@ -25,6 +27,10 @@ interface MaterialUpgradeOptions {
     isCurrent(): boolean;
     onError(error: unknown): void;
     customizeShader?(shader: THREE.WebGLProgramParametersWithUniforms, hasSpecularMap: boolean): void;
+    /** The current world's lava colours and textures for `PdxMeshStar`. */
+    starPreset?(): StarSurfacePreset | null;
+    /** The entity's planet-class atmosphere colour/intensity. */
+    atmosphere?(): { color?: [number, number, number]; intensity?: number } | null;
 }
 
 interface ScriptLocatorTransform {
@@ -451,7 +457,7 @@ export function resolveMeshTextureUri(textureMap: Readonly<Record<string, string
 // ── Shader Classification ────────────────────────────────────────────────────
 
 /** Shader categories determine how we render each submesh */
-type ShaderCategory = 'pbr' | 'additive' | 'invisible';
+type ShaderCategory = 'pbr' | 'additive' | 'invisible' | 'star' | 'atmosphere';
 
 /**
  * Classify a PDX shader effect name into a render category.
@@ -459,12 +465,15 @@ type ShaderCategory = 'pbr' | 'additive' | 'invisible';
  * - additive: Additive/alpha blend effects → transparent in preview
  * - invisible: Shadow-only / invisible effects → transparent
  */
-function classifyShader(shaderName: string): ShaderCategory {
+export function classifyShader(shaderName: string): ShaderCategory {
     if (!shaderName) return 'pbr'; // default
     const s = shaderName.toLowerCase();
 
     // Invisible / shadow-only / collision shaders
     if (s.includes('invisible') || s.includes('shadow') || s === 'collision') return 'invisible';
+
+    if (s.includes('pdxmeshstar') || s.includes('pdxmeshneutronstarshell')) return 'star';
+    if (s.includes('pdxmeshatmosphere')) return 'atmosphere';
 
     // Additive / alpha blend / flow additive / simple / hologram
     if (s.includes('additive') || s.includes('alphablend') ||
@@ -556,6 +565,71 @@ export function createPlaceholderMaterial(textures: ResolvedTextures, hideSingle
     });
 }
 
+async function upgradeStarMaterial(
+    mesh: THREE.Mesh,
+    textures: ResolvedTextures,
+    options: MaterialUpgradeOptions,
+): Promise<void> {
+    const preset = options.starPreset?.() ?? null;
+    const mapUri = textures.diffuse ?? preset?.lavaDiffuseUri ?? undefined;
+    const map = mapUri ? await options.textureCache.load(mapUri) : null;
+    if (map) map.colorSpace = THREE.SRGBColorSpace;
+    const neutron = textures.shader.toLowerCase().includes('neutronstar');
+    const material = new THREE.MeshBasicMaterial({
+        map: map ?? undefined,
+        transparent: neutron,
+        depthWrite: !neutron,
+        blending: neutron ? THREE.AdditiveBlending : THREE.NormalBlending,
+        side: THREE.FrontSide,
+    });
+    const uniforms = installStarMaterial(material);
+    const intensity = (value: number | null | undefined, fallback: number) =>
+        typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
+    const color = (rgb: [number, number, number] | null | undefined, fallback: [number, number, number]) => {
+        const source = rgb ?? fallback;
+        uniforms.lavaBrightColor.value.set(
+            Math.max(0, source[0]) * intensity(preset?.lavaBrightIntensity, 10),
+            Math.max(0, source[1]) * intensity(preset?.lavaBrightIntensity, 10),
+            Math.max(0, source[2]) * intensity(preset?.lavaBrightIntensity, 10), 1);
+    };
+    color(preset?.lavaBrightColor, [0.9, 0.35, 0.1]);
+    const hot = preset?.lavaHotStoneColor ?? [0.9, 0.55, 0.2];
+    const hotI = intensity(preset?.lavaHotStoneIntensity, 5);
+    uniforms.lavaHotStoneColor.value.set(hot[0] * hotI, hot[1] * hotI, hot[2] * hotI, 1);
+    const cold = preset?.lavaColdStoneColor ?? [0.5, 0.3, 0.2];
+    const coldI = intensity(preset?.lavaColdStoneIntensity, 10);
+    uniforms.lavaColdStoneColor.value.set(cold[0] * coldI, cold[1] * coldI, cold[2] * coldI, 1);
+    const atmosphere = options.atmosphere?.();
+    if (atmosphere?.color) {
+        uniforms.starAtmosphereColor.value.set(
+            atmosphere.color[0], atmosphere.color[1], atmosphere.color[2],
+            atmosphere.intensity ?? 1,
+        );
+    }
+    material.userData.pdxStar = uniforms;
+    if (mesh.material instanceof THREE.Material) mesh.material.dispose();
+    mesh.material = material;
+}
+
+async function upgradeAtmosphereMaterial(
+    mesh: THREE.Mesh,
+    _textures: ResolvedTextures,
+    options: MaterialUpgradeOptions,
+): Promise<void> {
+    const atmosphere = options.atmosphere?.();
+    const color = atmosphere?.color ?? [0.35, 0.55, 0.9];
+    const material = new THREE.MeshBasicMaterial({
+        color: new THREE.Color().setRGB(color[0], color[1], color[2], THREE.SRGBColorSpace),
+        transparent: true,
+        opacity: Math.max(0, Math.min(1, atmosphere?.intensity ?? 1)),
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+    });
+    if (mesh.material instanceof THREE.Material) mesh.material.dispose();
+    mesh.material = material;
+}
+
 /**
  * Fetch textures asynchronously and upgrade the material.
  */
@@ -564,6 +638,22 @@ export async function upgradeSubmeshMaterial(
     textures: ResolvedTextures,
     options: MaterialUpgradeOptions,
 ): Promise<void> {
+    if (textures.shaderCategory === 'star') {
+        try {
+            await upgradeStarMaterial(mesh, textures, options);
+        } catch (error) {
+            if (options.isCurrent()) options.onError(error);
+        }
+        return;
+    }
+    if (textures.shaderCategory === 'atmosphere') {
+        try {
+            await upgradeAtmosphereMaterial(mesh, textures, options);
+        } catch (error) {
+            if (options.isCurrent()) options.onError(error);
+        }
+        return;
+    }
     if (textures.shaderCategory !== 'pbr' || ((options.hideSingleTexture ?? true) && textures.definedCount === 1)) {
         return;
     }

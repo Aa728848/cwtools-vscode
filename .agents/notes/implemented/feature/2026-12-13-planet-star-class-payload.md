@@ -31,6 +31,14 @@ fork 的模型 payload 只有网格/状态/粒子，没有这些数据，所以 
    - `lightHdrRange`；
    - `tex_lava_noise`、`tex_lava_diffuse`、`tex_stone_diffuse` 解析为 `lavaNoiseUri` / `lavaDiffuseUri` / `stoneDiffuseUri`。
 4. `planetClasses.test.ts` 用临时目录验证字段解析、实体前缀反查和 star world 映射。
+5. webview 消费这些字段：
+   - `PdxMeshStar` / `PdxMeshNeutronStarShell` 走 `upgradeStarMaterial`：`MeshBasicMaterial` +
+     `installStarMaterial`（legacy injection），星色来自当前环境预设的 `lava_*`，贴图优先用
+     `lavaDiffuseUri`；
+   - `PdxMeshAtmosphere` / `PdxMeshAtmosphereStar` 走加色 `MeshBasicMaterial`，颜色/强度来自
+     当前实体的第一条 planet class；
+   - `entityPreview` 每帧 `advanceShaderTime`；换模型时 `clearAnimatables`。
+6. `starAtmosphere.test.ts` 钉住分类、材质分支与 payload 接线。
 
 ## Alternatives considered
 
@@ -43,5 +51,9 @@ fork 的模型 payload 只有网格/状态/粒子，没有这些数据，所以 
 
 - 模型 payload 现在带得动 star/atmosphere 所需的 class 与 world 数据。
 - 扫描按 search roots 缓存；planet/star class 文件变化时需要 `clearCelestialClassCache()`（下一步接入文件监听）。
-- webview 尚未消费这些字段；`PdxMeshStar` / `PdxMeshAtmosphere` 仍走旧路径，直到 starSurface/atmosphere shell 落地。
+- `PdxMeshStar` / `PdxMeshAtmosphere` 现在有可见的 star/aspect 路径；但 star 仍是 **legacy**
+  `installStarMaterial`，没有使用 `starSurface.ts` 的三张 lava/stone 贴图与完整 `pdxStarInjection`。
+  下一步才是把这套完整注入搬过来，并用实时预设更新已编译的 star 材质。
+- atmosphere shell 目前是加色球壳，还没有 engine 的 `alpha = 1 + NdotL * 2.9` 与半球 discard；
+  颜色/强度已正确，但边缘形状是近似。
 - star 贴图走普通 webview URI；如果遇到 BC5/BC7，仍需单独补 DDS 解码。

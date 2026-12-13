@@ -11,6 +11,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { parsePdxMesh, parsePdxAnim, type ParsedMeshFile, type ParsedAnimation } from './pdxMeshParser';
 import { pdxFlagColorLightingFragment } from './pdxShaders';
+import { advanceShaderTime, clearAnimatables } from './shaderAnimation';
 import {
     EntityTextureCache, applyLocatorTransform, applyScriptLocatorTransform, buildGeometry,
     buildSkeletonFromParsedBones, createPlaceholderMaterial, decodeModelBase64, resolveSubmeshTextures, scaleFloat32Array,
@@ -966,6 +967,7 @@ function animate() {
             updateTimelineUI();
         }
         for (const cm of childMixers) cm.mixer.update(delta);
+        advanceShaderTime(delta);
     }
 
 
@@ -2211,6 +2213,13 @@ function upgradeSubmeshMaterial(mesh: THREE.Mesh, textures: ResolvedTextures): P
         getEnvMapIntensity: currentEnvMapIntensity,
         isCurrent: () => !isDisposed && epoch === modelEpoch && mesh.parent !== null,
         onError: error => console.error('[Material] Upgrade failed:', error),
+        starPreset: () => envController?.currentPreset ?? null,
+        atmosphere: () => {
+            const info = currentEntity?.planetClasses?.[0];
+            return info
+                ? { color: info.atmosphereColor, intensity: info.atmosphereIntensity }
+                : null;
+        },
         customizeShader(shader, hasSpecAtCompile) {
             shader.uniforms.pdxFlagColor = flagColorUniform;
             shader.fragmentShader = 'uniform vec3 pdxFlagColor;\n' + shader.fragmentShader;
@@ -2232,6 +2241,7 @@ async function loadModel(entity: EntityData, meshBuffer: ArrayBuffer | undefined
     // Deselect and clear labels
     deselectLocator();
     disposeStateParticles();
+    clearAnimatables();
     lastHiddenLocators = [];
     clearLocatorLabels();
 

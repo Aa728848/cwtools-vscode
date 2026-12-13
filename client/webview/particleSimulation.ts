@@ -171,12 +171,6 @@ function makeBuffer(capacity: number): ParticleInstanceData {
     };
 }
 
-export interface BillboardAxis {
-    right: [number, number, number];
-    up: [number, number, number];
-    normal: [number, number, number];
-}
-
 /**
  * The `billboard = no` sprite basis in the simulation frame.
  *
@@ -184,26 +178,29 @@ export interface BillboardAxis {
  * flips it to `(-1, 0, 0)` for the renderer; the two signs are a pair. Negating one without the
  * other mirrors one-sided sprites -- the arkship catapult's `dyson_cannon_charging_beam.dds` is the
  * case that found this. `client/test/unit/particleOrientation.test.ts` pins the attached U axis.
+ *
+ * The three output vectors must be distinct. Callers pass reusable vectors because this runs once
+ * per live particle per frame and must not allocate in that hot path.
  */
-export function billboardAxis(yawDeg: number, pitchDeg: number, rollDeg: number): BillboardAxis {
+export function writeBillboardAxis(
+    yawDeg: number,
+    pitchDeg: number,
+    rollDeg: number,
+    right: THREE.Vector3,
+    up: THREE.Vector3,
+    normal: THREE.Vector3,
+): void {
     const yaw = degToRad(yawDeg);
     const pitch = degToRad(pitchDeg);
     const roll = degToRad(rollDeg);
-    const cy = Math.cos(yaw);
-    const sy = Math.sin(yaw);
-    const cp = Math.cos(pitch);
-    const sp = Math.sin(pitch);
-    let right: [number, number, number] = [cy, 0, -sy];
-    let up: [number, number, number] = [sy * sp, cp, cy * sp];
-    const normal: [number, number, number] = [sy * cp, -sp, cy * cp];
+
+    right.set(Math.cos(yaw), 0, -Math.sin(yaw)).normalize();
+    up.set(0, 1, 0).applyAxisAngle(right, pitch).normalize();
+    normal.crossVectors(right, up).normalize();
     if (Math.abs(roll) > 0.00001) {
-        const n = new THREE.Vector3(...normal);
-        const r = new THREE.Vector3(...right).applyAxisAngle(n, roll).normalize();
-        const u = new THREE.Vector3(...up).applyAxisAngle(n, roll).normalize();
-        right = [r.x, r.y, r.z];
-        up = [u.x, u.y, u.z];
+        right.applyAxisAngle(normal, roll).normalize();
+        up.applyAxisAngle(normal, roll).normalize();
     }
-    return { right, up, normal };
 }
 
 export class ParticleSystemSim {
@@ -630,14 +627,14 @@ export class ParticleSystemSim {
         const pitchSpeed = scalarValueAt(this.subsystem.rotationSpeedPitch, 0, progress, seed + 42, this.curves, context);
         const rollSpeed = scalarValueAt(this.subsystem.rotationSpeedRoll, 0, progress, seed + 43, this.curves, context);
         const flutter = this.orientationFlutter(progress, seed, ageSeconds, lifeSeconds, context);
-        const axis = billboardAxis(
+        writeBillboardAxis(
             yawBase + yawSpeed * ageSeconds + flutter.yaw,
             pitchBase + pitchSpeed * ageSeconds + flutter.pitch,
             rollBase + rollSpeed * ageSeconds + flutter.roll,
+            this.orientationRight,
+            this.orientationUp,
+            this.orientationNormal,
         );
-        this.orientationRight.set(...axis.right).normalize();
-        this.orientationUp.set(...axis.up).normalize();
-        this.orientationNormal.set(...axis.normal).normalize();
 
         const offset = index * 3;
         this.buffer.rights[offset] = this.orientationRight.x;

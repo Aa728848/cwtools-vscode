@@ -16,6 +16,7 @@ import {
     buildSkeletonFromParsedBones, createPlaceholderMaterial, decodeModelBase64, resolveSubmeshTextures, scaleFloat32Array,
     upgradeSubmeshMaterial as upgradeEntityMaterial, type ResolvedMeshSetting, type ResolvedTextures,
 } from './entityModelRuntime';
+import { submeshIsSkinned } from './meshSkinning';
 import { Icons } from './svgIcons';
 import {
     applyLocatorTransformDelta,
@@ -2357,6 +2358,9 @@ async function loadModel(entity: EntityData, meshBuffer: ArrayBuffer | undefined
         const materialUpgradeTasks: Array<{ mesh: THREE.Mesh | THREE.SkinnedMesh, textures: ResolvedTextures }> = [];
         let rootSubmeshIndexCounter = 0;
         for (const shape of parsed.shapes) {
+            // The file is a list of objects, each with its own `skeleton`; an object that declared
+            // none is drawn in place even when another object in the file is animated.
+            const shapeIsSkinned = submeshIsSkinned(sharedSkeleton !== null, shape.skeleton.length > 0);
             let meshIndexInShape = 0;
             for (const subMesh of shape.meshes) {
                 const submeshIndex = rootSubmeshIndexCounter++;
@@ -2364,7 +2368,7 @@ async function loadModel(entity: EntityData, meshBuffer: ArrayBuffer | undefined
                 
                 // Skinned submeshes are drawn at the rig's authored scale; the bind scale is baked
                 // here so the bones can stay scale-free (see `buildSkeletonFromParsedBones`).
-                const geo = buildGeometry(subMesh, sharedSkeleton ? meshScale / sharedBindScale : meshScale);
+                const geo = buildGeometry(subMesh, shapeIsSkinned ? meshScale / sharedBindScale : meshScale);
                 const meshMat = subMesh.material;
                 const textures = resolveSubmeshTextures(submeshIndex, subMesh.name, {
                     shader: meshMat.shader,
@@ -2375,7 +2379,7 @@ async function loadModel(entity: EntityData, meshBuffer: ArrayBuffer | undefined
 
                 const material = createPlaceholderMaterial(textures);
                 let mesh: THREE.Mesh | THREE.SkinnedMesh;
-                if (sharedSkeleton) {
+                if (shapeIsSkinned && sharedSkeleton) {
                     // Non-skinned meshes: bind all verts to leaf bone
                     if (!subMesh.skin) {
                         const vc = subMesh.positions.length / 3;

@@ -533,7 +533,7 @@ function rebuildSimulation(reset = true): void {
         ? { ...effect, subsystems: effect.subsystems[currentSubsystemIndex] ? [effect.subsystems[currentSubsystemIndex]!] : [] }
         : effect;
     simulation = new ParticleEffectSimulation(previewEffect);
-    particleRenderer.setSystems(simulation.systems, currentPayload?.textures ?? {});
+    particleRenderer.setSystems(simulation.renderSystems, currentPayload?.textures ?? {});
     if (reset) {
         elapsed = 0;
         simulation.reset();
@@ -876,7 +876,7 @@ function handleMessage(event: MessageEvent): void {
             if (currentPayload) {
                 if (message.requestId !== textureRequestId) break;
                 currentPayload.textures = message.textures ?? {};
-                if (simulation) particleRenderer.setSystems(simulation.systems, currentPayload.textures);
+                if (simulation) particleRenderer.setSystems(simulation.renderSystems, currentPayload.textures);
             }
             break;
         case 'saved':

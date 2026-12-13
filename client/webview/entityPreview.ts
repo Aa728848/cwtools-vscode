@@ -324,6 +324,8 @@ interface ChildMixerEntry {
     currentAction: THREE.AnimationAction | null;
     states?: EntityStateData[];
     currentStateName?: string;
+    /** The exact variant block selected for [currentStateName]. */
+    currentStateData?: EntityStateData;
     defaultState?: string;
     currentStateSpeed: number;
     stateClockSeconds: number;
@@ -345,6 +347,8 @@ interface ActiveParticleInstance {
     simulation: ParticleEffectSimulation;
     renderer: ParticleRenderer;
     anchor: THREE.Object3D;
+    /** The anchor's matrix at this frame, used to bake non-`local_space` particles at spawn. */
+    attachment: THREE.Matrix4;
 }
 interface ParticleStateRuntime {
     entityRoot: THREE.Object3D;
@@ -363,7 +367,6 @@ let particleEffects: Record<string, ParticleEffect> = {};
 let particleTextures: Record<string, ParticleTexturePayload> = {};
 let activeEntityState: EntityStateData | undefined;
 const MAX_ACTIVE_PARTICLE_INSTANCES = 64;
-const particleAttachmentMatrix = new THREE.Matrix4();
 // Snapshot of selected locator's original position/rotation at selection time
 let selectedLocatorSnapshot: { px: number; py: number; pz: number; rx: number; ry: number; rz: number } | null = null;
 interface SmartDuplicateState {
@@ -910,12 +913,23 @@ function triggerStateParticleEvent(event: StateParticleEventData, runtime: Parti
     if (!anchor) return;
     if (activeParticleInstances.length >= MAX_ACTIVE_PARTICLE_INSTANCES) {
         const evicted = activeParticleInstances.shift();
-        evicted?.renderer.dispose();
+        if (evicted) {
+            // The runtime list holds the same object; leaving it there would keep updating and
+            // disposing a renderer whose GPU resources are already gone.
+            for (const other of particleRuntimes) {
+                const index = other.instances.indexOf(evicted);
+                if (index >= 0) other.instances.splice(index, 1);
+            }
+            evicted.renderer.dispose();
+        }
     }
     const simulation = new ParticleEffectSimulation(effect);
+    const attachment = new THREE.Matrix4();
+    composeParticleAttachmentMatrix(anchor.matrixWorld, attachment);
+    simulation.spawnTransform = attachment;
     const particleRenderer = new ParticleRenderer(scene);
-    particleRenderer.setSystems(simulation.systems, particleTextures);
-    const instance = { simulation, renderer: particleRenderer, anchor };
+    particleRenderer.setSystems(simulation.renderSystems, particleTextures);
+    const instance = { simulation, renderer: particleRenderer, anchor, attachment };
     runtime.instances.push(instance);
     activeParticleInstances.push(instance);
 }
@@ -934,7 +948,10 @@ function sameParticleEvents(a: readonly StateParticleEventData[], b: readonly St
     return a.length === b.length && a.every((event, index) => {
         const other = b[index];
         return !!other && event.kind === other.kind && event.time === other.time
-            && event.node === other.node && event.particle === other.particle;
+            && event.node === other.node && event.particle === other.particle
+            && event.keepParticle === other.keepParticle
+            && event.triggerOnce === other.triggerOnce
+            && event.useParentNodes === other.useParentNodes;
     });
 }
 
@@ -951,8 +968,10 @@ function setParticleRuntimeEvents(
     stateName: string | undefined,
     animationName: string | undefined,
     playbackRate = 1,
+    selectedState?: EntityStateData,
 ): void {
-    const activeState = states.find(state => state.name === stateName && (!animationName || state.animation === animationName))
+    const activeState = selectedState
+        ?? states.find(state => state.name === stateName && (!animationName || state.animation === animationName))
         ?? states.find(state => state.name === stateName);
     const events = activeState?.particleEvents ?? [];
     const existing = particleRuntimes.find(runtime => runtime.entityRoot === entityRoot);
@@ -1012,6 +1031,7 @@ function switchChildState(
     const previous = entry.currentStateName ?? null;
     const state = chooseStateVariant(entry.states, stateName, previous);
     entry.currentStateName = stateName;
+    entry.currentStateData = state;
     entry.currentStateSpeed = stateSpeed(state);
     entry.stateClockSeconds = 0;
     entry.stateClockLimitSeconds = 0;
@@ -1046,7 +1066,7 @@ function switchChildState(
         }
     }
     setParticleRuntimeEvents(
-        entry.entityRoot, entry.states ?? [], stateName, state?.animation, entry.playbackRate,
+        entry.entityRoot, entry.states ?? [], stateName, state?.animation, entry.playbackRate, state,
     );
 
     if (!propagate) return;
@@ -1073,7 +1093,9 @@ function propagateChildStates(
             entry.getStateFromParent,
             parentName,
         );
-        if (wanted && entry.currentStateName !== wanted) switchChildState(entry, wanted, false);
+        // A parent-driven switch must still run the child's own propagate_state for its
+        // grandchildren; switchChildState uses its visiting set to stop cycles.
+        if (wanted && entry.currentStateName !== wanted) switchChildState(entry, wanted);
     }
 }
 
@@ -1095,6 +1117,14 @@ function activateEntityState(stateName: string, animationName?: string): void {
 }
 
 function updateStateParticles(delta: number): void {
+    // The anchor matrix is needed before the simulation spawns: a non-`local_space` particle is
+    // baked into world space at spawn, so it must see this frame's transform, not last frame's.
+    currentModel?.updateMatrixWorld(true);
+    for (const instance of activeParticleInstances) {
+        instance.anchor.updateWorldMatrix(true, false);
+        composeParticleAttachmentMatrix(instance.anchor.matrixWorld, instance.attachment);
+        instance.simulation.spawnTransform = instance.attachment;
+    }
     if (isAnimPlaying) {
         for (const runtime of particleRuntimes) {
             const rootScale = runtime.entityRoot === currentModel ? (mixer?.timeScale ?? 1) : 1;
@@ -1104,11 +1134,8 @@ function updateStateParticles(delta: number): void {
             for (const instance of runtime.instances) instance.simulation.update(step);
         }
     }
-    currentModel?.updateMatrixWorld(true);
     for (const instance of activeParticleInstances) {
-        instance.anchor.updateWorldMatrix(true, false);
-        composeParticleAttachmentMatrix(instance.anchor.matrixWorld, particleAttachmentMatrix);
-        instance.renderer.update(camera, particleAttachmentMatrix);
+        instance.renderer.update(camera, instance.attachment);
     }
 }
 
@@ -1176,7 +1203,7 @@ function animate() {
             const step = delta * cm.playbackRate * cm.currentStateSpeed;
             cm.mixer.update(step);
             cm.stateClockSeconds += Math.abs(step);
-            const state = chooseStateVariant(cm.states, cm.currentStateName ?? '', null);
+            const state = cm.currentStateData;
             if (state?.nextState && cm.stateClockLimitSeconds > 0
                 && cm.stateClockSeconds >= cm.stateClockLimitSeconds) {
                 switchChildState(cm, state.nextState);
@@ -2704,10 +2731,13 @@ async function loadModel(entity: EntityData, meshBuffer: ArrayBuffer | undefined
         // Script-defined locators (override or new)
         if (entity.locators) {
             for (const loc of entity.locators) {
-                const existing = locatorHelpers.getObjectByName(loc.name);
+                const existing: THREE.Object3D | undefined = locatorHelpers.getObjectByName(loc.name);
                 if (existing && loc.position) {
                     applyScriptLocatorTransform(existing, loc);
                     existing.userData = { source: 'override', isLocator: true };
+                    if (loc.parentJoint && !mountScriptLocatorOnJoint(existing, modelGroup, loc.parentJoint)) {
+                        if (existing.parent !== locatorHelpers) locatorHelpers.add(existing);
+                    }
                     updateLocatorVisualVisibility(existing);
                 } else if (loc.position) {
                     const group = createLocatorGroup(loc.name, 0.4, 'script');
@@ -2936,9 +2966,12 @@ async function loadAttachChildren(
                 for (const loc of parsed.locators) {
                     const group = createLocatorGroup(loc.name, 0.3, 'mesh');
                     applyLocatorTransform(group, loc);
-                    // Scale mesh-embedded locator positions from mesh space to entity space
-                    if (childMeshScale !== 1.0) {
-                        group.position.multiplyScalar(childMeshScale);
+                    // The child skeleton is normalized and the skinned geometry carries
+                    // childMeshScale / childBindScale; locators in that same mesh space have to
+                    // receive the same factor or an attach mounted on a non-unit bind rig drifts.
+                    const childLocatorScale = childSkeleton ? childMeshScale / childBindScale : childMeshScale;
+                    if (childLocatorScale !== 1.0) {
+                        group.position.multiplyScalar(childLocatorScale);
                     }
                     // Mirror root entity logic: attach to specific parent bone if defined
                     // Use prefixed bone name since child bones were renamed
@@ -2959,10 +2992,15 @@ async function loadAttachChildren(
             // Add script-defined locators (override existing mesh locators or add new ones)
             if (child.locators && child.locators.length > 0) {
                 for (const loc of child.locators) {
-                    const existing = childLocatorGroup.getObjectByName(loc.name);
+                    const existing: THREE.Object3D | undefined = childLocatorGroup.getObjectByName(loc.name);
                     if (existing) {
                         applyScriptLocatorTransform(existing, loc);
                         existing.userData = { source: 'override', isLocator: true };
+                        if (loc.parentJoint && !mountScriptLocatorOnJoint(
+                            existing, childGroup, loc.parentJoint, `${child.entityName}__`,
+                        )) {
+                            if (existing.parent !== childLocatorGroup) childLocatorGroup.add(existing);
+                        }
                         updateLocatorVisualVisibility(existing);
                     } else {
                         const group = createLocatorGroup(loc.name, 0.3, 'script');
@@ -3071,11 +3109,14 @@ async function loadAttachChildren(
                 currentAction: childCurrentAction,
                 states: childStates,
                 currentStateName: targetStateName,
+                currentStateData: targetStateData,
                 defaultState: child.defaultState,
                 currentStateSpeed: stateSpeed(targetStateData),
                 stateClockSeconds: 0,
-                stateClockLimitSeconds: !targetClip && targetStateData?.nextState && (targetStateData.stateTime ?? 0) > 0
-                    ? targetStateData.stateTime!
+                stateClockLimitSeconds: targetStateData?.nextState
+                    ? ((targetStateData.stateTime ?? 0) > 0
+                        ? targetStateData.stateTime!
+                        : (targetClip && targetStateData.looping === false ? targetClip.duration : 0))
                     : 0,
                 attachGroup: child.group,
                 parentEntityRoot: parentGroup,
@@ -3088,7 +3129,7 @@ async function loadAttachChildren(
             }
             setParticleRuntimeEvents(
                 childGroup, childStates, targetStateName, targetStateData?.animation,
-                child.playbackRate ?? 1,
+                child.playbackRate ?? 1, targetStateData,
             );
 
             // Recursively load grandchildren, propagating the active state and its own mapping.
@@ -3627,26 +3668,9 @@ document.getElementById('sel-state')?.addEventListener('change', (e) => {
         currentAction.stop();
         currentAction = null;
     }
+    // activateEntityState propagates through the per-child state machine; the old loop here
+    // replaced only the action and left the state clock, playback rate and particle runtime stale.
     activateEntityState(stateName, animName);
-
-    // Propagate state change to all getStateFromParent child mixers
-    for (const entry of childMixers) {
-        if (!entry.getStateFromParent) continue;
-        const childClip = entry.clips.get(stateName);
-        if (childClip) {
-            const newAction = entry.mixer.clipAction(childClip);
-            newAction.setLoop(THREE.LoopRepeat, Infinity);
-            if (entry.currentAction && entry.currentAction !== newAction) {
-                newAction.reset();
-                newAction.play();
-                entry.currentAction.crossFadeTo(newAction, 0.3, true);
-            } else {
-                newAction.reset();
-                newAction.play();
-            }
-            entry.currentAction = newAction;
-        }
-    }
 });
 
 // Animation timeline controls

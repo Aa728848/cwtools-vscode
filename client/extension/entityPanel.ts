@@ -7,7 +7,7 @@ import { getNonce } from './webviewHtml';
 import { panelText } from './panelI18n';
 import * as path from 'path';
 import * as fs from 'fs';
-import { buildEntityGraph, parseAssetFile, type EntityDefinition, type EntityGraph } from './entityAssetParser';
+import { buildEntityGraph, parseAssetFile, type EntityDefinition, type EntityGraph, type StateDefinition } from './entityAssetParser';
 import { getNewAttachCycle } from './entityAttachDiagnostics';
 import { applyDraftTextEdits } from './entityDraftEditing';
 import { resolveEntitySelectionIndex } from './entitySelection';
@@ -152,6 +152,31 @@ function isEntityPanelMessage(input: unknown): input is EntityPanelMessage {
     };
     const validator = validators[input.command];
     return validator ? validator(input) : false;
+}
+
+/**
+ * One state block, in the shape the webview's child state machine consumes.
+ *
+ * Root and attached entities share this serializer: a hand-written second copy previously dropped
+ * `animationSpeed` / `looping` / `propagateState`, which made an attached `animation_speed = 0`
+ * entity spin while its standalone preview was frozen.
+ */
+function stateJson(state: StateDefinition): Record<string, unknown> {
+    return {
+        name: state.name,
+        animation: state.animation,
+        stateTime: state.stateTime,
+        looping: state.looping,
+        timeOffset: state.timeOffset,
+        animationBlendTime: state.animationBlendTime,
+        animationSpeed: state.animationSpeed,
+        nextState: state.nextState,
+        propagateState: state.propagateState,
+        chance: state.chance,
+        chanceByPrevious: state.chanceByPrevious,
+        chanceDefault: state.chanceDefault,
+        particleEvents: state.particleEvents,
+    };
 }
 
 export class EntityPanel {
@@ -1650,13 +1675,7 @@ export class EntityPanel {
                     scale: l.scale,
                 })),
                 attaches: entity.attaches,
-                states: entity.states.map(s => ({
-                    name: s.name,
-                    animation: s.animation,
-                    stateTime: s.stateTime,
-                    looping: s.looping,
-                    particleEvents: s.particleEvents,
-                })),
+                states: entity.states.map(stateJson),
                 defaultState: entity.defaultState,
                 attachData,
             },
@@ -1818,6 +1837,9 @@ export class EntityPanel {
         attachData?: unknown[];
         defaultState?: string;
         getStateFromParent?: boolean;
+        group?: string;
+        playbackRate?: number;
+        states?: Array<Record<string, unknown>>;
         animations?: Array<{ stateName: string; animName: string; animBase64: string }>;
     }>> {
         if (currentDepth >= maxDepth || !entity.attaches || entity.attaches.length === 0) {
@@ -1836,6 +1858,9 @@ export class EntityPanel {
             attachData?: unknown[];
             defaultState?: string;
             getStateFromParent?: boolean;
+            group?: string;
+            playbackRate?: number;
+            states?: Array<Record<string, unknown>>;
             animations?: Array<{ stateName: string; animName: string; animBase64: string }>;
         }> = [];
 
@@ -1969,6 +1994,9 @@ export class EntityPanel {
                     attachData: childAttachData,
                     defaultState: childEntity.defaultState,
                     getStateFromParent: childEntity.getStateFromParent,
+                    group: attach.group,
+                    playbackRate: childEntity.playbackRate,
+                    states: childEntity.states.map(stateJson),
                     animations: childAnimations,
                 };
             } catch (e) {

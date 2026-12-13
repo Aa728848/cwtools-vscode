@@ -17,7 +17,8 @@ interface Batch {
     upAttr: THREE.InstancedBufferAttribute;
     sortOrder: number[];
     sortDepths: number[];
-    sortByCameraDepth: boolean;
+    sortMode: 'depth' | 'distance' | 'age' | null;
+    invertSort: boolean;
     disposed: boolean;
     texture?: THREE.Texture;
 }
@@ -128,9 +129,14 @@ function isAdditive(subsystem: Subsystem): boolean {
     return shader.includes('additive') || (!shader.includes('alphablend') && !shader.includes('prealpha'));
 }
 
-function shouldSortByCameraDepth(subsystem: Subsystem): boolean {
+/**
+ * `CParticleSortInstance::SortSystem` (dump 8448357): case 1 = camera-forward dot (`depth`),
+ * case 2 = squared camera distance (`distance`), case 3 = particle age. The reader's default 0
+ * means **no sort**; the function never invents one for non-additive systems.
+ */
+export function sortModeOf(subsystem: Subsystem): 'depth' | 'distance' | 'age' | null {
     const sort = subsystem.sort?.toLowerCase();
-    return sort === 'depth' || sort === 'distance' || !isAdditive(subsystem);
+    return sort === 'depth' || sort === 'distance' || sort === 'age' ? sort : null;
 }
 
 export class ParticleRenderer {
@@ -138,6 +144,7 @@ export class ParticleRenderer {
     private batches: Batch[] = [];
     private readonly loader = new THREE.TextureLoader();
     private readonly cameraPosition = new THREE.Vector3();
+    private readonly cameraForward = new THREE.Vector3();
     private readonly transformedPosition = new THREE.Vector3();
     private readonly transformedTail = new THREE.Vector3();
     private readonly transformedRight = new THREE.Vector3();
@@ -161,6 +168,7 @@ export class ParticleRenderer {
         const up = new THREE.Vector3(elements[4] ?? 0, elements[5] ?? 1, elements[6] ?? 0);
         const forward = new THREE.Vector3(-(elements[8] ?? 0), -(elements[9] ?? 0), -(elements[10] ?? 1));
         this.cameraPosition.setFromMatrixPosition(camera.matrixWorld);
+        this.cameraForward.copy(forward);
         for (const batch of this.batches) {
             const buffer = batch.system.buffer;
             batch.geometry.instanceCount = buffer.count;
@@ -191,7 +199,7 @@ export class ParticleRenderer {
         const rightArray = batch.rightAttr.array as Float32Array;
         const upArray = batch.upAttr.array as Float32Array;
 
-        if (!localToWorld && (!batch.sortByCameraDepth || count <= 1)) {
+        if (!localToWorld && (!batch.sortMode || count <= 1)) {
             posArray.set(buffer.positions.subarray(0, count * 3));
             tailArray.set(buffer.trailTails.subarray(0, count * 3));
             sizeArray.set(buffer.sizes.subarray(0, count));
@@ -204,9 +212,14 @@ export class ParticleRenderer {
         }
 
         batch.sortOrder.length = count;
-        if (batch.sortByCameraDepth && count > 1) {
+        if (batch.sortMode && count > 1) {
             batch.sortDepths.length = count;
             for (let i = 0; i < count; i++) {
+                batch.sortOrder[i] = i;
+                if (batch.sortMode === 'age') {
+                    batch.sortDepths[i] = buffer.ages[i] ?? 0;
+                    continue;
+                }
                 const offset = i * 3;
                 this.transformedPosition.set(
                     buffer.positions[offset] ?? 0,
@@ -217,10 +230,15 @@ export class ParticleRenderer {
                 const dx = this.transformedPosition.x - this.cameraPosition.x;
                 const dy = this.transformedPosition.y - this.cameraPosition.y;
                 const dz = this.transformedPosition.z - this.cameraPosition.z;
-                batch.sortOrder[i] = i;
-                batch.sortDepths[i] = dx * dx + dy * dy + dz * dz;
+                batch.sortDepths[i] = batch.sortMode === 'depth'
+                    ? dx * this.cameraForward.x + dy * this.cameraForward.y + dz * this.cameraForward.z
+                    : dx * dx + dy * dy + dz * dz;
             }
-            batch.sortOrder.sort((a, b) => (batch.sortDepths[b] ?? 0) - (batch.sortDepths[a] ?? 0));
+            batch.sortOrder.sort((a, b) => {
+                const da = batch.sortDepths[a] ?? 0;
+                const db = batch.sortDepths[b] ?? 0;
+                return batch.invertSort ? da - db : db - da;
+            });
         } else {
             for (let i = 0; i < count; i++) batch.sortOrder[i] = i;
         }
@@ -363,7 +381,8 @@ export class ParticleRenderer {
             upAttr,
             sortOrder: [],
             sortDepths: [],
-            sortByCameraDepth: shouldSortByCameraDepth(system.subsystem),
+            sortMode: sortModeOf(system.subsystem),
+            invertSort: system.subsystem.invert === true,
             disposed: false,
             texture,
         };

@@ -13,6 +13,8 @@ export interface ParticleInstanceData {
     ups: Float32Array;
     colors: Float32Array;
     frames: Float32Array;
+    /** Particle age in seconds, for the engine's `sort = age` comparator. */
+    ages: Float32Array;
 }
 
 interface ForceMap {
@@ -168,6 +170,7 @@ function makeBuffer(capacity: number): ParticleInstanceData {
         ups: new Float32Array(capacity * 3),
         colors: new Float32Array(capacity * 4),
         frames: new Float32Array(capacity),
+        ages: new Float32Array(capacity),
     };
 }
 
@@ -539,6 +542,7 @@ export class ParticleSystemSim {
             this.buffer.colors[colorOffset + 2] = clamp01(scalarValueAt(this.subsystem.color?.b, 255, progress, seed + 34, this.curves, context) / 255);
             this.buffer.colors[colorOffset + 3] = clamp01(scalarValueAt(this.subsystem.color?.alpha, 255, progress, seed + 35, this.curves, context) / 255);
             this.buffer.frames[count] = this.frameForParticle(frameCount, progress, ageSeconds, seed);
+            this.buffer.ages[count] = ageSeconds;
             count++;
         }
         this.buffer.count = count;

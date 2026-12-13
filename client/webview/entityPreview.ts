@@ -327,6 +327,8 @@ interface ActiveParticleInstance {
     simulation: ParticleEffectSimulation;
     renderer: ParticleRenderer;
     anchor: THREE.Object3D;
+    /** The anchor's matrix at this frame, used to bake non-`local_space` particles at spawn. */
+    attachment: THREE.Matrix4;
 }
 const activeParticleInstances: ActiveParticleInstance[] = [];
 let particleEffects: Record<string, ParticleEffect> = {};
@@ -335,7 +337,6 @@ let activeEntityState: EntityStateData | undefined;
 let stateParticleElapsed = 0;
 const firedStateParticleEvents = new Set<number>();
 const MAX_ACTIVE_PARTICLE_INSTANCES = 64;
-const particleAttachmentMatrix = new THREE.Matrix4();
 // Snapshot of selected locator's original position/rotation at selection time
 let selectedLocatorSnapshot: { px: number; py: number; pz: number; rx: number; ry: number; rz: number } | null = null;
 interface SmartDuplicateState {
@@ -850,9 +851,12 @@ function triggerStateParticleEvent(event: StateParticleEventData): void {
         activeParticleInstances.shift()?.renderer.dispose();
     }
     const simulation = new ParticleEffectSimulation(effect);
+    const attachment = new THREE.Matrix4();
+    composeParticleAttachmentMatrix(anchor.matrixWorld, attachment);
+    simulation.spawnTransform = attachment;
     const particleRenderer = new ParticleRenderer(scene);
-    particleRenderer.setSystems(simulation.systems, particleTextures);
-    activeParticleInstances.push({ simulation, renderer: particleRenderer, anchor });
+    particleRenderer.setSystems(simulation.renderSystems, particleTextures);
+    activeParticleInstances.push({ simulation, renderer: particleRenderer, anchor, attachment });
 }
 
 function fireDueStateParticleEvents(): void {
@@ -881,16 +885,21 @@ function activateEntityState(stateName: string, animationName?: string): void {
 }
 
 function updateStateParticles(delta: number): void {
+    // The anchor matrix is needed before the simulation spawns: a non-`local_space` particle is
+    // baked into world space at spawn, so it must see this frame's transform, not last frame's.
+    currentModel?.updateMatrixWorld(true);
+    for (const instance of activeParticleInstances) {
+        instance.anchor.updateWorldMatrix(true, false);
+        composeParticleAttachmentMatrix(instance.anchor.matrixWorld, instance.attachment);
+        instance.simulation.spawnTransform = instance.attachment;
+    }
     if (isAnimPlaying) {
         stateParticleElapsed += delta * (mixer?.timeScale ?? 1);
         fireDueStateParticleEvents();
         for (const instance of activeParticleInstances) instance.simulation.update(delta * (mixer?.timeScale ?? 1));
     }
-    currentModel?.updateMatrixWorld(true);
     for (const instance of activeParticleInstances) {
-        instance.anchor.updateWorldMatrix(true, false);
-        composeParticleAttachmentMatrix(instance.anchor.matrixWorld, particleAttachmentMatrix);
-        instance.renderer.update(camera, particleAttachmentMatrix);
+        instance.renderer.update(camera, instance.attachment);
     }
 }
 

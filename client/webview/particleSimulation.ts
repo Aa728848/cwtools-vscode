@@ -203,6 +203,17 @@ export function writeBillboardAxis(
     }
 }
 
+interface ParentAnchors {
+    /** `3*i .. 3*i+2` is slot `i`'s position in the child's frame. */
+    readonly positions: Float32Array;
+    readonly active: boolean[];
+    /** Bumped when a slot is reused, so a child does not follow the new occupant. */
+    readonly generations: Uint32Array;
+    readonly slots: number;
+}
+
+const CHILD_PARENT_SLOTS = 16;
+
 export class ParticleSystemSim {
     readonly subsystem: Subsystem;
     readonly capacity: number;
@@ -229,15 +240,55 @@ export class ParticleSystemSim {
     private readonly orientationUp = new THREE.Vector3();
     private readonly orientationNormal = new THREE.Vector3();
     private readonly spatialScale: number;
+    /** Parent particles this system emits from, or null for a top-level subsystem. */
+    readonly parentAnchors: ParentAnchors | null;
+    /** `local_space = yes` on a child: its particles ride the parent they were born from. */
+    private readonly rigidToParent: boolean;
+    readonly children: ParticleSystemSim[] = [];
+    private parentCursor = 0;
+    private readonly owner: Int32Array;
+    private readonly ownerGeneration: Uint32Array;
+    private readonly anchorX: Float32Array;
+    private readonly anchorY: Float32Array;
+    private readonly anchorZ: Float32Array;
+    /** Bumped whenever a slot is reused. */
+    private readonly slotGeneration: Uint32Array;
+    private anchorPositions: Float32Array;
+    /**
+     * `local_space = yes` keeps particles in the effect frame; everything else is baked into world
+     * at spawn. Null keeps the simulation in the effect frame (standalone particle editor).
+     */
+    spawnTransform: THREE.Matrix4 | null = null;
+    private readonly bakedLinear = new THREE.Matrix4();
+    private readonly scratchBakeVector = new THREE.Vector3();
+    private readonly scratchBakeScale = new THREE.Vector3();
+    private bakedScale = 1;
     private systemAge = 0;
     private emissionAcc = 0;
     private burstDone = false;
 
-    constructor(subsystem: Subsystem, animations: AnimationCurve[], forces: Force[], spatialScale = 1) {
+    constructor(
+        subsystem: Subsystem,
+        animations: AnimationCurve[],
+        forces: Force[],
+        spatialScale = 1,
+        parentAnchors: ParentAnchors | null = null,
+        capacityOverride?: number,
+    ) {
         this.subsystem = subsystem;
-        this.capacity = Math.max(1, Math.min(2048, subsystem.maxAmount ?? 128));
+        const declaredCapacity = capacityOverride ?? subsystem.maxAmount ?? 128;
+        this.capacity = Math.max(1, Math.min(2048, declaredCapacity));
         this.buffer = makeBuffer(this.capacity);
         this.spatialScale = Math.max(0.001, Math.abs(spatialScale));
+        this.parentAnchors = parentAnchors;
+        this.rigidToParent = parentAnchors !== null && subsystem.localSpace === true;
+        this.owner = new Int32Array(this.capacity).fill(-1);
+        this.ownerGeneration = new Uint32Array(this.capacity);
+        this.anchorX = new Float32Array(this.capacity);
+        this.anchorY = new Float32Array(this.capacity);
+        this.anchorZ = new Float32Array(this.capacity);
+        this.slotGeneration = new Uint32Array(this.capacity);
+        this.anchorPositions = new Float32Array(this.capacity * 3);
         this.curves = new Map(animations.map(curve => [curve.name, curve]));
         this.forces = Object.fromEntries(forces.map(force => [force.name, force]));
         this.active = new Array<boolean>(this.capacity).fill(false);
@@ -258,20 +309,89 @@ export class ParticleSystemSim {
         this.reset();
     }
 
+    /** This system's live particles, as its child systems see them. */
+    anchorsForChildren(): ParentAnchors {
+        return {
+            positions: this.anchorPositions,
+            active: this.active,
+            generations: this.slotGeneration,
+            slots: this.capacity,
+        };
+    }
+
+    private captureAnchorPositions(): void {
+        for (let i = 0; i < this.capacity; i++) {
+            if (!this.active[i]) continue;
+            this.anchorPositions[i * 3] = this.px[i] ?? 0;
+            this.anchorPositions[i * 3 + 1] = this.py[i] ?? 0;
+            this.anchorPositions[i * 3 + 2] = this.pz[i] ?? 0;
+        }
+    }
+
+    /** The engine gives every live parent particle its own child emitters. */
+    private emitterCount(): number {
+        const anchors = this.parentAnchors;
+        if (!anchors) return 1;
+        let live = 0;
+        for (let i = 0; i < anchors.slots; i++) live += anchors.active[i] ? 1 : 0;
+        return live;
+    }
+
+    /** Round-robin over live parent slots, so consecutive children spread across parents. */
+    private nextLiveParentSlot(): number {
+        const anchors = this.parentAnchors;
+        if (!anchors) return -1;
+        for (let step = 0; step < anchors.slots; step++) {
+            this.parentCursor = (this.parentCursor + 1) % anchors.slots;
+            if (anchors.active[this.parentCursor]) return this.parentCursor;
+        }
+        return -1;
+    }
+
+    /** True when particles are stored in world space rather than the effect's frame. */
+    get bakedIntoWorld(): boolean {
+        return !this.parentAnchors && this.subsystem.localSpace !== true && this.spawnTransform !== null;
+    }
+
+    private refreshBakedTransform(): void {
+        if (!this.bakedIntoWorld) {
+            this.bakedScale = 1;
+            return;
+        }
+        const matrix = this.spawnTransform!;
+        this.bakedLinear.copy(matrix).setPosition(0, 0, 0);
+        this.scratchBakeScale.setFromMatrixScale(matrix);
+        this.bakedScale = Math.cbrt(Math.abs(
+            this.scratchBakeScale.x * this.scratchBakeScale.y * this.scratchBakeScale.z,
+        )) || 1;
+    }
+
     reset(): void {
         this.systemAge = 0;
         this.emissionAcc = 0;
         this.burstDone = false;
+        this.parentCursor = 0;
         this.active.fill(false);
         this.buffer.count = 0;
+        this.owner.fill(-1);
+        this.ownerGeneration.fill(0);
+        this.anchorX.fill(0);
+        this.anchorY.fill(0);
+        this.anchorZ.fill(0);
+        this.slotGeneration.fill(0);
+        this.anchorPositions.fill(0);
+        for (const child of this.children) child.reset();
     }
 
     update(dt: number): void {
         const step = Math.min(0.05, Math.max(0, dt));
+        this.refreshBakedTransform();
         this.systemAge += step;
         this.spawn(step);
         this.integrate(step);
         this.writeInstances();
+        this.captureAnchorPositions();
+        for (const child of this.children) child.update(step);
     }
 
     private spawn(dt: number): void {
@@ -289,7 +409,8 @@ export class ParticleSystemSim {
         if (duration === 0) {
             if (this.burstDone) return;
             this.burstDone = true;
-            for (let i = 0; i < Math.min(this.capacity, Math.max(1, Math.round(emission))); i++) this.spawnOne();
+            const burst = Math.max(1, Math.round(emission)) * this.emitterCount();
+            for (let i = 0; i < Math.min(this.capacity, burst); i++) this.spawnOne();
             return;
         }
         if (duration >= 0 && this.systemAge > start + duration) return;
@@ -301,7 +422,7 @@ export class ParticleSystemSim {
             if (phase > pulseDuration) return;
         }
 
-        this.emissionAcc += Math.max(0, emission) * dt;
+        this.emissionAcc += Math.max(0, emission) * dt * this.emitterCount();
         const count = Math.min(64, Math.floor(this.emissionAcc));
         this.emissionAcc -= count;
         for (let i = 0; i < count; i++) this.spawnOne();
@@ -310,10 +431,16 @@ export class ParticleSystemSim {
     private spawnOne(): void {
         const index = this.active.findIndex(value => !value);
         if (index < 0) return;
+        // A child with no live parent has nothing to emit from.
+        const ownerSlot = this.parentAnchors ? this.nextLiveParentSlot() : -1;
+        if (this.parentAnchors && ownerSlot < 0) return;
         const seed = ((index + 1) * 2654435761 + Math.floor(this.systemAge * 1000)) >>> 0;
         this.active[index] = true;
         this.seed[index] = seed;
         this.age[index] = 0;
+        this.owner[index] = ownerSlot;
+        this.ownerGeneration[index] = ownerSlot >= 0 ? (this.parentAnchors?.generations[ownerSlot] ?? 0) : 0;
+        this.slotGeneration[index] = (this.slotGeneration[index] ?? 0) + 1;
         const systemContext: AnimationSampleContext = {
             lifeProgress: 0,
             particleAge: 0,
@@ -327,12 +454,9 @@ export class ParticleSystemSim {
         };
 
         const pos = this.initialPosition(seed, spawnContext);
-        this.px[index] = pos[0];
-        this.py[index] = pos[1];
-        this.pz[index] = pos[2];
-        this.prevPx[index] = pos[0];
-        this.prevPy[index] = pos[1];
-        this.prevPz[index] = pos[2];
+        let px = pos[0];
+        let py = pos[1];
+        let pz = pos[2];
 
         const yaw = scalarValueAt(this.subsystem.velocityYaw, 0, 0, seed + 1, this.curves, spawnContext) +
             scalarValueAt(this.subsystem.emitterYaw, 0, 0, seed + 2, this.curves, spawnContext);
@@ -340,9 +464,38 @@ export class ParticleSystemSim {
             scalarValueAt(this.subsystem.emitterPitch, 0, 0, seed + 4, this.curves, spawnContext);
         const dir = directionFromYawPitch(yaw, pitch);
         const speed = scalarValueAt(this.subsystem.velocity, 1, 0, seed + 5, this.curves, spawnContext) * this.spatialScale;
-        this.vx[index] = dir[0] * speed;
-        this.vy[index] = dir[1] * speed;
-        this.vz[index] = dir[2] * speed;
+        let vx = dir[0] * speed;
+        let vy = dir[1] * speed;
+        let vz = dir[2] * speed;
+        if (this.bakedIntoWorld) {
+            const matrix = this.spawnTransform!;
+            this.scratchBakeVector.set(px, py, pz).applyMatrix4(matrix);
+            px = this.scratchBakeVector.x;
+            py = this.scratchBakeVector.y;
+            pz = this.scratchBakeVector.z;
+            this.scratchBakeVector.set(vx, vy, vz).applyMatrix4(this.bakedLinear);
+            vx = this.scratchBakeVector.x;
+            vy = this.scratchBakeVector.y;
+            vz = this.scratchBakeVector.z;
+        } else if (this.parentAnchors && this.subsystem.localSpace !== true) {
+            // A non-local child is placed at its parent's current position and then travels on its own.
+            const anchors = this.parentAnchors;
+            px += anchors.positions[ownerSlot * 3] ?? 0;
+            py += anchors.positions[ownerSlot * 3 + 1] ?? 0;
+            pz += anchors.positions[ownerSlot * 3 + 2] ?? 0;
+        }
+        this.px[index] = px;
+        this.py[index] = py;
+        this.pz[index] = pz;
+        this.prevPx[index] = px;
+        this.prevPy[index] = py;
+        this.prevPz[index] = pz;
+        this.vx[index] = vx;
+        this.vy[index] = vy;
+        this.vz[index] = vz;
+        this.anchorX[index] = this.parentAnchors ? (this.parentAnchors.positions[ownerSlot * 3] ?? 0) : 0;
+        this.anchorY[index] = this.parentAnchors ? (this.parentAnchors.positions[ownerSlot * 3 + 1] ?? 0) : 0;
+        this.anchorZ[index] = this.parentAnchors ? (this.parentAnchors.positions[ownerSlot * 3 + 2] ?? 0) : 0;
         this.rot[index] = degToRad(scalarValueAt(this.subsystem.rotation, 0, 0, seed + 6, this.curves, spawnContext));
         this.rotSpeed[index] = degToRad(scalarValueAt(this.subsystem.rotationSpeed, 0, 0, seed + 7, this.curves, spawnContext));
     }
@@ -559,9 +712,29 @@ export class ParticleSystemSim {
             };
             const posOffset = count * 3;
             const colorOffset = count * 4;
-            this.buffer.positions[posOffset] = this.px[i] ?? 0;
-            this.buffer.positions[posOffset + 1] = this.py[i] ?? 0;
-            this.buffer.positions[posOffset + 2] = this.pz[i] ?? 0;
+            let x = this.px[i] ?? 0;
+            let y = this.py[i] ?? 0;
+            let z = this.pz[i] ?? 0;
+            if (this.rigidToParent) {
+                // `local_space = yes` on a child: the particle's own coordinates are relative to its
+                // parent, so add the parent's position here. It stays frozen if the parent dies, and a
+                // reused slot is not followed because the generation no longer matches.
+                const anchors = this.parentAnchors;
+                const slot = this.owner[i] ?? -1;
+                if (anchors && slot >= 0
+                    && anchors.active[slot]
+                    && anchors.generations[slot] === (this.ownerGeneration[i] ?? 0)) {
+                    this.anchorX[i] = anchors.positions[slot * 3] ?? 0;
+                    this.anchorY[i] = anchors.positions[slot * 3 + 1] ?? 0;
+                    this.anchorZ[i] = anchors.positions[slot * 3 + 2] ?? 0;
+                }
+                x += this.anchorX[i] ?? 0;
+                y += this.anchorY[i] ?? 0;
+                z += this.anchorZ[i] ?? 0;
+            }
+            this.buffer.positions[posOffset] = x;
+            this.buffer.positions[posOffset + 1] = y;
+            this.buffer.positions[posOffset + 2] = z;
             this.buffer.sizes[count] = Math.max(0.001, scalarValueAt(this.subsystem.size, 1, progress, seed + 31, this.curves, context) * this.spatialScale);
             this.writeTrailTail(count, i);
             this.buffer.rotations[count] = this.rot[i] ?? 0;
@@ -666,11 +839,39 @@ export class ParticleSystemSim {
     }
 }
 
+function buildChildSystems(
+    parent: ParticleSystemSim,
+    animations: AnimationCurve[],
+    forces: Force[],
+    scale: number,
+): void {
+    const anchors = parent.anchorsForChildren();
+    for (const child of parent.subsystem.childsystems ?? []) {
+        // Budget for the parent particles that can be alive at once, not the whole capacity.
+        const capacity = Math.round((child.maxAmount ?? 128) * Math.min(anchors.slots, CHILD_PARENT_SLOTS));
+        parent.children.push(new ParticleSystemSim(child, animations, forces, scale, anchors, capacity));
+    }
+}
+
 export class ParticleEffectSimulation {
     readonly systems: ParticleSystemSim[];
+    /** Top-level systems plus every child system, flattened for the renderer. */
+    readonly renderSystems: ParticleSystemSim[];
+    /** Anchor transform used to bake non-`local_space` particles at spawn. */
+    spawnTransform: THREE.Matrix4 | null = null;
 
     constructor(effect: ParticleEffect) {
-        this.systems = effect.subsystems.map(subsystem => new ParticleSystemSim(subsystem, effect.animations, effect.forces, effect.scale ?? 1));
+        const animations = effect.animations;
+        const forces = effect.forces;
+        const scale = effect.scale ?? 1;
+        this.systems = effect.subsystems.map(subsystem => new ParticleSystemSim(subsystem, animations, forces, scale));
+        for (const system of this.systems) buildChildSystems(system, animations, forces, scale);
+        this.renderSystems = [];
+        const collect = (system: ParticleSystemSim): void => {
+            this.renderSystems.push(system);
+            for (const child of system.children) collect(child);
+        };
+        for (const system of this.systems) collect(system);
     }
 
     reset(): void {
@@ -678,6 +879,9 @@ export class ParticleEffectSimulation {
     }
 
     update(dt: number): void {
-        for (const system of this.systems) system.update(dt);
+        for (const system of this.systems) {
+            system.spawnTransform = this.spawnTransform;
+            system.update(dt);
+        }
     }
 }

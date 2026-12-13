@@ -164,7 +164,7 @@ export class ParticleRenderer {
         for (const batch of this.batches) {
             const buffer = batch.system.buffer;
             batch.geometry.instanceCount = buffer.count;
-            this.copyInstanceData(batch, localToWorld);
+            this.copyInstanceData(batch, localToWorld, !batch.system.bakedIntoWorld);
             batch.posAttr.needsUpdate = true;
             batch.tailAttr.needsUpdate = true;
             batch.sizeAttr.needsUpdate = true;
@@ -179,7 +179,7 @@ export class ParticleRenderer {
         }
     }
 
-    private copyInstanceData(batch: Batch, localToWorld?: THREE.Matrix4): void {
+    private copyInstanceData(batch: Batch, localToWorld?: THREE.Matrix4, applyPositions = true): void {
         const buffer = batch.system.buffer;
         const count = buffer.count;
         const posArray = batch.posAttr.array as Float32Array;
@@ -213,7 +213,7 @@ export class ParticleRenderer {
                     buffer.positions[offset + 1] ?? 0,
                     buffer.positions[offset + 2] ?? 0,
                 );
-                if (localToWorld) this.transformedPosition.applyMatrix4(localToWorld);
+                if (localToWorld && applyPositions) this.transformedPosition.applyMatrix4(localToWorld);
                 const dx = this.transformedPosition.x - this.cameraPosition.x;
                 const dy = this.transformedPosition.y - this.cameraPosition.y;
                 const dz = this.transformedPosition.z - this.cameraPosition.z;
@@ -258,8 +258,10 @@ export class ParticleRenderer {
                 buffer.ups[src3 + 2] ?? 0,
             );
             if (localToWorld) {
-                this.transformedPosition.applyMatrix4(localToWorld);
-                this.transformedTail.applyMatrix4(localToWorld);
+                if (applyPositions) {
+                    this.transformedPosition.applyMatrix4(localToWorld);
+                    this.transformedTail.applyMatrix4(localToWorld);
+                }
                 this.transformedRight.transformDirection(localToWorld);
                 this.transformedUp.transformDirection(localToWorld);
             }

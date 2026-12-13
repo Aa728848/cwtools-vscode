@@ -171,6 +171,41 @@ function makeBuffer(capacity: number): ParticleInstanceData {
     };
 }
 
+export interface BillboardAxis {
+    right: [number, number, number];
+    up: [number, number, number];
+    normal: [number, number, number];
+}
+
+/**
+ * The `billboard = no` sprite basis in the simulation frame.
+ *
+ * At zero angles `right` is `(+1, 0, 0)`. `SIMULATION_TO_ATTACHMENT_BASIS` (`diag(-1, 1, -1)`)
+ * flips it to `(-1, 0, 0)` for the renderer; the two signs are a pair. Negating one without the
+ * other mirrors one-sided sprites -- the arkship catapult's `dyson_cannon_charging_beam.dds` is the
+ * case that found this. `client/test/unit/particleOrientation.test.ts` pins the attached U axis.
+ */
+export function billboardAxis(yawDeg: number, pitchDeg: number, rollDeg: number): BillboardAxis {
+    const yaw = degToRad(yawDeg);
+    const pitch = degToRad(pitchDeg);
+    const roll = degToRad(rollDeg);
+    const cy = Math.cos(yaw);
+    const sy = Math.sin(yaw);
+    const cp = Math.cos(pitch);
+    const sp = Math.sin(pitch);
+    let right: [number, number, number] = [cy, 0, -sy];
+    let up: [number, number, number] = [sy * sp, cp, cy * sp];
+    const normal: [number, number, number] = [sy * cp, -sp, cy * cp];
+    if (Math.abs(roll) > 0.00001) {
+        const n = new THREE.Vector3(...normal);
+        const r = new THREE.Vector3(...right).applyAxisAngle(n, roll).normalize();
+        const u = new THREE.Vector3(...up).applyAxisAngle(n, roll).normalize();
+        right = [r.x, r.y, r.z];
+        up = [u.x, u.y, u.z];
+    }
+    return { right, up, normal };
+}
+
 export class ParticleSystemSim {
     readonly subsystem: Subsystem;
     readonly capacity: number;
@@ -595,17 +630,14 @@ export class ParticleSystemSim {
         const pitchSpeed = scalarValueAt(this.subsystem.rotationSpeedPitch, 0, progress, seed + 42, this.curves, context);
         const rollSpeed = scalarValueAt(this.subsystem.rotationSpeedRoll, 0, progress, seed + 43, this.curves, context);
         const flutter = this.orientationFlutter(progress, seed, ageSeconds, lifeSeconds, context);
-        const yaw = degToRad(yawBase + yawSpeed * ageSeconds + flutter.yaw);
-        const pitch = degToRad(pitchBase + pitchSpeed * ageSeconds + flutter.pitch);
-        const roll = degToRad(rollBase + rollSpeed * ageSeconds + flutter.roll);
-
-        this.orientationRight.set(Math.cos(yaw), 0, -Math.sin(yaw)).normalize();
-        this.orientationUp.set(0, 1, 0).applyAxisAngle(this.orientationRight, pitch).normalize();
-        this.orientationNormal.crossVectors(this.orientationRight, this.orientationUp).normalize();
-        if (Math.abs(roll) > 0.00001) {
-            this.orientationRight.applyAxisAngle(this.orientationNormal, roll).normalize();
-            this.orientationUp.applyAxisAngle(this.orientationNormal, roll).normalize();
-        }
+        const axis = billboardAxis(
+            yawBase + yawSpeed * ageSeconds + flutter.yaw,
+            pitchBase + pitchSpeed * ageSeconds + flutter.pitch,
+            rollBase + rollSpeed * ageSeconds + flutter.roll,
+        );
+        this.orientationRight.set(...axis.right).normalize();
+        this.orientationUp.set(...axis.up).normalize();
+        this.orientationNormal.set(...axis.normal).normalize();
 
         const offset = index * 3;
         this.buffer.rights[offset] = this.orientationRight.x;

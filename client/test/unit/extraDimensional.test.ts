@@ -12,7 +12,12 @@ describe('PdxMeshExtraDimensionalShip material', () => {
 
     it('routes the classic family before the PBR fallback', () => {
         expect(classifyShader('PdxMeshExtraDimensionalShip')).to.equal('extraDimensional');
-        expect(classifyShader('PdxMeshExtraDimensionalShipUpdated')).to.equal('pbr');
+        expect(classifyShader('PdxMeshExtraDimensionalShipUpdated')).to.equal('extraDimensionalUpdated');
+        expect(classifyShader('PdxMeshBlackHoleBillboard')).to.equal('blackHoleBillboard');
+        expect(classifyShader('PdxMeshBlackHole')).to.equal('blackHole');
+        expect(classifyShader('PdxMeshAstralRift')).to.equal('astralRift');
+        expect(classifyShader('PdxMeshReanimatedLeviathan')).to.equal('reanimatedLeviathan');
+        expect(classifyShader('PdxMeshPlanetRings')).to.equal('planetRings');
     });
 
     it('installs the procedural uniforms on a basic material', () => {
@@ -27,6 +32,11 @@ describe('PdxMeshExtraDimensionalShip material', () => {
         expect(host).to.include('gameData: gameDataJson(entity.gameData)');
         expect(host).to.include('gameData: gameDataJson(childEntity.gameData)');
         expect(webview).to.include('upgradeExtraDimensionalMaterial');
+        expect(webview).to.include('upgradeExtraDimensionalUpdatedMaterial');
+        expect(webview).to.include('upgradeBlackHoleMaterial');
+        expect(webview).to.include('upgradeAstralRiftMaterial');
+        expect(webview).to.include('upgradeReanimatedLeviathanMaterial');
+        expect(webview).to.include('upgradePlanetRingsMaterial');
         expect(webview).to.include('uniforms.uvAnimationDir.value.set');
         expect(webview).to.include('uniforms.bloomFactor.value = Math.min(textures.bloomFactor, 5.0)');
     });

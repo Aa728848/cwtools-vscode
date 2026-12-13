@@ -4,6 +4,12 @@ import { pdxScriptEuler } from './pdxLocatorRotation';
 import { decompressBC1, decompressBC3, rgb565 } from './bcDecode';
 import { pdxHelperFunctions, pdxNormalFragmentMaps, pdxRoughnessFragment, pdxMetalnessFragment, pdxEmissiveFragment } from './pdxShaders';
 import { installExtraDimensionalMaterial } from './pdxShaderInjections/extraDimensional';
+import { installExtraDimensionalUpdatedMaterial } from './pdxShaderInjections/extraDimensionalUpdated';
+import { installBlackHoleMaterial, updateBlackHoleCamera } from './pdxShaderInjections/blackHole';
+import { installBlackHoleBillboardMaterial, updateBlackHoleBillboardCamera } from './pdxShaderInjections/blackHoleBillboard';
+import { installAstralRiftMaterial } from './pdxShaderInjections/astralRift';
+import { installReanimatedLeviathanMaterial } from './pdxShaderInjections/reanimatedLeviathan';
+import { installPlanetRingsMaterial } from './pdxShaderInjections/planetRings';
 
 export interface ResolvedMeshSetting {
     name: string;
@@ -460,7 +466,11 @@ export function resolveMeshTextureUri(textureMap: Readonly<Record<string, string
 // ── Shader Classification ────────────────────────────────────────────────────
 
 /** Shader categories determine how we render each submesh */
-type ShaderCategory = 'pbr' | 'additive' | 'invisible' | 'extraDimensional';
+type ShaderCategory =
+    | 'pbr' | 'additive' | 'invisible'
+    | 'extraDimensional' | 'extraDimensionalUpdated'
+    | 'blackHole' | 'blackHoleBillboard'
+    | 'astralRift' | 'reanimatedLeviathan' | 'planetRings';
 
 /**
  * Classify a PDX shader effect name into a render category.
@@ -475,8 +485,14 @@ export function classifyShader(shaderName: string): ShaderCategory {
     // Invisible / shadow-only / collision shaders
     if (s.includes('invisible') || s.includes('shadow') || s === 'collision') return 'invisible';
 
-    // The classic extra-dimensional hull: unlit procedural rim + dual flowing diffuse.
-    if (s.includes('pdxmeshextradimensionalship') && !s.includes('updated')) return 'extraDimensional';
+    // Procedural / family-specific surfaces, checked before the generic PBR fallback.
+    if (s.includes('pdxmeshextradimensionalshipupdated')) return 'extraDimensionalUpdated';
+    if (s.includes('pdxmeshextradimensionalship')) return 'extraDimensional';
+    if (s.includes('pdxmeshblackholebillboard')) return 'blackHoleBillboard';
+    if (s.includes('pdxmeshblackhole')) return 'blackHole';
+    if (s.includes('pdxmeshastralrift')) return 'astralRift';
+    if (s.includes('pdxmeshreanimatedleviathan')) return 'reanimatedLeviathan';
+    if (s.includes('pdxmeshplanetrings') || s.includes('pdxmeshrings')) return 'planetRings';
 
     // Additive / alpha blend / flow additive / simple / hologram
     if (s.includes('additive') || s.includes('alphablend') ||
@@ -576,6 +592,164 @@ export function createPlaceholderMaterial(textures: ResolvedTextures, hideSingle
     });
 }
 
+async function installFamilyMaterial(
+    mesh: THREE.Mesh,
+    material: THREE.Material,
+    options: MaterialUpgradeOptions,
+): Promise<void> {
+    if (!options.isCurrent()) {
+        material.dispose();
+        return;
+    }
+    material.needsUpdate = true;
+    if (mesh.material instanceof THREE.Material) mesh.material.dispose();
+    mesh.material = material;
+}
+
+async function upgradeExtraDimensionalUpdatedMaterial(
+    mesh: THREE.Mesh,
+    textures: ResolvedTextures,
+    options: MaterialUpgradeOptions,
+): Promise<void> {
+    if (!textures.diffuse) return;
+    const map = await options.textureCache.load(textures.diffuse);
+    if (!map) return;
+    map.colorSpace = THREE.SRGBColorSpace;
+    const normal = textures.normal ? await options.textureCache.load(textures.normal) : null;
+    if (normal) normal.colorSpace = THREE.LinearSRGBColorSpace;
+    const material = new THREE.MeshBasicMaterial({
+        map,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+    });
+    const uniforms = installExtraDimensionalUpdatedMaterial(material, {
+        normalMap: normal ?? undefined,
+    });
+    uniforms.dissolveAmount.value = typeof textures.dissolveOnDeath === 'number'
+        && Number.isFinite(textures.dissolveOnDeath) ? textures.dissolveOnDeath : 0;
+    uniforms.flowSpeed.value = Array.isArray(textures.uvAnimationDirection)
+        && Number.isFinite(textures.uvAnimationDirection[1])
+        ? textures.uvAnimationDirection[1] : 0;
+    material.userData.pdxExtraDimensionalUpdated = uniforms;
+    await installFamilyMaterial(mesh, material, options);
+}
+
+async function upgradeBlackHoleMaterial(
+    mesh: THREE.Mesh,
+    _textures: ResolvedTextures,
+    options: MaterialUpgradeOptions,
+): Promise<void> {
+    const material = new THREE.MeshBasicMaterial({
+        transparent: false,
+        depthWrite: true,
+        side: THREE.FrontSide,
+        opacity: 1,
+    });
+    const uniforms = installBlackHoleMaterial(material);
+    mesh.onBeforeRender = (_renderer, _scene, camera) => updateBlackHoleCamera(uniforms, camera);
+    material.userData.pdxBlackHole = uniforms;
+    await installFamilyMaterial(mesh, material, options);
+}
+
+async function upgradeBlackHoleBillboardMaterial(
+    mesh: THREE.Mesh,
+    textures: ResolvedTextures,
+    options: MaterialUpgradeOptions,
+): Promise<void> {
+    if (!textures.diffuse) return;
+    const map = await options.textureCache.load(textures.diffuse);
+    if (!map) return;
+    map.colorSpace = THREE.SRGBColorSpace;
+    const material = new THREE.MeshBasicMaterial({
+        map,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+    });
+    const bloom = typeof textures.bloomFactor === 'number' && Number.isFinite(textures.bloomFactor)
+        ? Math.min(textures.bloomFactor, 5.0) : 1.0;
+    const uniforms = installBlackHoleBillboardMaterial(material, bloom);
+    mesh.onBeforeRender = (_renderer, _scene, camera) => updateBlackHoleBillboardCamera(uniforms, camera);
+    material.userData.pdxBlackHoleBillboard = uniforms;
+    await installFamilyMaterial(mesh, material, options);
+}
+
+async function upgradeAstralRiftMaterial(
+    mesh: THREE.Mesh,
+    textures: ResolvedTextures,
+    options: MaterialUpgradeOptions,
+): Promise<void> {
+    if (!textures.diffuse) return;
+    const [map, normal, specular] = await Promise.all([
+        options.textureCache.load(textures.diffuse),
+        textures.normal ? options.textureCache.load(textures.normal) : Promise.resolve(null),
+        textures.specular ? options.textureCache.load(textures.specular) : Promise.resolve(null),
+    ]);
+    if (!map) return;
+    map.colorSpace = THREE.SRGBColorSpace;
+    const material = new THREE.MeshStandardMaterial({
+        map,
+        normalMap: normal ?? undefined,
+        roughnessMap: specular ?? undefined,
+        metalnessMap: specular ?? undefined,
+        side: THREE.DoubleSide,
+    });
+    material.roughness = 1.0;
+    material.metalness = 1.0;
+    material.userData.pdxAstralRift = installAstralRiftMaterial(material);
+    await installFamilyMaterial(mesh, material, options);
+}
+
+async function upgradeReanimatedLeviathanMaterial(
+    mesh: THREE.Mesh,
+    textures: ResolvedTextures,
+    options: MaterialUpgradeOptions,
+): Promise<void> {
+    if (!textures.diffuse) return;
+    const [map, normal, specular] = await Promise.all([
+        options.textureCache.load(textures.diffuse),
+        textures.normal ? options.textureCache.load(textures.normal) : Promise.resolve(null),
+        textures.specular ? options.textureCache.load(textures.specular) : Promise.resolve(null),
+    ]);
+    if (!map) return;
+    map.colorSpace = THREE.SRGBColorSpace;
+    const alphaBlended = textures.shader.toLowerCase().includes('alpha');
+    const material = new THREE.MeshStandardMaterial({
+        map,
+        normalMap: normal ?? undefined,
+        roughnessMap: specular ?? undefined,
+        metalnessMap: specular ?? undefined,
+        transparent: alphaBlended,
+        side: THREE.DoubleSide,
+    });
+    material.roughness = 1.0;
+    material.metalness = 1.0;
+    const uniforms = installReanimatedLeviathanMaterial(material);
+    if (typeof textures.dissolveOnDeath === 'number') {
+        uniforms.shipVarsB.value = textures.dissolveOnDeath;
+    }
+    material.userData.pdxReanimatedLeviathan = uniforms;
+    await installFamilyMaterial(mesh, material, options);
+}
+
+async function upgradePlanetRingsMaterial(
+    mesh: THREE.Mesh,
+    textures: ResolvedTextures,
+    options: MaterialUpgradeOptions,
+): Promise<void> {
+    const map = textures.diffuse ? await options.textureCache.load(textures.diffuse) : null;
+    const material = new THREE.MeshStandardMaterial({
+        map: map ?? undefined,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+    });
+    material.userData.pdxPlanetRings = installPlanetRingsMaterial(material);
+    await installFamilyMaterial(mesh, material, options);
+}
+
 async function upgradeExtraDimensionalMaterial(
     mesh: THREE.Mesh,
     textures: ResolvedTextures,
@@ -624,9 +798,18 @@ export async function upgradeSubmeshMaterial(
     textures: ResolvedTextures,
     options: MaterialUpgradeOptions,
 ): Promise<void> {
-    if (textures.shaderCategory === 'extraDimensional') {
+    const familyUpgrade =
+        textures.shaderCategory === 'extraDimensionalUpdated' ? upgradeExtraDimensionalUpdatedMaterial
+        : textures.shaderCategory === 'blackHoleBillboard' ? upgradeBlackHoleBillboardMaterial
+        : textures.shaderCategory === 'blackHole' ? upgradeBlackHoleMaterial
+        : textures.shaderCategory === 'astralRift' ? upgradeAstralRiftMaterial
+        : textures.shaderCategory === 'reanimatedLeviathan' ? upgradeReanimatedLeviathanMaterial
+        : textures.shaderCategory === 'planetRings' ? upgradePlanetRingsMaterial
+        : textures.shaderCategory === 'extraDimensional' ? upgradeExtraDimensionalMaterial
+        : null;
+    if (familyUpgrade) {
         try {
-            await upgradeExtraDimensionalMaterial(mesh, textures, options);
+            await familyUpgrade(mesh, textures, options);
         } catch (error) {
             if (options.isCurrent()) options.onError(error);
         }

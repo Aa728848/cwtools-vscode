@@ -32,7 +32,13 @@ payload，webview 也没有 `extraDimensional` 程序。三层壳的 rim、双 d
 6. `upgradeSubmeshMaterial` 在 PBR 分支前处理 `extraDimensional`：建 `MeshBasicMaterial` + 注入，
    把 `uv_animation_direction × uv_animation_speed` 写进 `uvAnimationDir`，`bloom_factor` 夹到 5。
 7. `entityPreview` 每帧 `advanceShaderTime(delta)`（暂停时冻结），换模型时 `clearAnimatables()`。
-8. `extraDimensional.test.ts` 钉住分类、uniform 默认值和 game_data 接线。
+8. 同一批接上不依赖新宿主字段的 family：`extraDimensionalUpdated`、`blackHole`、`blackHoleBillboard`、
+   `astralRift`、`reanimatedLeviathan`、`planetRings`。它们共用 `installFamilyMaterial` 的
+   材质替换路径；black-hole 两个变体各自注册 `onBeforeRender` 更新相机基。
+9. `extraDimensional.test.ts` 钉住各 family 分类、uniform 默认值和 game_data 接线。
+10. `star` / `atmosphere` / `flow` / `WPO` **没有**在这一批里：star/atmosphere 需要 planet class /
+    star world 的 lava 贴图，flow/WPO 需要 ship shader 的 VFX 常量与切线；它们需要新增宿主 payload，
+    不能只靠复制 injection。
 
 ## Alternatives considered
 

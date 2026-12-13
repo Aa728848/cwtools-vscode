@@ -33,4 +33,4 @@ Status: implemented
 ## Consequences
 
 - 这批 PR 的共享文件冲突已在集成分支解决；后续单独回退任一 PR 时需要重新检查上述契约。
-- `starSurface.ts` 仍保留为后续完整 star surface 路径的输入，当前产品路径使用 legacy injection + preset 颜色/纹理。
+- 未使用的 `starSurface.ts` / `ddsTexture.ts` 脚手架已在 #13 最终 head 删除；当前星体产品路径仍是 legacy injection + preset 颜色/纹理，完整 lava noise / stone 纹理采样留待后续。

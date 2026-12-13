@@ -2323,12 +2323,16 @@ async function loadModel(entity: EntityData, meshBuffer: ArrayBuffer | undefined
         // Build skeleton + GPU skinning
         let sharedBoneRoot: THREE.Bone | null = null;
         let sharedSkeleton: THREE.Skeleton | null = null;
+        // The rig's authored uniform scale, removed from the bones and carried by the geometry:
+        // the engine draws `vertex x inverseBind`, so a `1/30` export belongs on the vertices.
+        let sharedBindScale = 1;
         const firstSkelShape = parsed.shapes.find(s => s.skeleton.length > 0);
         if (firstSkelShape) {
-            const skelResult = buildSkeletonFromParsedBones(firstSkelShape.skeleton, meshScale);
+            const skelResult = buildSkeletonFromParsedBones(firstSkelShape.skeleton, meshScale, true);
             if (skelResult) {
                 sharedBoneRoot = skelResult.root;
                 sharedBoneRoot.userData.isSkeleton = true;
+                sharedBindScale = skelResult.bindScale;
                 modelGroup.add(sharedBoneRoot);
                 // Let THREE.js compute boneInverses from bone positions
                 sharedSkeleton = new THREE.Skeleton(skelResult.orderedBones);
@@ -2358,7 +2362,9 @@ async function loadModel(entity: EntityData, meshBuffer: ArrayBuffer | undefined
                 const submeshIndex = rootSubmeshIndexCounter++;
                 const currentMeshIndexInShape = meshIndexInShape++;
                 
-                const geo = buildGeometry(subMesh, meshScale);
+                // Skinned submeshes are drawn at the rig's authored scale; the bind scale is baked
+                // here so the bones can stay scale-free (see `buildSkeletonFromParsedBones`).
+                const geo = buildGeometry(subMesh, sharedSkeleton ? meshScale / sharedBindScale : meshScale);
                 const meshMat = subMesh.material;
                 const textures = resolveSubmeshTextures(submeshIndex, subMesh.name, {
                     shader: meshMat.shader,

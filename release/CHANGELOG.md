@@ -1,5 +1,28 @@
 # Changelog
 
+## [3.8.0] - 2026-12-14
+
+### 静态银河编辑器 / Static Galaxy Editor
+
+- **地图边界**：默认显示 X、Y 轴 ±500 的参考框，可通过“边界”开关隐藏。“适应全部”同时保留框外的星系和星云，不会裁剪自定义坐标。
+  - English: **Map borders** show the ±500 X/Y guide by default. Toggle it with **Borders**. **Fit all** includes systems and nebulas outside the guide without clamping custom coordinates.
+- **多选移动**：编辑模式下按住 Shift 单击星系可加入或移出选区。拖动任一选中星系即可整组平移，最多同时移动 200 颗星系。
+  - English: **Group movement** lets you Shift-click systems in Edit mode to add or remove them. Drag any selected system to move up to 200 systems together.
+- **连续喷涂**：短按生成一颗，按住左键持续生成，快速拖动时沿路径补点。每笔最多 200 颗，整笔喷涂或整组移动均可一步撤销。
+  - English: **Continuous spray** places one system on a quick click, keeps spraying while held, and fills gaps during fast drags. Each stroke is capped at 200 systems. Undo a stroke or a group move in one step.
+
+### 实体与粒子预览 / Entity & Particle Previews
+
+- 改进附属实体的独立骨骼、动画状态和粒子事件，修正绑定缩放与定位点挂接，扩展材质和恒星、行星类别的预览支持。
+  - English: Attached entities now use their own skeletons, animation states and particle events. Corrected bind scaling and locator attachment, and expanded material and star/planet class support.
+- 粒子预览支持精灵表帧间混合和局部空间子系统，修复图集格缝、排序及父节点跟随问题。
+  - English: Particle previews now support sprite-sheet cross-fades and local-space child systems. Fixed tile bleeding, sorting and parent tracking.
+
+### 脚本诊断 / Script Diagnostics
+
+- 修复 `add_resource` 等语句中未知资源键引发的重复 `CW242` 误报，保留未知键本身以及真正缺少资源时的诊断。
+  - English: Unknown resource keys in blocks such as `add_resource` no longer trigger redundant `CW242` errors. Unknown-key and genuinely missing-resource diagnostics remain intact.
+
 ## [3.7.2] - 2026-12-11
 
 ### 保存与定义索引 / Save & Definition Indexing

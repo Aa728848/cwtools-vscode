@@ -105,6 +105,16 @@ describe('staticGalaxyProtocol', () => {
             })).to.equal(null);
         });
 
+        it('accepts one bounded group drag only when every target is valid and distinct', () => {
+            const envelope = { type: 'moveSystems', requestId: 'q1', revisionId: 'r1', documentVersion: 3 };
+            const moves = Array.from({ length: STATIC_GALAXY_MAX_MOVES }, (_, i) => ({ nodeKey: `n${i}`, x: i, y: -i }));
+            expect(moves.length).to.be.greaterThan(1);
+            expect(parseStaticGalaxyWebviewMessage({ ...envelope, moves })).to.deep.equal({ ...envelope, moves });
+            expect(parseStaticGalaxyWebviewMessage({ ...envelope, documentVersion: 1.5, moves })).to.equal(null);
+            expect(parseStaticGalaxyWebviewMessage({ ...envelope, moves: [moves[0], moves[0]] })).to.equal(null);
+            expect(parseStaticGalaxyWebviewMessage({ ...envelope, moves: [moves[0], { ...moves[1], x: NaN }] })).to.equal(null);
+        });
+
         it('validates moveNebula envelope and move', () => {
             expect(parseStaticGalaxyWebviewMessage({
                 type: 'moveNebula', requestId: 'q1', revisionId: 'r1', documentVersion: 3,

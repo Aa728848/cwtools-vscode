@@ -21,6 +21,7 @@ import type {
     StaticGalaxyNebulaView,
     StaticGalaxyRevision,
     StaticGalaxyScenarioView,
+    StaticGalaxySystemMove,
     StaticGalaxySystemView,
     StaticGalaxyWebviewMessage,
 } from '../shared/staticGalaxyProtocol';
@@ -38,6 +39,7 @@ function tr(en: string, zh: string): string {
 
 type Mode = 'preview' | 'edit';
 type NodeKind = 'system' | 'nebula';
+type Selection = { kind: 'system'; nodeKey: string; keys: Set<string> } | { kind: 'nebula'; nodeKey: string };
 
 interface Viewport {
     cx: number;
@@ -57,7 +59,8 @@ interface DragState {
     origCenterY: number;
     targetX: number; // effective, snapped
     targetY: number;
-    moved: boolean;
+    origins: StaticGalaxySystemMove[];
+    toggleOnClick: boolean;
     dragging: boolean;
 }
 
@@ -79,6 +82,7 @@ interface PersistedState {
     showNebulas?: boolean;
     showLanes?: boolean;
     showGrid?: boolean;
+    showBorders?: boolean;
     showEstimatedLanes?: boolean;
     brushRadius?: number;
     inspectorCollapsed?: boolean;
@@ -93,7 +97,8 @@ const state = {
     mode: 'preview' as Mode,
     viewport: { cx: 0, cy: 0, scale: 1 } as Viewport,
     fitScale: 1,
-    selection: null as { kind: NodeKind; nodeKey: string } | null,
+    autoFit: true,
+    selection: null as Selection | null,
     hover: null as { kind: NodeKind; nodeKey: string } | null,
     search: '',
     showLabels: persisted.showLabels !== false,
@@ -101,6 +106,7 @@ const state = {
     showNebulas: persisted.showNebulas !== false,
     showLanes: persisted.showLanes !== false,
     showGrid: persisted.showGrid === true,
+    showBorders: persisted.showBorders !== false,
     showEstimatedLanes: persisted.showEstimatedLanes === true,
     estimatedLanes: null as Array<[string, string]> | null,
     estimatedDirty: true,
@@ -121,6 +127,7 @@ const state = {
         ghosts: Array<{ x: number; y: number }>;
         victims: Set<string>;
         nextId: number;
+        repeatTimer?: number;
         lastX?: number;
         lastY?: number;
         lineAnchorX?: number;
@@ -142,6 +149,10 @@ function el<T extends HTMLElement>(id: string): T {
 }
 
 const viewportEl = el<HTMLElement>('viewport');
+const toolbarEl = el<HTMLElement>('view-toolbar');
+const hintEl = el<HTMLElement>('interaction-hint');
+const MAX_MOVES = Number(viewportEl.dataset.maxMoves);
+const MAX_STROKE_ITEMS = Number(viewportEl.dataset.maxStroke);
 const canvas = el<HTMLCanvasElement>('galaxy-canvas');
 const ctx = canvas.getContext('2d')!;
 const tooltipEl = el<HTMLDivElement>('tooltip');
@@ -223,15 +234,26 @@ function screenToWorld(sx: number, sy: number): { x: number; y: number } {
     };
 }
 
+// A world-space guide, not a write constraint on modded scenarios.
+const MAP_EDGE = 500;
+
 function fitAll(): void {
     const sc = scenario();
     if (!sc || canvasWidth === 0) return;
-    const { minX, maxX, minY, maxY } = sc.bounds;
+    let { minX, maxX, minY, maxY } = sc.bounds;
+    if (state.showBorders) {
+        minX = Math.min(minX, -MAP_EDGE);
+        minY = Math.min(minY, -MAP_EDGE);
+        maxX = Math.max(maxX, MAP_EDGE);
+        maxY = Math.max(maxY, MAP_EDGE);
+    }
     const bw = Math.max(1, maxX - minX);
     const bh = Math.max(1, maxY - minY);
-    const scale = clamp(Math.min((canvasWidth - 80) / bw, (canvasHeight - 80) / bh), 0.02, 50);
+    const paddingY = state.showBorders ? 32 + Math.max(toolbarEl.offsetHeight, hintEl.offsetHeight) : 40;
+    const scale = clamp(Math.min((canvasWidth - 96) / bw, (canvasHeight - 2 * paddingY) / bh), 0.02, 50);
     state.viewport = { cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, scale };
     state.fitScale = scale;
+    state.autoFit = true;
     updateZoomLabel();
     scheduleRender();
 }
@@ -240,6 +262,7 @@ function focusNode(kind: NodeKind, nodeKey: string): void {
     const node = kind === 'system' ? findSystem(nodeKey) : findNebula(nodeKey);
     if (!node) return;
     const c = nodeCenter(node);
+    state.autoFit = false;
     state.viewport.cx = c.x;
     state.viewport.cy = c.y;
     scheduleRender();
@@ -268,6 +291,7 @@ function scheduleRender(): void {
 
 document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+        cancelCanvasEdit();
         if (rafId !== null) {
             cancelAnimationFrame(rafId);
             rafId = null;
@@ -342,9 +366,8 @@ function hitTest(sx: number, sy: number): HitEntry | null {
                 const dist = Math.hypot(entry.sx - sx, entry.sy - sy);
                 const hitRadius = Math.max(7, entry.r + 3);
                 if (dist > hitRadius) continue;
-                // Priority: selected node, then systems, then nebulas.
-                let priority = entry.kind === 'system' ? 1 : 2;
-                if (state.selection && state.selection.nodeKey === entry.nodeKey) priority = 0;
+                // Compare systems by distance, even inside a selected ring.
+                const priority = entry.kind === 'system' ? 1 : 2;
                 const score = priority * 1000 + dist;
                 if (score < bestScore) {
                     bestScore = score;
@@ -367,6 +390,7 @@ function render(): void {
     if (!sc) return;
 
     if (state.showGrid) drawGrid(theme);
+    if (state.showBorders) drawBorders(theme);
     if (state.showNebulas) drawNebulas(sc, theme);
     if (state.showEstimatedLanes && sc.settings.randomHyperlanes) drawEstimatedLanes(sc, theme);
     if (state.showLanes) drawHyperlanes(sc, theme);
@@ -466,6 +490,31 @@ function drawPendingLink(theme: Theme): void {
         ctx.lineWidth = 2;
         ctx.stroke();
     });
+}
+
+function drawBorders(theme: Theme): void {
+    const a = worldToScreen(MAP_EDGE, -MAP_EDGE);
+    const b = worldToScreen(-MAP_EDGE, MAP_EDGE);
+    ctx.save();
+    ctx.strokeStyle = theme.nebula;
+    ctx.lineWidth = 1.5;
+    ctx.globalAlpha = 0.8;
+    ctx.setLineDash([7, 4]);
+    ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
+    if (b.x - a.x >= 100) {
+        const center = worldToScreen(0, 0);
+        ctx.fillStyle = theme.fg;
+        ctx.font = '11px sans-serif';
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'center';
+        ctx.fillText(`Y -${MAP_EDGE}`, center.x, a.y - 10);
+        ctx.fillText(`Y +${MAP_EDGE}`, center.x, b.y + 10);
+        ctx.textAlign = 'right';
+        ctx.fillText(`X +${MAP_EDGE}`, a.x - 5, center.y);
+        ctx.textAlign = 'left';
+        ctx.fillText(`X -${MAP_EDGE}`, b.x + 5, center.y);
+    }
+    ctx.restore();
 }
 
 function drawGrid(theme: Theme): void {
@@ -595,14 +644,17 @@ function drawRanges(sc: StaticGalaxyScenarioView, theme: Theme): void {
         const maxX = rx.kind === 'range' ? rx.max : axisCenter(rx);
         const minY = ry.kind === 'range' ? ry.min : axisCenter(ry);
         const maxY = ry.kind === 'range' ? ry.max : axisCenter(ry);
-        const a = worldToScreen(minX, maxY);
-        const b = worldToScreen(maxX, minY);
+        const center = nodeCenter(sys);
+        const dx = center.x - axisCenter(rx);
+        const dy = center.y - axisCenter(ry);
+        const a = worldToScreen(minX + dx, maxY + dy);
+        const b = worldToScreen(maxX + dx, minY + dy);
         // The X flip puts minX on the right — normalize the screen rect.
         const left = Math.min(a.x, b.x);
         const right = Math.max(a.x, b.x);
         const top = Math.min(a.y, b.y);
         const bottom = Math.max(a.y, b.y);
-        const selected = state.selection?.nodeKey === sys.nodeKey;
+        const selected = isSelectedSystem(sys.nodeKey);
         ctx.strokeStyle = selected ? theme.accent : theme.fgDim;
         ctx.globalAlpha = selected ? 0.9 : 0.4;
         ctx.setLineDash([4, 3]);
@@ -627,7 +679,7 @@ function drawSystems(sc: StaticGalaxyScenarioView, theme: Theme): void {
         const s = worldToScreen(c.x, c.y);
         if (s.x < -20 || s.x > canvasWidth + 20 || s.y < -20 || s.y > canvasHeight + 20) continue;
 
-        const selected = state.selection?.nodeKey === sys.nodeKey;
+        const selected = isSelectedSystem(sys.nodeKey);
         const hovered = state.hover?.nodeKey === sys.nodeKey;
         const severity = worstSeverity(sys.diagnostics);
         const named = Boolean(sys.name || sys.initializer);
@@ -708,7 +760,7 @@ function drawLabels(sc: StaticGalaxyScenarioView, theme: Theme): void {
     };
 
     for (const sys of sc.systems) {
-        const selected = state.selection?.nodeKey === sys.nodeKey;
+        const selected = isSelectedSystem(sys.nodeKey);
         const hovered = state.hover?.nodeKey === sys.nodeKey;
         const severity = worstSeverity(sys.diagnostics);
         const important = selected || hovered || severity === 'error' || severity === 'warning';
@@ -754,8 +806,13 @@ function resizeCanvas(): void {
     scheduleRender();
 }
 
-const resizeObserver = new ResizeObserver(() => resizeCanvas());
+const resizeObserver = new ResizeObserver(entries => {
+    if (entries.some(entry => entry.target === viewportEl)) resizeCanvas();
+    if (state.autoFit && !state.drag && !state.paintStroke) fitAll();
+});
 resizeObserver.observe(viewportEl);
+resizeObserver.observe(toolbarEl);
+resizeObserver.observe(hintEl);
 
 // ─── Tooltip ────────────────────────────────────────────────────────────────
 
@@ -832,6 +889,7 @@ function snapValue(value: number, e: { shiftKey: boolean; altKey: boolean }): nu
 
 viewportEl.addEventListener('pointerdown', (e: PointerEvent) => {
     if (e.target !== canvas) return;
+    if (state.drag || state.paintStroke) return;
     viewportEl.focus();
     const p = canvasPoint(e);
     const hit = hitTest(p.x, p.y);
@@ -894,6 +952,8 @@ viewportEl.addEventListener('pointerdown', (e: PointerEvent) => {
     // Paint strokes (spray/erase) take over left-drag in edit mode.
     if (e.button === 0 && state.paintMode && state.mode === 'edit'
         && state.permissions.canEdit && state.applyingNodeKey === null) {
+        state.paintCursor = p;
+        hideTooltip();
         state.paintStroke = {
             pointerId: e.pointerId,
             ghosts: [],
@@ -920,9 +980,14 @@ viewportEl.addEventListener('pointerdown', (e: PointerEvent) => {
 
     if (state.mode === 'edit' && hit) {
         const node = hit.kind === 'system' ? findSystem(hit.nodeKey) : findNebula(hit.nodeKey);
+        if (e.shiftKey && hit.kind === 'system' && !node?.editable) return;
         if (node?.editable && state.applyingNodeKey === null) {
             const world = screenToWorld(p.x, p.y);
             const center = nodeCenter(node);
+            const group = state.selection?.kind === 'system' && state.selection.keys.size > 1 && isSelectedSystem(node.nodeKey);
+            const origins = group
+                ? scenario()!.systems.filter(s => isSelectedSystem(s.nodeKey)).map(s => ({ nodeKey: s.nodeKey, ...nodeCenter(s) }))
+                : [{ nodeKey: node.nodeKey, ...center }];
             state.drag = {
                 pointerId: e.pointerId,
                 kind: hit.kind,
@@ -935,7 +1000,8 @@ viewportEl.addEventListener('pointerdown', (e: PointerEvent) => {
                 origCenterY: center.y,
                 targetX: center.x,
                 targetY: center.y,
-                moved: false,
+                origins,
+                toggleOnClick: e.shiftKey && hit.kind === 'system',
                 dragging: false,
             };
             viewportEl.setPointerCapture(e.pointerId);
@@ -965,6 +1031,7 @@ viewportEl.addEventListener('pointermove', (e: PointerEvent) => {
         const dy = e.clientY - state.pan.lastY;
         state.pan.lastX = e.clientX;
         state.pan.lastY = e.clientY;
+        state.autoFit = false;
         state.viewport.cx += dx / state.viewport.scale;
         state.viewport.cy -= dy / state.viewport.scale;
         scheduleRender();
@@ -977,15 +1044,24 @@ viewportEl.addEventListener('pointermove', (e: PointerEvent) => {
             const dist = Math.hypot(p.x - drag.startScreenX, p.y - drag.startScreenY);
             if (dist >= DRAG_THRESHOLD_PX) {
                 drag.dragging = true;
-                drag.moved = true;
+                if (drag.origins.length === 1) setSelection(drag.kind, drag.nodeKey);
+                hideTooltip();
             } else {
                 return;
             }
         }
         const world = screenToWorld(p.x, p.y);
-        drag.targetX = snapValue(world.x - drag.grabOffsetX, e);
-        drag.targetY = snapValue(world.y - drag.grabOffsetY, e);
-        state.previewPositions.set(drag.nodeKey, { x: drag.targetX, y: drag.targetY });
+        const x = world.x - drag.grabOffsetX;
+        const y = world.y - drag.grabOffsetY;
+        // Snap the group delta once, retaining half-unit range centers.
+        const group = drag.origins.length > 1;
+        const dx = group ? snapValue(x - drag.origCenterX, e) : snapValue(x, e) - drag.origCenterX;
+        const dy = group ? snapValue(y - drag.origCenterY, e) : snapValue(y, e) - drag.origCenterY;
+        drag.targetX = drag.origCenterX + dx;
+        drag.targetY = drag.origCenterY + dy;
+        for (const start of drag.origins) {
+            state.previewPositions.set(start.nodeKey, { x: start.x + dx, y: start.y + dy });
+        }
         updateDragHud(drag);
         scheduleRender();
         return;
@@ -994,9 +1070,9 @@ viewportEl.addEventListener('pointermove', (e: PointerEvent) => {
     // Paint stroke in progress: spray places ghosts along the path, erase
     // marks erasable systems under the brush.
     if (state.paintStroke && state.paintStroke.pointerId === e.pointerId) {
+        state.paintCursor = p;
         if (state.paintMode === 'spray') sprayAt(p.x, p.y, { shiftKey: e.shiftKey, ctrlKey: e.ctrlKey || e.metaKey });
         else eraseAt(p.x, p.y);
-        state.paintCursor = p;
         scheduleRender();
         return;
     }
@@ -1032,34 +1108,24 @@ viewportEl.addEventListener('pointermove', (e: PointerEvent) => {
     if (changed) scheduleRender();
 });
 
-function endDrag(e: PointerEvent, commit: boolean): void {
+function endDrag(pointerId: number, commit: boolean): void {
     const drag = state.drag;
-    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (!drag || drag.pointerId !== pointerId) return;
     state.drag = null;
     dragHudEl.classList.add('hidden');
-    try {
-        viewportEl.releasePointerCapture(e.pointerId);
-    } catch { /* capture may already be gone */ }
+    if (viewportEl.hasPointerCapture(pointerId)) viewportEl.releasePointerCapture(pointerId);
 
-    if (!commit || !drag.dragging) {
-        // Cancelled or a plain click: rollback preview, treat click as select.
-        state.previewPositions.delete(drag.nodeKey);
-        if (drag.dragging) {
-            scheduleRender();
-        } else if (commit) {
-            setSelection(drag.kind, drag.nodeKey);
-        }
+    if (!drag.dragging) {
+        if (commit) setSelection(drag.kind, drag.nodeKey, drag.toggleOnClick);
         return;
     }
 
-    const dx = drag.targetX - drag.origCenterX;
-    const dy = drag.targetY - drag.origCenterY;
-    if (dx === 0 && dy === 0) {
-        state.previewPositions.delete(drag.nodeKey);
+    if (!commit || (drag.targetX === drag.origCenterX && drag.targetY === drag.origCenterY)) {
+        for (const start of drag.origins) state.previewPositions.delete(start.nodeKey);
         scheduleRender();
         return;
     }
-    submitMove(drag.kind, drag.nodeKey, drag.targetX, drag.targetY);
+    submitMove(drag);
 }
 
 viewportEl.addEventListener('pointerup', (e: PointerEvent) => {
@@ -1083,10 +1149,18 @@ viewportEl.addEventListener('pointerup', (e: PointerEvent) => {
         } catch { /* ignore */ }
         return;
     }
-    endDrag(e, true);
+    endDrag(e.pointerId, true);
 });
 
-viewportEl.addEventListener('pointercancel', (e: PointerEvent) => {
+function cancelCanvasEdit(): void {
+    if (state.drag) endDrag(state.drag.pointerId, false);
+    if (state.paintStroke) finishPaintStroke(false);
+}
+
+window.addEventListener('blur', cancelCanvasEdit);
+viewportEl.addEventListener('lostpointercapture', cancelPointer);
+viewportEl.addEventListener('pointercancel', cancelPointer);
+function cancelPointer(e: PointerEvent): void {
     if (state.radiusDrag && state.radiusDrag.pointerId === e.pointerId) {
         state.radiusDrag = null;
         return;
@@ -1100,8 +1174,8 @@ viewportEl.addEventListener('pointercancel', (e: PointerEvent) => {
         viewportEl.classList.remove('panning');
         return;
     }
-    endDrag(e, false);
-});
+    endDrag(e.pointerId, false);
+}
 
 viewportEl.addEventListener('dblclick', (e: MouseEvent) => {
     const p = canvasPoint(e);
@@ -1116,6 +1190,7 @@ viewportEl.addEventListener('wheel', (e: WheelEvent) => {
     const p = canvasPoint(e);
     const before = screenToWorld(p.x, p.y);
     const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    state.autoFit = false;
     state.viewport.scale = clamp(state.viewport.scale * factor, 0.02, 400);
     const after = screenToWorld(p.x, p.y);
     state.viewport.cx += before.x - after.x;
@@ -1147,16 +1222,17 @@ function post(message: StaticGalaxyWebviewMessage): void {
     vscode.postMessage(message);
 }
 
-function submitMove(kind: NodeKind, nodeKey: string, x: number, y: number): void {
+function submitMove(drag: DragState): void {
     const rev = state.revision;
     if (!rev || state.applyingNodeKey !== null) return;
     const requestId = `req-${++state.requestCounter}`;
-    state.applyingNodeKey = nodeKey;
+    state.applyingNodeKey = drag.nodeKey;
     const envelope = { requestId, revisionId: rev.revisionId, documentVersion: rev.documentVersion };
-    if (kind === 'system') {
-        post({ type: 'moveSystems', ...envelope, moves: [{ nodeKey, x, y }] });
+    if (drag.kind === 'system') {
+        const moves = drag.origins.map(({ nodeKey }) => ({ nodeKey, ...state.previewPositions.get(nodeKey)! }));
+        post({ type: 'moveSystems', ...envelope, moves });
     } else {
-        post({ type: 'moveNebula', ...envelope, move: { nodeKey, x, y } });
+        post({ type: 'moveNebula', ...envelope, move: { nodeKey: drag.nodeKey, x: drag.targetX, y: drag.targetY } });
     }
 }
 
@@ -1284,9 +1360,27 @@ viewportEl.addEventListener('contextmenu', (e: MouseEvent) => {
 
 // ─── Selection & inspector ──────────────────────────────────────────────────
 
-function setSelection(kind: NodeKind | null, nodeKey?: string): void {
-    state.selection = kind && nodeKey !== undefined ? { kind, nodeKey } : null;
-    el<HTMLButtonElement>('btn-focus').disabled = !state.selection;
+function isSelectedSystem(nodeKey: string): boolean {
+    return state.selection?.kind === 'system' && state.selection.keys.has(nodeKey);
+}
+
+function setSelection(kind: NodeKind | null, nodeKey?: string, toggle = false): void {
+    if (kind === 'system' && nodeKey !== undefined) {
+        const previous = state.selection;
+        const keys = toggle && previous?.kind === 'system' && findSystem(previous.nodeKey)?.editable
+            ? previous.keys : new Set<string>();
+        if (keys.has(nodeKey)) {
+            keys.delete(nodeKey);
+            nodeKey = keys.values().next().value;
+        } else if (keys.size < MAX_MOVES) {
+            keys.add(nodeKey);
+        } else {
+            return;
+        }
+        state.selection = nodeKey === undefined ? null : { kind, nodeKey, keys };
+    } else {
+        state.selection = kind === 'nebula' && nodeKey !== undefined ? { kind, nodeKey } : null;
+    }
     renderInspector();
     scheduleRender();
 }
@@ -1309,6 +1403,7 @@ function detailRow(label: string, value: string, reversed = false): string {
 }
 
 function renderInspector(): void {
+    el<HTMLButtonElement>('btn-focus').disabled = !state.selection;
     const sc = scenario();
     if (!sc) {
         selectionTitleEl.textContent = tr('Galaxy overview', '银河概览');
@@ -1335,6 +1430,23 @@ function renderInspector(): void {
             detailRow(tr('Warnings', '警告'), String(warningCount)),
             `</div>`,
         ].join('');
+        propsPanelEl.classList.add('hidden');
+        infoPanelEl.classList.remove('hidden');
+        return;
+    }
+
+    if (state.selection.kind === 'system' && state.selection.keys.size > 1) {
+        const count = state.selection.keys.size;
+        selectionTitleEl.textContent = tr(`${count} systems selected`, `已选择 ${count} 个星系`);
+        const systems = systemsByKey();
+        const rows = [...state.selection.keys].map(key => {
+            const sys = systems.get(key)!;
+            return detailRow(sys.id, sys.displayName);
+        });
+        if (count === MAX_MOVES) {
+            rows.unshift(detailRow(tr('Selection limit', '选区上限'), String(count)));
+        }
+        infoPanelEl.innerHTML = rows.join('');
         propsPanelEl.classList.add('hidden');
         infoPanelEl.classList.remove('hidden');
         return;
@@ -1785,8 +1897,8 @@ function setMode(mode: Mode): void {
     state.mode = mode;
     state.pendingEditMode = false;
     if (mode !== 'edit') {
+        cancelCanvasEdit();
         clearPendingLink();
-        state.paintStroke = null;
         state.paintCursor = null;
         if (state.paintMode) setPaintMode(null);
     }
@@ -1809,7 +1921,7 @@ function updateEditAvailability(): void {
     const canRequest = state.permissions.canEdit || state.permissions.workshopFile;
     btnEdit.disabled = !canRequest;
     btnEdit.title = state.permissions.canEdit
-        ? tr('Edit mode (E)', '编辑模式 (E)')
+        ? tr('Edit mode (E) · Shift-click systems to select a group', '编辑模式 (E) · Shift + 单击多选星系')
         : state.permissions.reason ?? tr('Editing unavailable', '无法编辑');
     workshopBannerEl.classList.toggle('hidden', !state.permissions.workshopFile);
     document.body.classList.toggle('workshop', state.permissions.workshopFile);
@@ -1840,6 +1952,7 @@ el<HTMLButtonElement>('btn-zoom-out').addEventListener('click', () => {
     zoomAtCenter(1 / 1.25);
 });
 function zoomAtCenter(factor: number): void {
+    state.autoFit = false;
     state.viewport.scale = clamp(state.viewport.scale * factor, 0.02, 400);
     updateZoomLabel();
     scheduleRender();
@@ -1871,6 +1984,10 @@ bindToggle('btn-ranges', () => state.showRanges, v => { state.showRanges = v; })
 bindToggle('btn-nebulas', () => state.showNebulas, v => { state.showNebulas = v; });
 bindToggle('btn-lanes', () => state.showLanes, v => { state.showLanes = v; });
 bindToggle('btn-grid', () => state.showGrid, v => { state.showGrid = v; });
+bindToggle('btn-borders', () => state.showBorders, v => {
+    state.showBorders = v;
+    if (state.autoFit) fitAll();
+});
 bindToggle('btn-est-lanes', () => state.showEstimatedLanes, v => {
     state.showEstimatedLanes = v;
     state.estimatedDirty = true;
@@ -1883,7 +2000,7 @@ el<HTMLButtonElement>('btn-redo').addEventListener('click', () => post({ type: '
 // ─── Spray / erase paint mode ───────────────────────────────────────────────
 
 const SPRAY_SPACING = 12;
-const MAX_STROKE_ITEMS = 200;
+const SPRAY_REPEAT_MS = 150;
 
 /** Only undefined random systems (no name, no initializer) may be sprayed/erased. */
 function isErasableSystem(sys: StaticGalaxySystemView): boolean {
@@ -1901,8 +2018,8 @@ function nextFreeSystemId(): number {
 }
 
 function setPaintMode(mode: 'spray' | 'erase' | null): void {
+    cancelCanvasEdit();
     state.paintMode = state.paintMode === mode ? null : mode;
-    state.paintStroke = null;
     clearPendingLink();
     viewportEl.classList.toggle('painting', state.paintMode !== null);
     el<HTMLElement>('brush-controls').classList.toggle('hidden', state.paintMode === null);
@@ -1938,42 +2055,49 @@ brushRadiusInput.addEventListener('input', () => {
 });
 
 /** Spray places ghosts along the path; Shift/Ctrl+Shift switch to line modes. */
-function sprayAt(sx: number, sy: number, modifiers: { shiftKey: boolean; ctrlKey: boolean }): void {
+function sprayAt(sx: number, sy: number, modifiers: { shiftKey: boolean; ctrlKey: boolean }, repeat = false): void {
     const stroke = state.paintStroke;
     if (!stroke) return;
     const world = screenToWorld(sx, sy);
     stroke.lineAnchorX ??= world.x;
     stroke.lineAnchorY ??= world.y;
 
-    if (modifiers.shiftKey && modifiers.ctrlKey) {
-        // Precise line: points pressed exactly onto anchor→cursor, with extra
-        // parallel columns as the brush radius grows.
-        stroke.ghosts = samplePreciseLine(stroke.lineAnchorX, stroke.lineAnchorY, world.x, world.y, state.brushRadius);
-        stroke.lastX = world.x;
-        stroke.lastY = world.y;
-        return;
-    }
     if (modifiers.shiftKey) {
-        // Straight direction with scatter inside the brush radius.
-        stroke.ghosts = sampleSprayLine(stroke.lineAnchorX, stroke.lineAnchorY, world.x, world.y, state.brushRadius);
+        window.clearTimeout(stroke.repeatTimer);
+        stroke.repeatTimer = undefined;
+        const sample = modifiers.ctrlKey ? samplePreciseLine : sampleSprayLine;
+        stroke.ghosts = sample(stroke.lineAnchorX, stroke.lineAnchorY, world.x, world.y, state.brushRadius);
         stroke.lastX = world.x;
         stroke.lastY = world.y;
         return;
     }
 
-    if (stroke.ghosts.length >= MAX_STROKE_ITEMS) return;
-    if (stroke.lastX !== undefined
-        && Math.hypot(world.x - stroke.lastX, world.y - (stroke.lastY ?? world.y)) < SPRAY_SPACING) {
-        return;
+    // Fill gaps left by fast pointer moves. A stationary press emits on the
+    // timer instead; small moves must not continually postpone that timer.
+    const x0 = stroke.lastX ?? world.x;
+    const y0 = stroke.lastY ?? world.y;
+    const distance = Math.hypot(world.x - x0, world.y - y0);
+    const steps = repeat || stroke.lastX === undefined ? 1 : Math.floor(distance / SPRAY_SPACING);
+    for (let i = 1; i <= steps && stroke.ghosts.length < MAX_STROKE_ITEMS; i++) {
+        const t = repeat || distance === 0 ? 1 : i * SPRAY_SPACING / distance;
+        const x = x0 + (world.x - x0) * t;
+        const y = y0 + (world.y - y0) * t;
+        const angle = Math.random() * Math.PI * 2;
+        const r = Math.sqrt(Math.random()) * state.brushRadius;
+        const point = { x: Math.round(x + Math.cos(angle) * r), y: Math.round(y + Math.sin(angle) * r) };
+        if (!stroke.ghosts.some(g => g.x === point.x && g.y === point.y)) stroke.ghosts.push(point);
+        stroke.lastX = x;
+        stroke.lastY = y;
     }
-    const angle = Math.random() * Math.PI * 2;
-    const r = Math.sqrt(Math.random()) * state.brushRadius;
-    stroke.ghosts.push({
-        x: Math.round(world.x + Math.cos(angle) * r),
-        y: Math.round(world.y + Math.sin(angle) * r),
-    });
-    stroke.lastX = world.x;
-    stroke.lastY = world.y;
+    if (steps === 0 && stroke.repeatTimer !== undefined) return;
+    window.clearTimeout(stroke.repeatTimer);
+    if (stroke.ghosts.length >= MAX_STROKE_ITEMS) return;
+    stroke.repeatTimer = window.setTimeout(() => {
+        const cursor = state.paintCursor;
+        if (state.paintStroke !== stroke || !cursor) return;
+        sprayAt(cursor.x, cursor.y, modifiers, true);
+        scheduleRender();
+    }, SPRAY_REPEAT_MS);
 }
 
 /** Deterministic pseudo-random per seed — stable jitter while a stroke moves. */
@@ -2045,6 +2169,7 @@ function eraseAt(sx: number, sy: number): void {
     if (!stroke || !sc) return;
     const world = screenToWorld(sx, sy);
     for (const sys of sc.systems) {
+        if (stroke.victims.size >= MAX_STROKE_ITEMS) break;
         if (!isErasableSystem(sys) || stroke.victims.has(sys.nodeKey)) continue;
         const c = nodeCenter(sys);
         if (Math.hypot(c.x - world.x, c.y - world.y) <= state.brushRadius) {
@@ -2058,9 +2183,11 @@ function finishPaintStroke(commit: boolean): void {
     const stroke = state.paintStroke;
     state.paintStroke = null;
     if (!stroke) return;
+    window.clearTimeout(stroke.repeatTimer);
+    if (viewportEl.hasPointerCapture(stroke.pointerId)) viewportEl.releasePointerCapture(stroke.pointerId);
     const sc = scenario();
     const rev = state.revision;
-    if (commit && sc && rev) {
+    if (commit && sc && rev && state.mode === 'edit' && state.permissions.canEdit) {
         if (state.paintMode === 'spray' && stroke.ghosts.length > 0) {
             const systems = stroke.ghosts.map((g, i) => ({ id: String(stroke.nextId + i), x: g.x, y: g.y }));
             state.applyingNodeKey = '__spray__';
@@ -2102,6 +2229,8 @@ el<HTMLButtonElement>('btn-toggle-inspector').addEventListener('click', () => se
 el<HTMLButtonElement>('btn-close-inspector').addEventListener('click', () => setInspectorCollapsed(true));
 
 scenarioSelect.addEventListener('change', () => {
+    cancelCanvasEdit();
+    clearPendingLink();
     state.activeScenarioKey = scenarioSelect.value;
     state.selection = null;
     state.estimatedDirty = true;
@@ -2171,17 +2300,10 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
     if (inInput) return;
 
     if (e.key === 'Escape') {
-        if (state.paintStroke) {
-            state.paintStroke = null;
-            scheduleRender();
+        if (state.paintStroke || state.drag) {
+            cancelCanvasEdit();
         } else if (state.pendingLink) {
             clearPendingLink();
-            scheduleRender();
-        } else if (state.drag) {
-            const drag = state.drag;
-            state.drag = null;
-            dragHudEl.classList.add('hidden');
-            state.previewPositions.delete(drag.nodeKey);
             scheduleRender();
         } else if (state.selection) {
             setSelection(null);
@@ -2214,6 +2336,7 @@ function persistState(): void {
         showNebulas: state.showNebulas,
         showLanes: state.showLanes,
         showGrid: state.showGrid,
+        showBorders: state.showBorders,
         showEstimatedLanes: state.showEstimatedLanes,
         inspectorCollapsed: state.inspectorCollapsed,
         activeScenarioKey: state.activeScenarioKey ?? undefined,
@@ -2223,6 +2346,27 @@ function persistState(): void {
 
 // ─── Host messages ──────────────────────────────────────────────────────────
 
+// Node keys are positional: do not carry a group across a deletion or reorder.
+function receiveRevision(revision: StaticGalaxyRevision): void {
+    cancelCanvasEdit();
+    const selection = state.selection;
+    const previous = selection?.kind === 'system' ? systemsByKey() : null;
+    state.revision = revision;
+    state.previewPositions.clear();
+    if (selection?.kind === 'system') {
+        const current = systemsByKey();
+        for (const key of selection.keys) {
+            const sys = current.get(key);
+            if (!sys || sys.id !== previous?.get(key)?.id || (selection.keys.size > 1 && !sys.editable)) {
+                state.selection = null;
+                break;
+            }
+        }
+    } else if (selection && !findNebula(selection.nodeKey)) {
+        state.selection = null;
+    }
+}
+
 window.addEventListener('message', (event: MessageEvent) => {
     const message = event.data as StaticGalaxyHostMessage;
     if (!message || typeof message !== 'object' || typeof message.type !== 'string') return;
@@ -2230,8 +2374,7 @@ window.addEventListener('message', (event: MessageEvent) => {
     switch (message.type) {
         case 'render': {
             const firstSnapshot = state.revision === null;
-            state.revision = message.revision;
-            state.previewPositions.clear();
+            receiveRevision(message.revision);
             const keys = new Set(message.revision.scenarios.map(s => s.scenarioKey));
             if (!state.activeScenarioKey || !keys.has(state.activeScenarioKey)) {
                 state.activeScenarioKey = message.activeScenarioKey && keys.has(message.activeScenarioKey)
@@ -2239,11 +2382,6 @@ window.addEventListener('message', (event: MessageEvent) => {
                     : message.revision.scenarios[0]?.scenarioKey ?? null;
             }
             rebuildScenarioPicker();
-            if (state.selection) {
-                const { kind, nodeKey } = state.selection;
-                const exists = kind === 'system' ? findSystem(nodeKey) : findNebula(nodeKey);
-                if (!exists) state.selection = null;
-            }
             state.estimatedDirty = true;
             updateEmptyState();
             renderInspector();
@@ -2279,12 +2417,11 @@ window.addEventListener('message', (event: MessageEvent) => {
             pendingFollowUps.length = 0;
             state.previewPositions.clear();
             if (message.revision) {
-                state.revision = message.revision;
+                receiveRevision(message.revision);
                 rebuildScenarioPicker();
-                renderInspector();
                 renderDiagnosticsPanel();
-                scheduleRender();
             }
+            scheduleRender();
             renderInspector();
             state.docState = 'error';
             state.docStateMessage = message.message;

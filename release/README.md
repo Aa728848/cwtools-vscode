@@ -33,7 +33,7 @@ Open a supported file and use its editor-title action or context menu:
 - **GUI Editor**: canvas selection, positioning, resizing, texture lookup, and source write-back.
 - **Global Ship Design Workbench** (`common/global_ship_designs/*.txt`): locator-based 3D assembly, slot and core-component editing, filtered component library, Host-owned drafts, and offline loadout generation.
 - **3D Solar System Preview**: interactive star/planet layout and orbit editing.
-- **Static Galaxy Preview**: system, nebula, coordinate, and explicit-hyperlane editing.
+- **Static Galaxy Preview**: edit systems, nebulas, coordinates and explicit hyperlanes. Toggle the ±500 map border, Shift-click to move systems together, or hold to spray random systems.
 - **Dependency Graphs**: technology-tree and event-chain visualizations.
 - **Asset Previews**: entity, material, animation, and particle viewers.
 - **Combat & Icon Tools**: weapon targeting-weight analysis and ship top-icon DDS sheet generation from `.mesh` models.
@@ -96,7 +96,7 @@ When reporting an issue on [GitHub](https://github.com/Aa728848/cwtools-vscode/i
 - **GUI 编辑器**：画布选择、定位、缩放、贴图查找与源码写回。
 - **全局舰船设计工作台**（`common/global_ship_designs/*.txt`）：基于真实 locator 的 3D 组装、槽位与核心组件编辑、可筛选组件库、Host 草稿管理与离线配装生成。
 - **3D 恒星系预览**：交互式星系布局与轨道编辑。
-- **静态银河预览**：星系、星云、坐标与显式超空间航道编辑。
+- **静态银河预览**：编辑星系、星云、坐标与显式超空间航道。可切换 ±500 地图边界，Shift 单击多选后整组拖动，也可长按连续喷涂随机星系。
 - **依赖关系图**：科技树与事件链可视化。
 - **资产预览**：实体、材质、动画与粒子查看器。
 - **战斗与图标工具**：武器索敌权重分析，以及从 `.mesh` 模型生成舰船顶部图标 DDS 表。

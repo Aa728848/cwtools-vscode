@@ -40,6 +40,25 @@ describe('staticGalaxyEditBuilder', () => {
         expect(next.length).to.equal(text.length);
     });
 
+    it('moves fixed and ranged systems together without changing their spacing or the remaining systems', () => {
+        const text = `static_galaxy_scenario = {
+    system = { id = 1 position = { x = 10 y = 20 } }
+    system = { id = 2 position = { x = { min = 32 max = 35 } y = 45 } }
+    system = { id = 3 position = { x = 100 y = 200 } }
+}`;
+        const systems = contextFor(text).scenarios[0]!.systems;
+        const moves = [
+            { nodeKey: systems[0]!.nodeKey, x: 2, y: 27 },
+            { nodeKey: systems[1]!.nodeKey, x: 25.5, y: 52 },
+        ];
+        const result = build({ kind: 'move', moves }, text);
+        expect(applyReplacements(text, result.replacements)).to.equal(text
+            .replace('x = 10 y = 20', 'x = 2 y = 27')
+            .replace('min = 32 max = 35 } y = 45', 'min = 24 max = 27 } y = 52'));
+        expect(() => build({ kind: 'move', moves: [moves[0]!, { nodeKey: 'missing', x: 0, y: 0 }] }, text))
+            .to.throw(StaticGalaxyEditError);
+    });
+
     it('translates a range axis as a whole, preserving width and order', () => {
         const text = `static_galaxy_scenario = {
     system = { id = 1 position = { x = { min = -97 max = -93 } y = 5 } }

@@ -21,6 +21,8 @@ import { StaticGalaxyInitializerSummary } from './staticGalaxyInitializerSummary
 import { buildStaticGalaxyEdits, StaticGalaxyEditError, StaticGalaxyEditRequest } from './staticGalaxyEditBuilder';
 import {
     parseStaticGalaxyWebviewMessage,
+    STATIC_GALAXY_MAX_MOVES,
+    STATIC_GALAXY_MAX_SPRAY_SYSTEMS,
     StaticGalaxyDocumentState,
     StaticGalaxyEditRejectCode,
     StaticGalaxyHostMessage,
@@ -585,7 +587,8 @@ class StaticGalaxyEditorSession implements vscode.Disposable {
         <button id="btn-copy-workspace" type="button">${panelText('Copy to Mod Workspace', '复制到 Mod 工作区')}</button>
     </div>
     <div id="main-layout">
-        <section id="viewport" tabindex="0" aria-label="${panelText('Interactive static galaxy canvas', '交互式静态银河画布')}">
+        <section id="viewport" tabindex="0" aria-label="${panelText('Interactive static galaxy canvas', '交互式静态银河画布')}"
+            data-max-moves="${STATIC_GALAXY_MAX_MOVES}" data-max-stroke="${STATIC_GALAXY_MAX_SPRAY_SYSTEMS}">
             <canvas id="galaxy-canvas" role="img" aria-label="${panelText('Static galaxy map visualization', '静态银河地图可视化')}"></canvas>
             <div id="view-toolbar" class="floating-card" role="toolbar" aria-label="${panelText('View controls', '视图控制')}">
                 <div class="toolbar-group zoom-group">
@@ -603,8 +606,9 @@ class StaticGalaxyEditorSession implements vscode.Disposable {
                 <button id="btn-lanes" class="toggle-button active" type="button" aria-pressed="true" title="${panelText('Toggle explicit hyperlanes', '切换显式航道')}">${panelText('Lanes', '航道')}</button>
                 <button id="btn-est-lanes" class="toggle-button" type="button" aria-pressed="false" title="${panelText('Toggle estimated lanes (heuristic approximation, not the game algorithm)', '切换估算航道（启发式近似，非游戏算法）')}">${panelText('Estimated', '估算')}</button>
                 <button id="btn-grid" class="toggle-button" type="button" aria-pressed="false" title="${panelText('Toggle grid', '切换网格')}">${panelText('Grid', '网格')}</button>
+                <button id="btn-borders" class="toggle-button active" type="button" aria-pressed="true" title="${panelText('Show map borders at X/Y ±500', '显示 X/Y ±500 地图边界')}">${panelText('Borders', '边界')}</button>
                 <span class="toolbar-divider edit-only" aria-hidden="true"></span>
-                <button id="btn-spray" class="toggle-button edit-only" type="button" aria-pressed="false" title="${panelText('Spray random systems (left-drag)', '喷涂随机星系（左键拖动）')}">${panelText('Spray', '喷涂')}</button>
+                <button id="btn-spray" class="toggle-button edit-only" type="button" aria-pressed="false" title="${panelText('Hold or drag to spray random systems', '按住或拖动左键连续喷涂随机星系')}">${panelText('Spray', '喷涂')}</button>
                 <button id="btn-erase" class="toggle-button edit-only" type="button" aria-pressed="false" title="${panelText('Erase undefined random systems (left-drag)', '擦除未定义随机星系（左键拖动）')}">${panelText('Erase', '擦除')}</button>
                 <span id="brush-controls" class="edit-only hidden" title="${panelText('Brush radius', '笔刷半径')}">
                     <input id="brush-radius" type="range" min="4" max="60" step="2" value="14" aria-label="${panelText('Brush radius', '笔刷半径')}" />
@@ -750,4 +754,3 @@ export async function openStaticGalaxyPreview(target?: vscode.Uri): Promise<void
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
-

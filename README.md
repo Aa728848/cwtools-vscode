@@ -55,7 +55,7 @@ Open a supported file and invoke the editor-title button or context menu:
 - `.gui` — GUI canvas and property editor
 - `common/global_ship_designs/*.txt` — **Ship Design Workbench**: 3D locator-based hull/section/weapon assembly, slot and required-core editing (click-to-place, drag-and-drop, Fill all), tier/origin-filtered component library, Host-owned drafts (applied only on **Save**), static stat readouts with provenance, and deterministic offline loadout generation
 - `solar_system_initializers/*.txt` — 3D solar-system layout and orbit preview
-- `map/setup_scenarios/*.txt` — static-galaxy preview with coordinate and explicit-hyperlane editing
+- `map/setup_scenarios/*.txt` — static-galaxy preview with coordinate and explicit-hyperlane editing. **Borders** shows the ±500 X/Y guide. In Edit mode, Shift-click systems to add or remove them, then drag any selected system to move the group. With **Spray** active, hold or drag the left mouse button to paint continuously. Each drag or stroke undoes in one step.
 - `.asset` / `.gfx` — entity, animation, material, and particle previews
 - Technology & event files — dependency graphs
 - `common/component_templates/*.txt` — weapon targeting-weight analysis
@@ -166,7 +166,7 @@ Stellaris Language Serves 是一款面向 Paradox Mod 开发的 VS Code 扩展�
 - `.gui` — GUI 画布与属性编辑器
 - `common/global_ship_designs/*.txt` — **舰船设计工作台**：基于真实 locator 的 3D 船体/区段/武器组装、槽位与核心组件编辑（点击放置、拖放、填充全部）、按等级与来源筛选的组件库、Host 草稿机制（点击 **保存** 才写回文档）、带来源标注的静态数值面板，以及确定性离线配装生成
 - `solar_system_initializers/*.txt` — 3D 恒星系布局与轨道预览
-- `map/setup_scenarios/*.txt` — 静态银河预览与坐标/显式超空间航道编辑
+- `map/setup_scenarios/*.txt` — 静态银河预览与坐标、显式超空间航道编辑。**边界**显示 X、Y 轴 ±500 的参考框。在编辑模式下，按住 Shift 单击星系可加入或移出选区，拖动任一选中星系即可整组移动。开启**喷涂**后，按住或拖动鼠标左键可连续喷涂。每次拖动或喷涂都可一步撤销。
 - `.asset` / `.gfx` — 实体、动画、材质与粒子预览
 - 科技与事件文件 — 依赖关系图
 - `common/component_templates/*.txt` — 武器索敌权重分析

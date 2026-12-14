@@ -193,10 +193,10 @@ body.workshop #main-layout {
 }
 
 #view-toolbar {
+    flex-wrap: wrap;
     gap: 3px;
     left: 12px;
     max-width: calc(100% - 24px);
-    overflow-x: auto;
     padding: 5px;
     top: 12px;
 }

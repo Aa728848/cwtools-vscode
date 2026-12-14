@@ -97,6 +97,9 @@ describe('webview smoke checks', () => {
         expect(provider).to.include('id="btn-fit"');
         expect(provider).to.include('id="btn-labels"');
         expect(provider).to.include('id="btn-ranges"');
+        expect(provider).to.include('id="btn-borders"');
+        expect(provider).to.include('data-max-moves="${STATIC_GALAXY_MAX_MOVES}"');
+        expect(provider).to.include('data-max-stroke="${STATIC_GALAXY_MAX_SPRAY_SYSTEMS}"');
         expect(provider).to.include('id="btn-nebulas"');
         expect(provider).to.include('id="btn-lanes"');
         expect(provider).to.include('id="scenario-select"');
@@ -265,6 +268,17 @@ describe('webview smoke checks', () => {
         expect(estimate).to.include('NOT Stellaris');
     });
 
+    it('static galaxy keeps the world border independent of the grid and uses one preview for the group', () => {
+        const script = fs.readFileSync(path.join(root, 'client/webview/staticGalaxyPreview.ts'), 'utf8');
+        expect(script).to.include('showBorders: persisted.showBorders !== false');
+        expect(script).to.include('if (state.showBorders) drawBorders(theme)');
+        expect(script).to.include('worldToScreen(MAP_EDGE, -MAP_EDGE)');
+        expect(script).to.include('worldToScreen(-MAP_EDGE, MAP_EDGE)');
+        expect(script).to.include('drag.toggleOnClick');
+        expect(script).to.include('state.previewPositions.set(start.nodeKey');
+        expect(script).to.include("type: 'moveSystems', ...envelope, moves");
+    });
+
     it('static galaxy spray/erase paint mode and initializer details are wired', () => {
         const script = fs.readFileSync(path.join(root, 'client/webview/staticGalaxyPreview.ts'), 'utf8');
         // Paint mode toggles, stroke state machine and submissions exist.
@@ -273,6 +287,13 @@ describe('webview smoke checks', () => {
         expect(script).to.include('sprayAt');
         expect(script).to.include('eraseAt');
         expect(script).to.include('finishPaintStroke');
+        // Holding still needs a time source independent of pointermove, with
+        // cleanup on interruption even when the webview receives no pointerup.
+        expect(script).to.include('stroke.repeatTimer = window.setTimeout');
+        expect(script).to.include('sprayAt(cursor.x, cursor.y, modifiers, true)');
+        expect(script).to.include('window.clearTimeout(stroke.repeatTimer)');
+        expect(script).to.include("addEventListener('lostpointercapture', cancelPointer)");
+        expect(script).to.include("addEventListener('blur', cancelCanvasEdit)");
         expect(script).to.include("type: 'spraySystems'");
         expect(script).to.include("type: 'eraseSystems'");
         // Erase only targets undefined random systems.

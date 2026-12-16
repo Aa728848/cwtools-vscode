@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.9.0] - 2026-12-16
+
+### 舰船顶部图标表 / Ship Top-Icon Sheets
+
+- **[特性] 舰船顶部图标表支持 section 模板 inline_script（Ship icon sheets read inline_script section templates）**：
+  - 从模型生成舰船顶部图标表时，`common/section_templates` 中的 `inline_script = { script = ... }` 现在会按调用点实参展开，正确读取模板生成的 `key`、`ship_size`、`fits_on_slot`、`entity` 与 `compatible_with_all_ship_sizes` 字段；支持参数替换、嵌套脚本与递归保护，直属字段优先，缺失模板只告警并继续读取其余字段。
+  - English: [Feature] Generate Ship Icon Sheet from Models now expands `inline_script` calls in section templates with their call-site arguments and reads the generated `key`, `ship_size`, `fits_on_slot`, `entity`, and `compatible_with_all_ship_sizes` fields. Supports parameter substitution, nested scripts, direct-field precedence, and recursion limits; missing templates warn without discarding other fields.
+
+### 内联脚本预览 / Inline Script Preview
+
+- **[特性] inline_script 悬停与整文件展开预览（Inline script hover and whole-file expanded preview）**：
+  - 悬停 `inline_script` 引用时，预览中的 `$name$`、`$tag$`、`$type$` 等占位符会按当前调用实参替换，未知参数保持原样。新增编辑器标题栏/右键菜单的 **预览当前文件的 inline_script 展开结果** 按钮，可在只读 `cwtools://inline-expanded` 文档中查看整文件的递归展开结果，保留缩进，缺失模板、循环引用及超限只给警告。
+  - English: [Feature] Hovering an `inline_script` reference now shows its template with the enclosing call's parameter values substituted, leaving unknown placeholders intact. A new **Preview Inline Scripts Expanded (This File)** editor-title/context-menu button opens a read-only `cwtools://inline-expanded` document with the entire file recursively expanded and indentation preserved; missing or cyclic templates and limit overflows only produce warnings.
+
 ## [3.8.0] - 2026-12-14
 
 ### 静态银河编辑器 / Static Galaxy Editor

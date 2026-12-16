@@ -26,11 +26,15 @@ harness.Check
 
 harness.Check
     "inline script preview command is registered"
-    (Commands.allCommandNames |> List.contains "cwtools.inlineScript.previewExpandedFile")
+    (Commands.allCommandNames |> List.contains "cwtools.inlineScript.getExpandedFile")
 
 harness.Check
     "inline script preview command is read-only"
-    (Commands.isReadOnly "cwtools.inlineScript.previewExpandedFile")
+    (Commands.isReadOnly "cwtools.inlineScript.getExpandedFile")
+
+harness.Check
+    "inline script preview UI command is not also a server-registered command"
+    (not (Commands.allCommandNames |> List.contains "cwtools.inlineScript.previewExpandedFile"))
 
 harness.Check
     "protocol version is 1"

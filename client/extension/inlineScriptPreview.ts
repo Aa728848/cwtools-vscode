@@ -4,6 +4,8 @@ import { localize } from './panelI18n';
 
 /** Read-only LSP command declared in `src/LSP/Commands.fs` and implemented in `src/Main/Program.fs`. */
 export const INLINE_SCRIPT_PREVIEW_COMMAND = 'cwtools.inlineScript.previewExpandedFile';
+/** Read-only language-server request; distinct from the contributed UI command so vscode-languageclient can own its registration. */
+const INLINE_SCRIPT_PREVIEW_SERVER_COMMAND = 'cwtools.inlineScript.getExpandedFile';
 
 export interface InlineScriptPreviewPayload {
 	ok: boolean;
@@ -31,7 +33,7 @@ async function previewInlineScripts(client: LanguageClient | undefined): Promise
 	let payload: InlineScriptPreviewPayload | null;
 	try {
 		payload = await client.sendRequest<InlineScriptPreviewPayload | null>('workspace/executeCommand', {
-			command: INLINE_SCRIPT_PREVIEW_COMMAND,
+			command: INLINE_SCRIPT_PREVIEW_SERVER_COMMAND,
 			arguments: [editor.document.uri.toString()],
 		});
 	} catch (error) {

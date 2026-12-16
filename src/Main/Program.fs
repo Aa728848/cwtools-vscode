@@ -11186,7 +11186,7 @@ type Server(client: ILanguageClient) =
                             None
                         | { command = "cwtools.localisation.generateAura"; arguments = _ } ->
                             auraLocalisationCommand p readDocumentText (showVirtualFile "cwtools://auraloc")
-                        | { command = "cwtools.inlineScript.previewExpandedFile"; arguments = _ } ->
+                        | { command = "cwtools.inlineScript.getExpandedFile"; arguments = _ } ->
                             let templateLookup =
                                 gameDispatcher.Dispatch
                                     { new IGameVisitor<string -> string option> with
@@ -13212,7 +13212,7 @@ type Server(client: ILanguageClient) =
                         match p with
                         | { command = "cwtools.localisation.generateAura"; arguments = _ } ->
                             auraLocalisationCommand p readDocumentText (showVirtualFile "cwtools://auraloc")
-                        | { command = "cwtools.inlineScript.previewExpandedFile"; arguments = _ } ->
+                        | { command = "cwtools.inlineScript.getExpandedFile"; arguments = _ } ->
                             Some(
                                 JsonValue.Record
                                     [| "ok", JsonValue.Boolean false

@@ -10,7 +10,7 @@ Status: implemented
 
 新增纯函数模块 `src/Main/InlineScriptExpansion.fs`：用 `CKParser` 解析当前文档、遍历 AST 找出 `inline_script = path` 与 `inline_script = { script = path ARG = value }` 的精确源码范围，按范围替换并保留原缩进。模板按 `common/inline_scripts` 相对路径解析，`$PARAM$`（含默认值）按当前调用的 `Map` 替换，嵌套调用用递归展开并继承外层实参；缺失模板、循环引用及过深的调用留在原文并返回警告。展开有深度 16、5000 次调用和 2M 字符输出上限。
 
-新增只读 LSP 命令 `cwtools.inlineScript.previewExpandedFile`（`src/LSP/Commands.fs` 的 `readCmd`）及 `src/Main/Program.fs` 的分发：通过 `IGameVisitor` 的 `AllEntities()` 建立模板表，展开 `docs` 中当前缓冲区文本，然后发 `createVirtualFile` 通知，在 `cwtools://inline-expanded` 只读虚拟文档中显示展开结果；返回 `{ ok, count, warnings }`。`client/extension/inlineScriptPreview.ts` 注册命令并调用它，`release/package.json` 的 editor/title 与 editor/context 贡献按钮（`resourceExtname == .txt && editorLangId == stellaris`）。
+新增只读 LSP 命令 `cwtools.inlineScript.getExpandedFile`（`src/LSP/Commands.fs` 的 `readCmd`），由 UI 命令 `cwtools.inlineScript.previewExpandedFile` 调用及 `src/Main/Program.fs` 的分发：通过 `IGameVisitor` 的 `AllEntities()` 建立模板表，展开 `docs` 中当前缓冲区文本，然后发 `createVirtualFile` 通知，在 `cwtools://inline-expanded` 只读虚拟文档中显示展开结果；返回 `{ ok, count, warnings }`。`client/extension/inlineScriptPreview.ts` 注册命令并调用它，`release/package.json` 的 editor/title 与 editor/context 贡献按钮（`resourceExtname == .txt && editorLangId == stellaris`）。
 
 ## Alternatives considered
 

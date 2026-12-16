@@ -33,6 +33,7 @@
     "commands.stellarisLanguageServices.images.checkImageMagick.title": "检查 ImageMagick",
     "commands.stellarisLanguageServices.shipDesign.open.title": "打开舰船设计工作台",
     "commands.stellarisLanguageServices.shipIcons.generateSheet.title": "从模型生成舰船顶部图标表",
+    "commands.stellarisLanguageServices.inlineScript.previewExpandedFile.title": "预览当前文件的 inline_script 展开结果",
     "commands.stellarisLanguageServices.rules.manageConfigGroups.title": "管理规则来源",
     "commands.stellarisLanguageServices.diagnostics.openInspectionOverview.title": "打开检查概览",
     "commands.listAllFiles.title": "调试：列出所有文件",

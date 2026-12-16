@@ -48,6 +48,7 @@ import { registerImageTools } from './imageTools';
 import { registerShipIconCommand } from './shipIconCommand';
 import { registerWorkshopUpload } from './workshopUploadView';
 import { registerAuraLocalisationCommands } from './auraLocalisation';
+import { registerInlineScriptPreviewCommand } from './inlineScriptPreview';
 import { registerSpecialPathCommands } from './specialPaths';
 import { registerInspectionOverviewCommand } from './inspectionOverview';
 import { formatMemDiagEntry, memDiagLanguageForLocale } from './memDiagFormatter';
@@ -1303,6 +1304,7 @@ export async function activate(context: ExtensionContext) {
 		}, 0);
 	}));
 	registerAuraLocalisationCommands(context, () => defaultClient);
+	registerInlineScriptPreviewCommand(context, () => defaultClient);
 
 	safeRegisterCommand(context, 'cwtools.revalidateAllDiagnostics', async () => {
 		if (!defaultClient) {

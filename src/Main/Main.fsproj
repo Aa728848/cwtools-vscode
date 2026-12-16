@@ -42,6 +42,7 @@
     <Compile Include="EventAstWalk.fs" />
     <Compile Include="AuraLocalisation.fs" />
     <Compile Include="InlineGraph.fs" />
+    <Compile Include="InlineScriptExpansion.fs" />
     <Compile Include="PdxEventSemantics.fs" />
     <Compile Include="PdxFlowAnalysis.fs" />
     <Compile Include="ProjectKnowledge.fs" />

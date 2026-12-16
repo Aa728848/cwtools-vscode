@@ -77,6 +77,7 @@ module Commands =
             readCmd "cwtools.findTypeReferences"
             readCmd "getFileTypes"
             readCmd "cwtools.localisation.generateAura"
+            readCmd "cwtools.inlineScript.previewExpandedFile"
 
             // AI Read-only commands
             readCmd "cwtools.ai.getScopeAtPosition"

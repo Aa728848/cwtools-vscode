@@ -236,6 +236,11 @@
                     "command": "cwtools.shipIcons.generateSheet",
                     "when": "cwtools.workspaceIsMod && config.stellarisLanguageServices.cache.stellaris",
                     "group": "navigation@10"
+                },
+                {
+                    "command": "cwtools.inlineScript.previewExpandedFile",
+                    "when": "resourceExtname == .txt && editorLangId == stellaris",
+                    "group": "navigation@11"
                 }
             ],
             "editor/context": [
@@ -283,6 +288,11 @@
                     "command": "cwtools.targetWeights.openAtCursor",
                     "when": "editorLangId == stellaris || (resourceExtname == .txt && resourcePath =~ /component_templates/)",
                     "group": "stellaris@9"
+                },
+                {
+                    "command": "cwtools.inlineScript.previewExpandedFile",
+                    "when": "resourceExtname == .txt && editorLangId == stellaris",
+                    "group": "stellaris@10"
                 },
                 {
                     "command": "cwtools.csv.insertRowAbove",
@@ -452,6 +462,12 @@
                 "title": "%commands.stellarisLanguageServices.shipIcons.generateSheet.title%",
                 "category": "Stellaris",
                 "icon": "$(file-media)"
+            },
+            {
+                "command": "cwtools.inlineScript.previewExpandedFile",
+                "title": "%commands.stellarisLanguageServices.inlineScript.previewExpandedFile.title%",
+                "category": "Stellaris",
+                "icon": "$(open-preview)"
             },
             {
                 "command": "cwtools.rules.manageConfigGroups",

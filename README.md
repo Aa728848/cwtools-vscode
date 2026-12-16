@@ -47,6 +47,7 @@ Open a supported mod folder as a VS Code workspace. Diagnostics and navigation a
 
 - **Vanilla diff & migration**: run **Compare File with Vanilla**, **Compare Block with Vanilla**, **Migrate Block from Vanilla**, or **Migrate Changed Blocks from Vanilla** from the editor title bar or context menu.
 - **Aura localisation**: place the cursor inside a `friendly_aura` or `hostile_aura` block in `common/component_templates/*.txt` and run **Generate Aura Localisation for This Block** (or **for All Auras in This File**) to produce paste-ready `.yml` tooltip lines in a read-only `cwtools://auraloc` preview buffer.
+- **Inline script preview**: hovering an `inline_script` reference shows its template with the enclosing call's `$PARAM$` arguments substituted; placeholders without a supplied value stay as written. **Preview Inline Scripts Expanded (This File)** from the editor title opens a read-only copy of the whole file with every `inline_script` call expanded recursively.
 
 #### Visual editors & Stellaris asset tools
 
@@ -158,6 +159,7 @@ Stellaris Language Serves 是一款面向 Paradox Mod 开发的 VS Code 扩展�
 
 - **原版对比与迁移**：在编辑器标题栏或右键菜单运行 **与原版对比文件**、**与原版对比代码块**、**从原版迁移当前代码块** 或 **从原版迁移所有变更块**。
 - **光环本地化**：在 `common/component_templates/*.txt` 的 `friendly_aura` 或 `hostile_aura` 块内运行 **生成光环本地化（光标所在块）**（或 **当前文件全部光环**），即可在只读 `cwtools://auraloc` 预览页获得可直接粘贴进 `.yml` 的本地化条目。
+- **内联脚本预览**：悬停 `inline_script` 引用时，模板中的 `$PARAM$` 会按所在调用的参数替换后再显示；未提供值的占位符保持原样。编辑器标题栏的 **预览当前文件的 inline_script 展开结果** 按钮会打开只读整文件副本，递归展开其中的全部 `inline_script` 调用。
 
 #### 可视化编辑器与 Stellaris 资产工具
 

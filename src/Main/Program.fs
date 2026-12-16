@@ -36,6 +36,7 @@ open LSP.LanguageServer   // brings gameStateLock into scope
 open RefreshLockPhases
 
 module Aura = Main.AuraLocalisation
+module InlineExpansion = Main.InlineScriptExpansion
 
 // Precompile regular to avoid InlayHint / precache allocation every time on the hot path
 let private inlayLocalVarPattern =
@@ -1599,6 +1600,27 @@ let private auraLocalisationCommand
                                   "startLine", JsonValue.Number(decimal entry.StartLine) |])
                        |> Array.ofList
                    ) |]
+        )
+    | [] -> None
+
+/// Opens a read-only virtual document containing the current file with every
+/// inline_script invocation replaced by its parameter-substituted template.
+let private inlineScriptPreviewCommand
+    (p: ExecuteCommandParams)
+    (readText: string -> string)
+    (readTemplate: string -> string option)
+    (show: string -> unit)
+    : JsonValue option =
+    match p.arguments with
+    | uriArg :: _ ->
+        let filePath = getPathFromDoc (Uri(uriArg.AsString()))
+        let result = InlineExpansion.expandFile filePath (readText filePath) readTemplate
+        show result.Text
+        Some(
+            JsonValue.Record
+                [| "ok", JsonValue.Boolean true
+                   "count", JsonValue.Number(decimal result.ExpandedCount)
+                   "warnings", JsonValue.Array(result.Warnings |> List.map JsonValue.String |> Array.ofList) |]
         )
     | [] -> None
 
@@ -11164,6 +11186,17 @@ type Server(client: ILanguageClient) =
                             None
                         | { command = "cwtools.localisation.generateAura"; arguments = _ } ->
                             auraLocalisationCommand p readDocumentText (showVirtualFile "cwtools://auraloc")
+                        | { command = "cwtools.inlineScript.previewExpandedFile"; arguments = _ } ->
+                            let templateLookup =
+                                gameDispatcher.Dispatch
+                                    { new IGameVisitor<string -> string option> with
+                                        member _.Visit game = InlineExpansion.templateLookupFromEntities (game.AllEntities()) }
+                                |> Option.defaultValue (fun _ -> None)
+                            inlineScriptPreviewCommand
+                                p
+                                readDocumentText
+                                templateLookup
+                                (showVirtualFile "cwtools://inline-expanded")
                         | { command = "debugrules"
                             arguments = _ } ->
                             match typedGame with
@@ -13179,6 +13212,13 @@ type Server(client: ILanguageClient) =
                         match p with
                         | { command = "cwtools.localisation.generateAura"; arguments = _ } ->
                             auraLocalisationCommand p readDocumentText (showVirtualFile "cwtools://auraloc")
+                        | { command = "cwtools.inlineScript.previewExpandedFile"; arguments = _ } ->
+                            Some(
+                                JsonValue.Record
+                                    [| "ok", JsonValue.Boolean false
+                                       "status", JsonValue.String "unavailable"
+                                       "error", JsonValue.String "The CWTools game model is still loading. Retry after readiness completes." |]
+                            )
                         | { command = "cwtools.ai.queryProjectKnowledgeDb"
                             arguments = args } -> Some(queryProjectKnowledgeDbCommand args)
                         | _ ->

@@ -23,6 +23,7 @@
     "commands.stellarisLanguageServices.images.checkImageMagick.title": "Check ImageMagick",
     "commands.stellarisLanguageServices.shipDesign.open.title": "Open Ship Design Workbench",
     "commands.stellarisLanguageServices.shipIcons.generateSheet.title": "Generate Ship Icon Sheet from Models",
+    "commands.stellarisLanguageServices.inlineScript.previewExpandedFile.title": "Preview Inline Scripts Expanded (This File)",
     "commands.stellarisLanguageServices.rules.manageConfigGroups.title": "Manage Rules Sources",
     "commands.stellarisLanguageServices.diagnostics.openInspectionOverview.title": "Open Inspection Overview",
     "commands.listAllFiles.title": "Debug: list all files",

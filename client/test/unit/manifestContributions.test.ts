@@ -28,6 +28,27 @@ describe('release manifest contributions', () => {
         expect(dangling).to.deep.equal([]);
     });
 
+    it('exposes the full-file inline_script preview from the editor title and localizes its title', () => {
+        const root = path.resolve(__dirname, '../../..');
+        const manifest = JSON.parse(fs.readFileSync(path.join(root, 'release/package.json'), 'utf8')) as {
+            contributes?: {
+                commands?: Array<{ command?: string; title?: string }>;
+                menus?: Record<string, Array<{ command?: string; when?: string }>>;
+            };
+        };
+        const commandId = 'cwtools.inlineScript.previewExpandedFile';
+        const command = manifest.contributes?.commands?.find(item => item.command === commandId);
+        expect(command?.title).to.equal('%commands.stellarisLanguageServices.inlineScript.previewExpandedFile.title%');
+        const editorTitle = manifest.contributes?.menus?.['editor/title'] ?? [];
+        expect(editorTitle.some(item => item.command === commandId
+            && (item.when ?? '').includes('resourceExtname == .txt')
+            && (item.when ?? '').includes('editorLangId == stellaris'))).to.equal(true);
+        for (const locale of ['package.nls.json', 'package.nls.zh.json', 'package.nls.zh-cn.json']) {
+            const nls = JSON.parse(fs.readFileSync(path.join(root, 'release', locale), 'utf8')) as Record<string, string>;
+            expect(nls['commands.stellarisLanguageServices.inlineScript.previewExpandedFile.title']?.trim()).not.to.equal('');
+        }
+    });
+
     it('runs in the workspace extension host for Remote-SSH', () => {
         const manifestPath = path.resolve(__dirname, '../../../release/package.json');
         const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {

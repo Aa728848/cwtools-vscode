@@ -25,6 +25,14 @@ harness.Check
     (Commands.isReadOnly "cwtools.ai.getHostCapabilities")
 
 harness.Check
+    "inline script preview command is registered"
+    (Commands.allCommandNames |> List.contains "cwtools.inlineScript.previewExpandedFile")
+
+harness.Check
+    "inline script preview command is read-only"
+    (Commands.isReadOnly "cwtools.inlineScript.previewExpandedFile")
+
+harness.Check
     "protocol version is 1"
     (Commands.HostCapabilitiesProtocolVersion = 1)
 

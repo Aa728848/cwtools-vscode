@@ -29,7 +29,101 @@ module LanguageServerFeatures =
             @"\$([A-Za-z_][A-Za-z0-9_]*)\$",
             System.Text.RegularExpressions.RegexOptions.Compiled)
 
-    
+    let private inlineScriptPreviewPlaceholderPattern =
+        System.Text.RegularExpressions.Regex(
+            @"\$([A-Za-z_][A-Za-z0-9_]*)(?:\|([^$]*))?\$",
+            System.Text.RegularExpressions.RegexOptions.Compiled)
+
+    let private inlineScriptPreviewAssignmentPattern =
+        System.Text.RegularExpressions.Regex(
+            @"(?<![\w])([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(""(?:[^""\\]|\\.)*""|[^\s{}#]+)",
+            System.Text.RegularExpressions.RegexOptions.Compiled)
+
+    let private inlineScriptPreviewBraceDelta (text: string) =
+        let mutable depth = 0
+        let mutable quoted = false
+        let mutable escaped = false
+        let mutable index = 0
+        while index < text.Length do
+            let ch = text.[index]
+            if escaped then escaped <- false
+            elif quoted && ch = '\\' then escaped <- true
+            elif ch = '"' then quoted <- not quoted
+            elif not quoted && ch = '#' then index <- text.Length
+            elif not quoted then
+                if ch = '{' then depth <- depth + 1
+                elif ch = '}' then depth <- depth - 1
+            index <- index + 1
+        depth
+
+    let private tryInlineScriptPreviewBlock (lines: string array) (lineIndex: int) =
+        let isStart (index: int) =
+            index >= 0
+            && index < lines.Length
+            && System.Text.RegularExpressions.Regex.IsMatch(lines.[index], @"^\s*inline_script\s*=\s*\{")
+        let rec findStart index depth maxDepth =
+            if index < 0 then None
+            else
+                let delta = inlineScriptPreviewBraceDelta lines.[index]
+                if isStart index && delta > 0 && depth = 0 && maxDepth = 0 then Some index
+                else
+                    let nextDepth = depth + delta
+                    let nextMax = max maxDepth nextDepth
+                    if nextDepth < -50 then None else findStart (index - 1) nextDepth nextMax
+        let start =
+            if isStart lineIndex then Some lineIndex else findStart lineIndex 0 0
+        match start with
+        | None -> None
+        | Some startLine ->
+            let rec findEnd index depth =
+                if index >= lines.Length then lines.Length - 1
+                else
+                    let nextDepth = depth + inlineScriptPreviewBraceDelta lines.[index]
+                    if nextDepth <= 0 then index else findEnd (index + 1) nextDepth
+            Some(startLine, findEnd startLine 0)
+
+    let private readInlineScriptPreviewParameters (blockText: string) =
+        let parameters = System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        for m in inlineScriptPreviewAssignmentPattern.Matches(blockText) do
+            let name = m.Groups.[1].Value
+            if not (String.Equals(name, "script", StringComparison.OrdinalIgnoreCase)) then
+                let depth = inlineScriptPreviewBraceDelta (blockText.Substring(0, m.Index))
+                if depth = 1 then
+                    let raw = m.Groups.[2].Value.Trim()
+                    let value =
+                        if raw.Length >= 2 && raw.[0] = '"' && raw.[raw.Length - 1] = '"' then
+                            raw.Substring(1, raw.Length - 2).Replace("\\\"", "\"")
+                        else raw
+                    parameters.[name] <- value
+        parameters
+
+    /// Substitute $PARAM$ placeholders in an inline_script hover preview with the
+    /// arguments of the invocation enclosing the cursor. Unknown placeholders and
+    /// unresolvable call sites are left verbatim so the preview never invents values.
+    let inlineScriptPreviewWithSubstitutions (fileText: string) (lineNumber: int) (preview: string) : string =
+        if String.IsNullOrEmpty preview then preview
+        else
+            let lines = fileText.Split('\n')
+            let lineIndex = lineNumber - 1
+            if lineIndex < 0 || lineIndex >= lines.Length then preview
+            else
+                match tryInlineScriptPreviewBlock lines lineIndex with
+                | None -> preview
+                | Some(startLine, endLine) ->
+                    let blockText = String.Join("\n", lines.[startLine..endLine])
+                    let parameters = readInlineScriptPreviewParameters blockText
+                    if parameters.Count = 0 then preview
+                    else
+                        inlineScriptPreviewPlaceholderPattern.Replace(
+                            preview,
+                            System.Text.RegularExpressions.MatchEvaluator(fun m ->
+                                let name = m.Groups.[1].Value
+                                match parameters.TryGetValue(name) with
+                                | true, value -> value
+                                | _ ->
+                                    let fallback = m.Groups.[2]
+                                    if fallback.Success then fallback.Value else m.Value))
+
     let convRangeToLSPRange = LspConvert.rangeToLsp
 
     /// Convert a file URI to a local filesystem path, stripping the leading `/` on Windows.
@@ -355,7 +449,8 @@ module LanguageServerFeatures =
                             let preview =
                                 info.localisation
                                 |> List.tryFind (fun l -> l.key = "preview" && l.value <> "")
-                                |> Option.map (fun l -> sprintf "```\n%s\n```" l.value)
+                                |> Option.map (fun l ->
+                                    sprintf "```\n%s\n```" (inlineScriptPreviewWithSubstitutions fileContent position.Line l.value))
                                 |> Option.defaultValue ""
                             let header = sprintf "**%s**: `%s`" (uiText "Inline Script" "内联脚本") pathInfo
                             Some (if preview <> "" then header + "\n\n" + preview else header)

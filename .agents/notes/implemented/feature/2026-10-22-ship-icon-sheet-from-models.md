@@ -45,6 +45,7 @@ flowchart LR
 - **mesh 去重**：同一尺寸的 meshFiles 按「正斜杠 + 小写」去重并保留首次顺序；真实 mod 里 `X308_Titan`、`kuat_eclipse`、`knight_hammer_executor` 会把同一个 locator 载体重复引用 4 次，去重后 5 条变 2 条。
 - **`.gfx` 片段**：命令生成一段可直接粘贴的 `spriteTypes`：两条 sheet 精灵（`noOfFrames` 用实际帧数）+ 每尺寸一对 `GFX_<shipSize>_top` / `_top_damaged`（名字按尺寸派生，非法字符转 `_`，大小写撞名加 `_2`/`_3`），并附「把 `icon =` 改成同名」的清单。之所以按尺寸派生而不是按 icon 键：共用 icon 的尺寸不可能各自寻址。
 - **分段选择**：严格解析 `common/section_templates`（`ship_size` / `fits_on_slot` / `entity`）与实体图（`pdxmesh` → `.gfx` 里的 `file`），实体名按 `<culture>_<entity>` 回退到裸名。每个槽位默认取首个候选，命令提供「手动指定」逐槽覆盖。
+- **section 模板 inline_script**：section 模板的 `inline_script = { script = ... $PARAM$ ... }` 调用在 `common/inline_scripts` 按相对路径解析（大小写不敏感，去 `.txt`），递归做 `$PARAM$` 文本替换（含引号内外、拼接名称、嵌套脚本路径与参数），回填 `key` / `ship_size` / `fits_on_slot` / `entity` / `compatible_with_all_ship_sizes`。模板直属字段优先于展开值；只有 section 文本出现 `inline_script` 时才扫描该目录（原版没有使用，不增加原版目录的读取量）。展开受深度 8、每次加载 5000 次调用与调用签名防环约束；缺失脚本只记警告并继续读取同块其他字段。
 - **分段变换**：不施加 locator 平移。原版核心实体（如 `humanoid_01_battleship_frame.mesh`）的 `part1/2/3_locator` 基本位于原点（实测 z 约 ±0.1），分段几何本身已按船体坐标建模，直接合并即为游戏所见。
 - **投影上方轴**：群星模型 Y 向上，因此上方轴固定取 Y；长度轴在 X/Z 里取较长者、屏幕 x = 长度轴。参考实现的「包围盒最小的轴视为上方」只对原版舰船成立（它们的 Y 本来就最小），遇到高瘦模型会把最长的 Y 映射到屏幕 x、退化成侧视（实测用户 mod `eternal_battleship` 包围盒 x=13.0 / y=26.9 / z=24.1，旧规则画出竖立三叉）。当 Y 向退化（薄片）或 X/Z 投影面退化（投影成一条线）时回退旧启发式。
 - **风格（仿原版面板）**：每格 80×40，横向首末 1px 为透明留白（`alpha = 0`），紧贴留白的一圈 1px 边框与发光同用 accent 色，边框以内是竖向渐变的内部底板（上亮下暗），近黑剪影叠在底板之上、覆盖率 > 110。正常态 accent `55,105,84`、内部渐变 `40,58,53 → 17,27,24`、剪影 `9,9,9`；破损态 `99,26,26`、`60,16,16 → 27,7,7`、剪影 `11,3,3`。数值来自对原版 `ship_sizes_top.dds` / `ship_sizes_top_damaged.dds` 的逐像素采样（每格 x=0/x=79 为透明列、y=0/y=39 为整行边框色、内部 y=3→y=36 单调变暗）。全部整数运算、无随机与时间依赖，保证跨平台逐位一致。
@@ -89,7 +90,7 @@ flowchart LR
 
 - 新增一条用户可见命令、`release/package.json` 的命令条目与三份 `package.nls*.json` 标题；`extension.ts` 仅增加 import 与一处注册调用。
 - 命令在编辑区右上角工具栏有入口：`editor/title` 的 `navigation@10` 项，`when` 为 `cwtools.workspaceIsMod && config.stellarisLanguageServices.cache.stellaris`。它复用 `workshopUpload` 已发布的 `cwtools.workspaceIsMod` 上下文键，并额外要求已配置 Stellaris 游戏目录，避免在命令必然失败的工作区里出现按钮。
-- 新增 102 个单元测试（几何解析、面板与配色、DDS 头与字节序、定义解析、帧位拼装、分类与覆盖规范化），全部不依赖真实游戏目录。
+- 新增 108 个单元测试（几何解析、面板与配色、DDS 头与字节序、定义解析、帧位拼装、分类与覆盖规范化），全部不依赖真实游戏目录。
 - 性能：解析整棵原版 catalog 约 0.4 秒（2271 个 `.mesh`、8416 个 entity、3257 个 pdxmesh），单帧渲染为毫秒级；命令把 catalog 读取放进不可取消的进度通知，落盘阶段可取消。
 - 已知限制（刻意保留，未在本变更内展开）：
   - 产出是「按模型正投影的剪影」，原版图标是手绘插画式立体渲染，因此同一帧里我们的舰体更粗大、缺少细节；逐帧比对只对立帧位、面板配色与尺寸有意义。

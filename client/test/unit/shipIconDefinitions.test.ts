@@ -239,6 +239,81 @@ const FIXTURES: Record<string, string> = {
     ].join('\n'),
 };
 
+// ── Inline-scenario fixtures ─────────────────────────────────────────────────
+
+// Mirrors a mod section template: the outer ship_section_template only carries its
+// explicit key plus an inline_script call. Its script turns parameters into the
+// ship_size / fits_on_slot / entity fields that the ship-icon resolver reads.
+const INLINE_SECTION_FIXTURES: Record<string, string> = {
+    'common/ship_sizes/00_inline.txt': [
+        'corvette_asdroni = {',
+        '\ticon = ship_size_military_1',
+        '\tsection_slots = { "mid" = { locator = "part1" } }',
+        '}',
+    ].join('\n'),
+
+    'common/section_templates/swnd_section_template.txt': [
+        'ship_section_template = {',
+        '\tkey = "CORVETTE_ASDRONI_LOADOUT_1"',
+        '\tinline_script = { script = "ships/section_templates/swnd_section_template" Name = "asdroni" Ship_Size = "corvette" Era = "1" Tonnage = "normal" Armament = "normal" Defense = "light" AI_Tags = "screen" }',
+        '}',
+        '',
+        'ship_section_template = {',
+        '\tkey = "CORVETTE_OTHER_LOADOUT"',
+        '\tinline_script = {',
+        '\t\tscript = "ships/section_templates/swnd_section_template"',
+        '\t\tName = "other"',
+        '\t\tShip_Size = "corvette"',
+        '\t\tEra = "1"',
+        '\t}',
+        '}',
+    ].join('\n'),
+
+    'common/inline_scripts/ships/section_templates/swnd_section_template.txt': [
+        'inline_script = { script = "ships/technology_requirements/$Ship_Size$" Era = "$Era$" }',
+        'ship_size = $Ship_Size$_$Name$',
+        'fits_on_slot = mid',
+        'should_draw_components = yes',
+        'entity = "$Ship_Size$_$Name$_entity"',
+        'icon = "GFX_ship_part_core_mid"',
+        'ai_tags = { $AI_Tags$ }',
+        'small_utility_slots = @small_utility_slots_era$Era$',
+        'medium_utility_slots = @medium_utility_slots_era$Era$',
+        'large_utility_slots = @large_utility_slots_era$Era$',
+        'aux_utility_slots = @aux_utility_slots_era$Era$',
+        'resources = {',
+        '    category = ship_sections',
+        '    cost = {',
+        '        alloys = @section_cost_alloy_$Tonnage$_$Ship_Size$_era$Era$',
+        '        electronics = @section_cost_electronics_$Tonnage$_$Ship_Size$_era$Era$',
+        '    }',
+        '}',
+    ].join('\n'),
+
+    'common/inline_scripts/ships/technology_requirements/corvette.txt': [
+        'prerequisites = { "tech_corvette" }',
+    ].join('\n'),
+
+    'common/inline_scripts/ships/technology_requirements/corvette_other.txt': [
+        'prerequisites = { "tech_corvette_other" }',
+    ].join('\n'),
+
+    'gfx/models/ships/_inline.asset': [
+        'entity = { name = "corvette_asdroni_entity" pdxmesh = "corvette_asdroni_mesh" }',
+        'entity = { name = "corvette_other_entity" pdxmesh = "corvette_other_mesh" }',
+    ].join('\n'),
+
+    'gfx/models/ships/inline.gfx': [
+        'pdxmesh = { name = "corvette_asdroni_mesh" file = "gfx/models/ships/inline/corvette_asdroni.mesh" }',
+        'pdxmesh = { name = "corvette_other_mesh" file = "gfx/models/ships/inline/corvette_other.mesh" }',
+    ].join('\n'),
+
+    'interface/inline_icons.gfx': [
+        'spriteType = { name = "GFX_ship_sizes_top" noOfFrames = 5 }',
+        'spriteType = { name = "GFX_ship_size_military_1_top" sprite_sheet_sprite_type = "GFX_ship_sizes_top" default_frame = 1 }',
+    ].join('\n'),
+};
+
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 function sizeInfo(catalog: ShipIconCatalog, name: string): ShipSizeInfo {
@@ -1083,5 +1158,114 @@ describe('ship icon definitions: attach chains', () => {
             'entityToPdxMesh', 'graphicalCultures', 'pdxMeshToFile', 'sectionsByShipSize',
             'shipSizes', 'spriteFrameByIcon', 'spriteIconSheet', 'spriteSheetFrames', 'warnings',
         ]);
+    });
+});
+
+describe('ship icon definitions: inline_script section templates', () => {
+    it('reads ship_size, fits_on_slot and entity produced by an inline_script template', async () => {
+        const catalog = await loadShipIconCatalog(new MemorySource(INLINE_SECTION_FIXTURES));
+
+        expect(catalog.warnings).to.deep.equal([]);
+        expect(catalog.sectionsByShipSize.get('corvette_asdroni')).to.deep.equal([{
+            key: 'CORVETTE_ASDRONI_LOADOUT_1',
+            shipSize: 'corvette_asdroni',
+            slot: 'mid',
+            entity: 'corvette_asdroni_entity',
+        }]);
+
+        const entry = named(resolveShipIcons(catalog, {
+            graphicalCulture: 'humanoid_01',
+            shipSizes: ['corvette_asdroni'],
+        }), 'corvette_asdroni');
+        expect(entry.frame).to.equal(1);
+        expect(entry.sheetFrames).to.equal(5);
+        expect(entry.meshFiles).to.deep.equal(['gfx/models/ships/inline/corvette_asdroni.mesh']);
+        expect(entry.warnings).to.deep.equal([]);
+    });
+
+    it('keeps inline_script parameters isolated between call sites', async () => {
+        const catalog = await loadShipIconCatalog(new MemorySource(INLINE_SECTION_FIXTURES));
+
+        expect(catalog.sectionsByShipSize.get('corvette_other')).to.deep.equal([{
+            key: 'CORVETTE_OTHER_LOADOUT',
+            shipSize: 'corvette_other',
+            slot: 'mid',
+            entity: 'corvette_other_entity',
+        }]);
+        expect(catalog.sectionsByShipSize.get('corvette_asdroni')?.[0]?.entity).to.equal('corvette_asdroni_entity');
+    });
+
+    it('lets explicit fields at the call site take precedence over inline_script fields', async () => {
+        const templatePath = 'common/section_templates/swnd_section_template.txt';
+        const original = INLINE_SECTION_FIXTURES[templatePath] ?? '';
+        const divider = original.indexOf('\n}', original.indexOf('CORVETTE_ASDRONI_LOADOUT_1'));
+        const patched = original.slice(0, divider) + '\n\tfits_on_slot = bow\n\tentity = "direct_entity"' + original.slice(divider);
+        const fixture = { ...INLINE_SECTION_FIXTURES, [templatePath]: patched };
+
+        const catalog = await loadShipIconCatalog(new MemorySource(fixture));
+        const section = catalog.sectionsByShipSize.get('corvette_asdroni')?.[0];
+        expect(section?.slot).to.equal('bow');
+        expect(section?.entity).to.equal('direct_entity');
+        expect(section?.shipSize).to.equal('corvette_asdroni');
+    });
+
+    it('keeps the readable fields when a nested inline_script is missing', async () => {
+        const fixture = { ...INLINE_SECTION_FIXTURES };
+        delete fixture['common/inline_scripts/ships/technology_requirements/corvette.txt'];
+        delete fixture['common/inline_scripts/ships/technology_requirements/corvette_other.txt'];
+
+        const catalog = await loadShipIconCatalog(new MemorySource(fixture));
+        expect(catalog.sectionsByShipSize.get('corvette_asdroni')?.[0]?.entity).to.equal('corvette_asdroni_entity');
+        expect(catalog.warnings.some((warning) => warning.includes("inline_script 'ships/technology_requirements/corvette' not found"))).to.equal(true);
+    });
+
+    it('stops recursion at a self-referencing inline_script and still reads its own fields', async () => {
+        const cycle = {
+            ...INLINE_SECTION_FIXTURES,
+            'common/section_templates/swnd_section_template.txt': [
+                'ship_section_template = {',
+                '\tkey = "CORVETTE_CYCLE"',
+                '\tinline_script = { script = "ships/section_templates/cycle" Ship_Size = "corvette" Name = "cycle" }',
+                '}',
+            ].join('\n'),
+            'common/inline_scripts/ships/section_templates/cycle.txt': [
+                'ship_size = $Ship_Size$_$Name$',
+                'fits_on_slot = mid',
+                'entity = "$Ship_Size$_$Name$_entity"',
+                'inline_script = { script = "ships/section_templates/cycle" Ship_Size = "corvette" Name = "cycle" }',
+            ].join('\n'),
+        };
+        const catalog = await loadShipIconCatalog(new MemorySource(cycle));
+        expect(catalog.sectionsByShipSize.get('corvette_cycle')?.[0]?.entity).to.equal('corvette_cycle_entity');
+        expect(catalog.warnings.some((warning) => warning.includes('recursive reference'))).to.equal(true);
+    });
+
+    it('reads a field supplied by a nested inline_script with outer parameters substituted', async () => {
+        const fixture = {
+            ...INLINE_SECTION_FIXTURES,
+            'common/section_templates/swnd_section_template.txt': [
+                'ship_section_template = {',
+                '\tkey = "NESTED_ONLY"',
+                '\tinline_script = { script = "ships/section_templates/outer_nested" Ship_Size = "corvette" Name = "nested" Slot = "bow" }',
+                '}',
+            ].join('\n'),
+            'common/inline_scripts/ships/section_templates/outer_nested.txt': [
+                'ship_size = $Ship_Size$_$Name$',
+                'entity = "$Ship_Size$_$Name$_entity"',
+                'inline_script = { script = "ships/section_templates/inner_nested" Slot = $Slot$ }',
+            ].join('\n'),
+            'common/inline_scripts/ships/section_templates/inner_nested.txt': [
+                'fits_on_slot = $Slot$',
+            ].join('\n'),
+        };
+
+        const catalog = await loadShipIconCatalog(new MemorySource(fixture));
+        expect(catalog.sectionsByShipSize.get('corvette_nested')).to.deep.equal([{
+            key: 'NESTED_ONLY',
+            shipSize: 'corvette_nested',
+            slot: 'bow',
+            entity: 'corvette_nested_entity',
+        }]);
+        expect(catalog.warnings).to.deep.equal([]);
     });
 });

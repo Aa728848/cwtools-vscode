@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.9.1] - 2026-12-19
+
+### 脚本诊断与稳定性 / Script Diagnostics & Stability
+
+- **[修复] 图形文化 fallback 链成环时启动验证内存失控（Prevent unbounded memory growth when graphical culture fallbacks contain cycles）**：
+  - 修复 Section、Component、Megastructure 图形资源验证对循环 fallback 的无限展开。遇到自身回退或多文化回环时只遍历每个唯一 fallback 一次，无环定义保持原有解析顺序；受影响的模组可正常完成启动验证，不再持续增长内存或卡在最后一个进度。
+  - English: [Fix] Section, component, and megastructure graphics validation now handles cyclic graphical-culture fallback chains. Self-referential or multi-culture loops are traversed once per distinct fallback instead of expanding indefinitely, while acyclic definitions keep their original resolution order, so affected mods complete startup validation without unbounded memory growth or stalling at the final progress step.
+
+- **[修复] 不再将脚本值调用中的动态参数名占位符误报为 CW999（Stop reporting unresolved script value parameter placeholders as CW999）**：
+  - 当脚本值调用的参数名是外层 `scripted_effect` / `scripted_trigger` 占位符（如 `$percent_type$`）时，不再将其当作未知字面参数名；字面拼错的参数名、畸形占位符和缺值诊断仍会报告。
+  - English: [Fix] A placeholder used as a script value call's parameter name, such as `$percent_type$` forwarded from the enclosing scripted effect or trigger, is no longer compared as an unknown literal parameter. Misspelled literal parameter names, malformed placeholders, and missing values are still reported.
+
 ## [3.9.0] - 2026-12-16
 
 ### 舰船顶部图标表 / Ship Top-Icon Sheets

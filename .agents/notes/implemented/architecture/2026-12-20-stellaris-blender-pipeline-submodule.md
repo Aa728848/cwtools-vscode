@@ -29,6 +29,6 @@ Stellaris 资产的贴图打包、材质重建、原生导出和暂存验收已�
 
 ## 独立发布与版本边界
 
-- 当前发布为 pdxflow 0.2.2：子仓库提交 `60fdc51` / annotated tag `v0.2.2`，见 [独立 GitHub Release](https://github.com/Aa728848/stellaris-blender-pipeline/releases/tag/v0.2.2)。双语首页采用居中标题、徽章和流程总览图；插件细节迁至独立中英文指南，流水线、注意事项、验收基线与更新日志统一页头与导航。AI Skill 按需加载安装、贴图/shader、模型/动画/定位器/蒙皮参考，明确检查与自动编辑的能力边界。父仓库仅更新 gitlink 固定该提交；不把 Python/Blender/ImageMagick 流程塞入 `cwtools-mcp` npm 包或 VSIX，扩展继续负责交互预览，pdxflow 负责外部确定性生产/验收。
+- 当前发布为 pdxflow 0.2.3：子仓库提交 `5b92ec6` / annotated tag `v0.2.3`，见 [独立 GitHub Release](https://github.com/Aa728848/stellaris-blender-pipeline/releases/tag/v0.2.3)。双语首页采用居中标题、徽章和流程总览图；插件细节迁至独立中英文指南，流水线、注意事项、验收基线与更新日志统一页头与导航。根 `AGENTS.md` 已公开跟踪，固化通道、shader、生成候选、动画/蒙皮、验证矩阵、独立发布顺序及文档样式。AI Skill 按需加载安装、贴图/shader、模型/动画/定位器/蒙皮参考，明确检查与自动编辑的能力边界。父仓库仅更新 gitlink 固定该提交；不把 Python/Blender/ImageMagick 流程塞入 `cwtools-mcp` npm 包或 VSIX，扩展继续负责交互预览，pdxflow 负责外部确定性生产/验收。
 - 通道语义以本机 Stellaris 4.6.2 原文 HLSL 核对：PBR 高光 `G²×0.4`、`A` raw glossiness、`B` 金属重映射；strict 默认拒绝未验证 shader，keep 保留其原材质。真实原版 additive/portrait/多材质蒙皮夹具与 Xyston 通道保真证据保存在子仓库的流水线文档和变更日志；仍未做游戏内观感验收，也未对真实生成模型艺术质量作认证。
 - 发布证据继续留在子仓库被忽略的本地目录；公开 Release 只指向可复现源码，不分发含第三方 mod 内容的验收 zip。

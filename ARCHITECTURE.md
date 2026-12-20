@@ -12,7 +12,7 @@ Version numbers are intentionally absent; root `package.json` and `release/packa
 
 ### Runtime overview
 
-The extension spans three runtime boundaries plus four independent submodules:
+The extension spans three runtime boundaries plus five independent submodules:
 
 ```mermaid
 flowchart LR
@@ -24,6 +24,7 @@ flowchart LR
     RULES["CWT rules\nsubmodules/cwtools-stellaris-config"]
     MCP["Standalone MCP server\nsubmodules/cwtools-mcp"]
     DSH["Native DSH plugin\nsubmodules/dsh-cwtool"]
+    PIPE["Blender asset pipeline\nsubmodules/stellaris-blender-pipeline"]
     EXT["External MCP / DSH client"]
 
     USER --> HOST
@@ -35,7 +36,10 @@ flowchart LR
     EXT <-->|"native DSH runtime"| DSH
     MCP -->|"extension bridge or standalone LSP"| LSP
     DSH -->|"active HTTP /cwtools/* or standalone LSP"| LSP
+    PIPE -.->|"headless reuse of preview parser"| WEB
 ```
+
+- `submodules/stellaris-blender-pipeline/` — independent GPL fork of the Blender `io_pdx_mesh` add-on with the `pdxflow` deterministic asset CLI. It performs Stellaris DDS conversion/channel packing, `.gfx/.asset` inspection and staged generation, isolated Blender material rebuild/export, and headless checks through the actual webview `parsePdxMesh`/`parsePdxAnim` implementations. It is an external tool dependency only: it is not imported by extension code, bundled into a webview, or shipped in the VSIX.
 
 The Extension Host is the trust boundary: it owns VS Code APIs, filesystem I/O, process startup, SecretStorage, commands, and Webview lifecycles. Webviews only render and emit intents. The F# server owns Paradox syntax, CWT rules, Shader compile-unit analysis, and game semantics.
 
@@ -214,7 +218,7 @@ flowchart TD
 
 ### 运行时概览
 
-扩展横跨三个运行边界与四个独立子模块：
+扩展横跨三个运行边界与五个独立子模块：
 
 ```mermaid
 flowchart LR
@@ -226,6 +230,7 @@ flowchart LR
     RULES["CWT 规则\nsubmodules/cwtools-stellaris-config"]
     MCP["独立 MCP 服务\nsubmodules/cwtools-mcp"]
     DSH["DSH 原生插件\nsubmodules/dsh-cwtool"]
+    PIPE["Blender 资产流水线\nsubmodules/stellaris-blender-pipeline"]
     EXT["外部 MCP / DSH 客户端"]
 
     USER --> HOST
@@ -237,7 +242,10 @@ flowchart LR
     EXT <-->|"DSH 原生运行时"| DSH
     MCP -->|"扩展桥接或独立 LSP"| LSP
     DSH -->|"活跃 HTTP /cwtools/* 或独立 LSP"| LSP
+    PIPE -.->|"无界面复用预览解析器"| WEB
 ```
+
+- `submodules/stellaris-blender-pipeline/`：独立的 GPL `io_pdx_mesh` Blender 插件分叉及确定性 `pdxflow` 资产 CLI，负责 Stellaris DDS 转换/通道打包、`.gfx/.asset` 盘点与暂存生成、隔离 Blender 材质重建/导出，并通过真实的 webview `parsePdxMesh`/`parsePdxAnim` 实现做无界面验收。它只是外部工具依赖：扩展代码不导入它，不进入任何 webview bundle，也不随 VSIX 发布。
 
 Extension Host 是信任边界：统一负责 VS Code API、文件 I/O、进程启动、SecretStorage、命令与 Webview 生命周期。Webview 仅负责渲染与交互意图提交。F# 服务端负责 Paradox 语法、CWT 规则、Shader 编译单元分析与游戏语义。
 

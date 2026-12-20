@@ -76,6 +76,7 @@ Use `npm run check:mcp-detection` for a read-only workspace-detection drift chec
 | `submodules/cwtools-stellaris-config/` | Stellaris CWT rule data |
 | `submodules/cwtools-mcp/` | Separately released MCP server packages (`cwtools-shared`, `cwtools-node`, `cwtools-mcp`) |
 | `submodules/dsh-cwtool/` | Separately released DeepSeek Harness native plugin (`dsh-cwtools`) |
+| `submodules/stellaris-blender-pipeline/` | Independent GPL Blender add-on fork and `pdxflow` asset-automation CLI; reuses the CWTools preview mesh/animation parser, but is not part of the extension build or VSIX |
 
 Each submodule has independent history and release cadence: commit and test inside the submodule first, then update the root pointer. Keep library code, rules data, and MCP releases in separate commits.
 
@@ -214,8 +215,9 @@ npm install
 | `submodules/cwtools-stellaris-config/` | Stellaris CWT 规则数据 |
 | `submodules/cwtools-mcp/` | 独立发布的 MCP 服务包（`cwtools-shared`、`cwtools-node`、`cwtools-mcp`） |
 | `submodules/dsh-cwtool/` | 独立发布的 DeepSeek Harness 原生插件（`dsh-cwtools`） |
+| `submodules/stellaris-blender-pipeline/` | 独立的 GPL Blender 插件分叉与 `pdxflow` 资产自动化 CLI；复用 CWTools 预览网格/动画解析器，但不属于扩展构建或 VSIX |
 
-四个子模块拥有独立历史与发布周期：先在子模块内测试并提交，再更新根仓库指针；库代码、规则数据、MCP 与 DSH 发布不要混在同一个提交中。
+五个子模块拥有独立历史与发布周期：先在子模块内测试并提交，再更新根仓库指针；库代码、规则数据、MCP、DSH 发布与 Blender 资产工具不要混在同一个提交中。首次拉取后，该 Python/Blender 子模块的环境、测试和 CLI 用法见其 `docs/pipeline.md`。
 
 ### 编码要求
 

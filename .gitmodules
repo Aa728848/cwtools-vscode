@@ -10,3 +10,6 @@
 [submodule "submodules/dsh-cwtool"]
 	path = submodules/dsh-cwtool
 	url = https://github.com/Aa728848/dsh-cwtool.git
+[submodule "submodules/stellaris-blender-pipeline"]
+	path = submodules/stellaris-blender-pipeline
+	url = https://github.com/Aa728848/stellaris-blender-pipeline.git

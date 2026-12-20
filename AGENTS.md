@@ -36,6 +36,7 @@ Commit and test inside a submodule before bumping the root pointer; never mix li
 - `submodules/cwtools-stellaris-config/`: Stellaris CWT rules content.
 - `submodules/cwtools-mcp/`: standalone MCP packages (`cwtools-shared`, `cwtools-node`, `cwtools-mcp`). Build `cwtools-node` (its `prebuild` also builds `cwtools-shared`) before compiling on a fresh checkout; the VSIX does not bundle the MCP server.
 - `submodules/dsh-cwtool/`: standalone DeepSeek Harness native plugin (`dsh-cwtools`, depends on exact published `cwtools-shared` and `cwtools-node` versions).
+- `submodules/stellaris-blender-pipeline/`: independent GPL Blender add-on fork plus the `pdxflow` CLI for Stellaris model/texture qualification, scripted material rebuild, native export, staging and headless CWTools preview-parser checks. It consumes `client/webview/pdxMeshParser.ts` but is not bundled into the extension or VSIX; run its Python/Blender tests inside that submodule, then bump the root pointer.
 
 ## Subsystem Constraints
 

@@ -26,3 +26,9 @@ Stellaris 资产的贴图打包、材质重建、原生导出和暂存验收已�
 - 父仓库克隆加 `--recurse-submodules` 可以得到与父提交固定的 Blender 流水线版本；该子模块不参与 `npm run verify` 的 TypeScript/F# 主构建，需在自身目录单独运行 Python 与 Blender 验证。
 - 父子修改必须分提交：先提交并推送子仓库，再更新父仓库 gitlink；移动后已用子仓库主机测试与实际 CWTools 解析命令复核相对路径复用。
 - 子模块公开意味着本地文档中记录的绝对示例路径是环境提示，不应当作可移植配置；可移植入口是环境变量和 CLI 参数。
+
+## 独立发布与版本边界
+
+- 当前发布为 pdxflow 0.2.0：子仓库提交 `c947668` / annotated tag `v0.2.0`，见 [独立 GitHub Release](https://github.com/Aa728848/stellaris-blender-pipeline/releases/tag/v0.2.0)。父仓库仅更新 gitlink 固定该提交；不把 Python/Blender/ImageMagick 流程塞入 `cwtools-mcp` npm 包或 VSIX，扩展继续负责交互预览，pdxflow 负责外部确定性生产/验收。
+- 通道语义以本机 Stellaris 4.6.2 原文 HLSL 核对：PBR 高光 `G²×0.4`、`A` raw glossiness、`B` 金属重映射；strict 默认拒绝未验证 shader，keep 保留其原材质。真实原版 additive/portrait/多材质蒙皮夹具与 Xyston 通道保真证据保存在子仓库的流水线文档和变更日志；仍未做游戏内观感验收，也未对真实生成模型艺术质量作认证。
+- 发布证据继续留在子仓库被忽略的本地目录；公开 Release 只指向可复现源码，不分发含第三方 mod 内容的验收 zip。

@@ -40,7 +40,7 @@ export class ShipAssemblyQueue<T> {
 
     constructor(
         private readonly plan: readonly ShipAssemblyNode[],
-        private readonly limit = 256,
+        private readonly limit = Math.max(256, plan.length),
     ) {
         this.nodes = new Map(plan.map(node => [node.model.id, node]));
     }

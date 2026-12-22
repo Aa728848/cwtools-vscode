@@ -1,5 +1,27 @@
 # Changelog
 
+## [3.9.2] - 2026-12-22
+
+### 实体与模型预览 / Entity & Model Previews
+
+- **[修复] 跨目录解析舰船 mesh 内嵌材质贴图（Resolve embedded mesh textures across model folders）**：
+  - Entity Preview 现在会为 `gfx/models` 下的贴图建立跨目录文件名索引。仅保存裸文件名的内嵌漫反射、法线与高光贴图可以加载其他模型目录中的文件，例如 `Impellor` 船体可从兄弟目录 `Compellor/sourceimages` 取得主体材质，无需修改或复制模组资源。
+  - 模型自身目录的贴图与较高优先级搜索根优先，同名项采用稳定排序选择，不会覆盖本地光圈贴图，也不会让原版根反向遮蔽 Mod 贴图。
+  - English: [Fix] Entity Preview now indexes bare texture filenames across `gfx/models`, allowing mesh-embedded diffuse, normal, and specular references to load textures kept in another model folder. For example, Impellor now finds its hull materials under the sibling `Compellor/sourceimages` tree without editing or copying mod files. Mesh-local textures and higher-priority search roots take precedence, with deterministic resolution for same-name files.
+
+### 舰船设计工作台 / Ship Design Workbench
+
+- **[修复] 大型设计不再因默认装配队列容量丢失部件（Stop dropping components beyond 256 in large ship designs）**：
+  - 舰船设计预览在异步网格资源乱序到达时，装配队列的默认容量现在随当前视图的计划节点数增长，并至少保留 256 个位置。包含超过 256 个组件的设计不会再把等待父节点的合法资源判定为队列已满并丢弃，所有部件都能完成挂载；调用方显式指定的容量限制保持不变。
+  - English: [Fix] The ship design preview's asynchronous assembly queue now defaults to at least 256 slots or the number of nodes in the current view, whichever is larger. Large designs with more than 256 components no longer treat valid out-of-order assets waiting for an ancestor as overflow and drop them, so every component can attach. Explicit capacity limits supplied by callers are unchanged.
+
+### 开发与配套工具 / Development & Companion Tooling
+
+- **[维护] 固定 Stellaris Blender 资产流水线与 DSH 原生插件版本（Pin the Stellaris Blender asset pipeline and DSH native plugin revisions）**：
+  - 仓库新增独立的 `stellaris-blender-pipeline` 子模块并固定到 `pdxflow 0.3.3`，用于模型与贴图检验、材质重建、原生导出和暂存验收；它是配套开发工具，不随扩展 VSIX 打包。
+  - 随仓库跟踪的 DSH 原生插件子模块更新到 `dsh-cwtools 0.5.0`，跟进 DSH 0.3.0-rc.4；本项仅同步子模块指针，不改变 VS Code 扩展的运行时依赖。
+  - English: [Maintenance] Added the independent `stellaris-blender-pipeline` submodule pinned to `pdxflow 0.3.3` for model and texture qualification, material rebuilding, native export, and staging checks; it is companion development tooling and is not bundled into the extension VSIX. Updated the tracked DSH native plugin submodule to `dsh-cwtools 0.5.0` for DSH 0.3.0-rc.4 compatibility; this only advances submodule pointers and does not change the VS Code extension's runtime dependencies.
+
 ## [3.9.1] - 2026-12-19
 
 ### 脚本诊断与稳定性 / Script Diagnostics & Stability

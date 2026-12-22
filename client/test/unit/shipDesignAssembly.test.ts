@@ -114,6 +114,30 @@ describe('ship design assembly', () => {
         expect(queue.complete).to.equal(true);
     });
 
+    it('queues more than 256 out-of-order components by default without dropping them', () => {
+        const components = Array.from({ length: 400 }, (_, index) => ({
+            id: 'weapon-' + index,
+            kind: 'component' as const,
+            parentId: 'bow',
+            locatorName: 'turret_' + index,
+            warnings: [],
+        }));
+        const plan = planShipAssembly([...components, section, root]);
+        const queue = new ShipAssemblyQueue<string>(plan);
+        const applied: string[] = [];
+        const drain = (): void => queue.drain((node, asset) => applied.push(node.model.id + ':' + asset));
+        for (const item of components) {
+            expect(queue.enqueue(item.id, 'ok')).to.equal('queued');
+        }
+        drain();
+        expect(queue.pendingAssets().size).to.equal(400);
+        expect(queue.enqueue(section.id, 's')).to.equal('queued');
+        expect(queue.enqueue(root.id, 'r')).to.equal('queued');
+        drain();
+        expect(applied.length).to.equal(402);
+        expect(queue.complete).to.equal(true);
+    });
+
     it('does not read the 2D slot position or rotation to mount a component', () => {
         const componentWithLayout = { ...component, position: { x: 100, y: -200, rotation: 270 } };
         const planned = planShipAssembly([componentWithLayout, root, section]);

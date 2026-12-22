@@ -24,6 +24,12 @@ import { resolveCaseInsensitivePath } from './fsCaseInsensitive';
 import { isPathInsideOrEqual } from './pathScope';
 import { resolveNamedParticleResources } from './particleResourceResolver';
 import { normalizedPdxMeshAnchorNames } from './pdxMeshAnchors';
+import {
+    claimedTextureKeys,
+    mergeTextureBasenames,
+    recordTextureBasename,
+    type TextureBasenameBinding,
+} from './entityTextureIndex';
 import { loadEnvironmentPresets } from './worldgfxPresets';
 import {
     fields,
@@ -2113,13 +2119,20 @@ export class EntityPanel {
      * so the webview can resolve mesh-embedded material texture references.
      */
     private async _buildTextureMap(textureMap: Record<string, string>, searchRoots: string[]) {
-        // Scan gfx/models directories for .dds textures, limited to avoid perf issues
+        // Scan gfx/models directories for textures, limited to avoid perf issues.
+        // Mesh-embedded materials use bare basenames, which may live under another
+        // model's folder (for example Compellor/sourceimages for Impellor meshes).
         const maxTextures = 2000;
         let count = 0;
+        const claimed = claimedTextureKeys(textureMap);
         for (const root of searchRoots) {
             const modelsDir = path.join(root, 'gfx', 'models');
             try { await fs.promises.access(modelsDir); } catch { continue; }
-            await this._scanTextures(root, modelsDir, textureMap, maxTextures, () => count++, () => count);
+            const basenames = new Map<string, TextureBasenameBinding>();
+            await this._scanTextures(root, modelsDir, textureMap, basenames, maxTextures, () => count++, () => count);
+            // Mod roots are searched before vanilla roots, and local mesh-directory
+            // aliases were registered first; neither may be shadowed by this root.
+            mergeTextureBasenames(textureMap, basenames, claimed);
         }
     }
 
@@ -2127,6 +2140,7 @@ export class EntityPanel {
         rootDir: string,
         dir: string,
         textureMap: Record<string, string>,
+        basenames: Map<string, TextureBasenameBinding>,
         maxTextures: number,
         increment: () => void,
         getCount: () => number,
@@ -2134,14 +2148,22 @@ export class EntityPanel {
         if (getCount() >= maxTextures) return;
         try {
             const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+            entries.sort((a, b) => {
+                const left = a.name.toLowerCase();
+                const right = b.name.toLowerCase();
+                if (left !== right) return left < right ? -1 : 1;
+                return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+            });
             for (const entry of entries) {
                 if (getCount() >= maxTextures) break;
                 const full = path.join(dir, entry.name);
                 if (entry.isDirectory()) {
-                    await this._scanTextures(rootDir, full, textureMap, maxTextures, increment, getCount);
+                    await this._scanTextures(rootDir, full, textureMap, basenames, maxTextures, increment, getCount);
                 } else if (/\.(dds|png|tga)$/i.test(entry.name)) {
                     const relPath = path.relative(rootDir, full).replace(/\\/g, '/');
-                    textureMap[relPath] = this._panel.webview.asWebviewUri(vscode.Uri.file(full)).toString();
+                    const uri = this._panel.webview.asWebviewUri(vscode.Uri.file(full)).toString();
+                    textureMap[relPath] = uri;
+                    recordTextureBasename(basenames, entry.name, uri);
                     increment();
                 }
             }

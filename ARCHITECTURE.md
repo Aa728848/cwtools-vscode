@@ -59,7 +59,7 @@ The Extension Host is the trust boundary: it owns VS Code APIs, filesystem I/O, 
 | Vanilla comparison & Workshop | `vanillaCompare.ts`, `workshopPanel.ts`, `workshopIgnore.ts` |
 | MCP and IDE host services | `client/extension/mcp/`, `ideTools.ts`, `guiEvidence.ts` |
 
-Host code validates all Webview messages and external payloads at the boundary before executing operations. Path containment checks must use `pathScope.ts` (and `cwtools-shared/src/safety/paths.ts` plus nearest-existing-ancestor `realpathSync` in `cwtools-node` for symlink/junction escape rejection) rather than ad-hoc prefix matching. `webviewHtml.ts` centralizes `crypto.randomBytes(16)` CSP nonces and HTML escaping for panel shells.
+Host code validates all Webview messages and external payloads at the boundary before executing operations. `pathScope.ts` holds pure path primitives. Shared MCP/Node read-path policy lives in `cwtools-shared/src/safety/paths.ts` and `cwtools-node`, including nearest-existing-ancestor `realpathSync` rejection of symlink/junction escapes. Path containment checks must use those existing layers rather than ad-hoc prefix matching. `webviewHtml.ts` centralizes `crypto.randomBytes(16)` CSP nonces and HTML escaping for panel shells.
 
 **Cross-layer path casing convention**:
 - **F# server (`src/LSP/`, `src/Main/`)**: internal comparison/cache keys fold to uppercase (`ToUpperInvariant()`, see `PathIdentity.normalizePath`), matching upstream CWTools.
@@ -121,7 +121,7 @@ The F# / .NET 10 server splits into:
 
 **Source ranges and CWB/CWV v3 cache envelope**:
 - `Position.range` occupies an exact **16 bytes** (`Unsafe.SizeOf<range>() = 16`) via zero-cross-word 128-bit bitfields (reclaiming former struct alignment padding: 22-bit `StartLine`, 21-bit `StartColumn`/`EndColumn`, 31-bit `FileIndex` with saturating clamps, 22-bit `Height`, 1-bit `IsSynthetic`). `Equals` and `GetHashCode` cover full `(codeLo, codeHi)`.
-- `CWTools.Serializer.currentCacheFormatVersion` (`3`) is the single source of truth shared with `src/Main/Program.fs` (`vanillaCacheSchemaVersion`). Serialized `.cwb`/`.cwv` files start with an 8-byte header (`"CWB\0"` / `"CWV\0"` + uint32 LE version); legacy headerless or mismatched caches throw `InvalidDataException`, remove stale `.meta.json`, and rebuild automatically on startup. `ConcurrentDictionary<string, StringTokens>` deserialization explicitly restores `StringComparer.Ordinal`. See [the performance, simplification, and CWB v3 Agent Note](.agents/notes/implemented/simplification/2026-12-07-moonshot-perf-simplify-pbt-invariants.md).
+- `CWTools.Serializer.currentCacheFormatVersion` (`3`) is the single source of truth shared with `src/Main/Program.fs` (`vanillaCacheSchemaVersion`). Serialized `.cwb`/`.cwv` files start with an 8-byte header (`"CWB\0"` / `"CWV\0"` + uint32 LE version); legacy headerless or mismatched caches throw `InvalidDataException`, remove stale `.meta.json`, and rebuild automatically on startup. `ConcurrentDictionary<string, StringTokens>` deserialization explicitly restores `StringComparer.Ordinal`. Do not mark `Position.maxLine`, `Position.maxColumn`, or `Position.maxFileIndex` as `[<Literal>]`; that triggers FS3190 in `src/Main/Program.fs`. See [the performance, simplification, and CWB v3 Agent Note](.agents/notes/implemented/simplification/2026-12-07-moonshot-perf-simplify-pbt-invariants.md).
 
 ```mermaid
 flowchart LR
@@ -136,7 +136,7 @@ flowchart LR
 **Concurrency and locking**:
 - Read requests run concurrently while model mutations require exclusive access via `gameStateLock`.
 - `gameStateLock` is writer-preferring: a parked waiting writer blocks all incoming readers. Because batch validation holds read locks for seconds, deferrable background writers must acquire via `tryEnterGameStateWriteLock` (bounded polling) and yield pending work to the next cycle on contention; write-lock hold times must stay bounded.
-- Incremental scripted-type refresh (currently implemented for Stellaris) must retain a guarded full-refresh fallback and match full-rebuild semantics.
+- Incremental scripted-type refresh (currently implemented for Stellaris) must retain a guarded full-refresh fallback and match full-rebuild semantics. Changes span `src/Main/Program.fs` and `submodules/cwtools/`; commit each repository separately and compare incremental results against a full refresh.
 
 ### CWT document pipeline
 
@@ -172,7 +172,7 @@ Project knowledge watchers call the shared `initialize_project` implementation d
 - `cwtools-node` — Node host services (realpath-contained filesystem, LSP process, revalidation, project detection; no MCP SDK dependency).
 - `cwtools-mcp` — MCP transport wiring and root package re-exports (`export * from 'cwtools-node'`).
 
-Both Bridge mode (connecting to an active VS Code Extension Host manifest) and Standalone mode (spawning its own LSP) enforce the same capability gate: unsupported or ambiguous workspaces expose no tools/resources and spawn no LSP; CWT-only workspaces expose only CWT-capable tools. Whitelisted domain-write and initialization tools are enabled by default in MCP; DSH keeps every write explicitly opt-in. Tools requiring unavailable IDE capabilities are not disclosed.
+Both Bridge mode (connecting to an active VS Code Extension Host manifest) and Standalone mode (spawning its own LSP) enforce the same capability gate: unsupported or ambiguous workspaces expose no tools/resources and spawn no LSP; CWT-only workspaces expose only CWT-capable tools. Whitelisted domain-write and initialization tools are enabled by default in MCP; non-whitelisted writes are rejected. DSH keeps every write explicitly opt-in. Tools requiring unavailable IDE capabilities are not disclosed.
 
 The internal `cwtools.ai.getHostCapabilities` handshake verifies `{ protocolVersion, serverVersion, commands }` before model load; incompatible hosts fail explicitly with `backend_incompatible`. For non-MCP consumers, the extension also exposes bearer-authenticated `/cwtools/healthz` and `/cwtools/rpc` forwarding only allowlisted semantic commands, navigation/document LSP methods, and explicitly named IDE operations.
 
@@ -265,7 +265,7 @@ Extension Host 是信任边界：统一负责 VS Code API、文件 I/O、进程�
 | 原版对比与创意工坊 | `vanillaCompare.ts`、`workshopPanel.ts`、`workshopIgnore.ts` |
 | MCP 与 IDE 宿主服务 | `client/extension/mcp/`、`ideTools.ts`、`guiEvidence.ts` |
 
-宿主代码在边界处校验所有 Webview 消息与外部 payload 后再执行操作。路径包含判断统一使用 `pathScope.ts`（MCP/Node 读取策略位于 `cwtools-shared/src/safety/paths.ts` 与 `cwtools-node`，含最近存在祖先 `realpathSync` 的 symlink/junction 逃逸拒止），不要手写前缀比对。`webviewHtml.ts` 统一提供面板壳层的 `crypto.randomBytes(16)` CSP nonce 与 HTML 转义。
+宿主代码在边界处校验所有 Webview 消息与外部 payload 后再执行操作。`pathScope.ts` 仅存放纯路径原语；MCP/Node 读取策略位于 `cwtools-shared/src/safety/paths.ts` 与 `cwtools-node`（含最近存在祖先 `realpathSync` 的 symlink/junction 逃逸拒止）。路径包含判断统一使用这些现有分层，不要手写前缀比对。`webviewHtml.ts` 统一提供面板壳层的 `crypto.randomBytes(16)` CSP nonce 与 HTML 转义。
 
 **跨层路径大小写约定**：
 - **F# 服务端（`src/LSP/`、`src/Main/`）**：内部比较与缓存键统一折叠为大写（`ToUpperInvariant()`，见 `PathIdentity.normalizePath`），遵循上游 CWTools 约定。
@@ -327,7 +327,7 @@ F# / .NET 10 服务端分为三层：
 
 **源码定位与 CWB/CWV v3 缓存信封**：
 - `Position.range` 复用原结构体对齐空隙，严格保持 **16 字节**（`Unsafe.SizeOf<range>() = 16`），采用零跨字 128-bit 位域布局（`StartLine` 22b、`StartColumn`/`EndColumn` 各 21b、`FileIndex` 31b 饱和截断、`Height` 22b、`IsSynthetic` 1b）；`Equals` 与 `GetHashCode` 覆盖完整 `(codeLo, codeHi)`。
-- `CWTools.Serializer.currentCacheFormatVersion`（`3`）是唯一事实来源，由 `src/Main/Program.fs`（`vanillaCacheSchemaVersion`）直接引用。`.cwb`/`.cwv` 文件带 8 字节显式头（`"CWB\0"` / `"CWV\0"` + uint32 LE 版本号）；旧版无头或错版缓存抛 `InvalidDataException`，自动清理 `.meta.json` 并在启动时平滑重建。`ConcurrentDictionary<string, StringTokens>` 反序列化显式恢复 `StringComparer.Ordinal`。详见 [性能优化、精简与 CWB v3 Agent Note](.agents/notes/implemented/simplification/2026-12-07-moonshot-perf-simplify-pbt-invariants.md)。
+- `CWTools.Serializer.currentCacheFormatVersion`（`3`）是唯一事实来源，由 `src/Main/Program.fs`（`vanillaCacheSchemaVersion`）直接引用。`.cwb`/`.cwv` 文件带 8 字节显式头（`"CWB\0"` / `"CWV\0"` + uint32 LE 版本号）；旧版无头或错版缓存抛 `InvalidDataException`，自动清理 `.meta.json` 并在启动时平滑重建。`ConcurrentDictionary<string, StringTokens>` 反序列化显式恢复 `StringComparer.Ordinal`。不要把 `Position.maxLine`、`Position.maxColumn` 或 `Position.maxFileIndex` 标记为 `[<Literal>]`，否则会在 `src/Main/Program.fs` 触发 FS3190。详见 [性能优化、精简与 CWB v3 Agent Note](.agents/notes/implemented/simplification/2026-12-07-moonshot-perf-simplify-pbt-invariants.md)。
 
 ```mermaid
 flowchart LR
@@ -342,7 +342,7 @@ flowchart LR
 **并发与锁约束**：
 - 只读请求可并发执行，模型变更需通过 `gameStateLock` 独占协调。
 - `gameStateLock` 为写者优先锁：一旦有写者挂起等待，后续所有读者都会阻塞。因批量校验会连续持读锁数秒，可延迟后台写任务必须使用 `tryEnterGameStateWriteLock`（有界轮询），争用时保留待处理状态留待下周期；进入写锁后的持有时间必须有界。
-- scripted type 增量刷新（当前仅 Stellaris 实现）必须保留受保护的全量刷新兜底，并与全量重建结果一致。
+- scripted type 增量刷新（当前仅 Stellaris 实现）必须保留受保护的全量刷新兜底，并与全量重建结果一致。改动横跨 `src/Main/Program.fs` 与 `submodules/cwtools/`，两个仓库须分别提交，并用全量刷新对照增量结果。
 
 ### CWT 文档管线
 
@@ -378,7 +378,7 @@ flowchart LR
 - `cwtools-node` — Node 宿主服务（带 realpath 包含校验的文件系统、LSP 进程、复验、项目探测，不依赖 MCP SDK）。
 - `cwtools-mcp` — MCP 传输层接线与包根重导出（`export * from 'cwtools-node'`）。
 
-Bridge 模式（复用已运行的 VS Code 扩展清单）与 Standalone 模式（自启 LSP）执行统一能力门禁：非支持或歧义工作区不暴露任何工具/资源且不启动 LSP；CWT-only 仅暴露 CWT 能力工具。白名单领域写入与初始化工具在 MCP 默认启用；DSH 的每项写入仍需显式授权。需要不存在 IDE 能力的工具不予披露。
+Bridge 模式（复用已运行的 VS Code 扩展清单）与 Standalone 模式（自启 LSP）执行统一能力门禁：非支持或歧义工作区不暴露任何工具/资源且不启动 LSP；CWT-only 仅暴露 CWT 能力工具。白名单领域写入与初始化工具在 MCP 默认启用，非白名单写入一律拒绝；DSH 的每项写入仍需显式授权。需要不存在 IDE 能力的工具不予披露。
 
 内部握手 `cwtools.ai.getHostCapabilities` 在游戏模型加载前校验 `{ protocolVersion, serverVersion, commands }`；不兼容宿主明确返回 `backend_incompatible`。面向非 MCP 消费者，扩展另在清单旁提供 bearer 认证的 `/cwtools/healthz` 与 `/cwtools/rpc`，仅转发白名单语义命令、导航/文档 LSP 方法及明确点名的 IDE 操作。
 

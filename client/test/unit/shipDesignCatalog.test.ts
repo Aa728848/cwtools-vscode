@@ -249,6 +249,88 @@ describe('ship design catalog and slots', () => {
         expect(tiers.get('small_shield_1')).to.equal(1);
     });
 
+    it('resolves weapon tags and turret entities from inline_script templates and prefers standard weapon types', async () => {
+        const inlineFiles: Record<string, string> = {
+            ...FILES,
+            'common/section_templates/inline_xl.txt': [
+                'ship_section_template = {',
+                ' key = INLINE_XL_BOW',
+                ' ship_size = corvette',
+                ' fits_on_slot = mid',
+                ' entity = corvette_mid_entity',
+                ' should_draw_components = yes',
+                ' component_slot = { name = EXTRA_LARGE_GUN_01 template = inline_xl_turret locatorname = L01 }',
+                ' component_slot = { name = EXTRA_LARGE_GUN_02 template = custom_tag_turret locatorname = L02 }',
+                '}',
+            ].join('\n'),
+            'common/component_slot_templates/inline_xl.txt': [
+                'inline_xl_turret = {',
+                ' size = extra_large',
+                ' component = weapon',
+                ' entities = { weapon_type_energy = inline_turret_entity }',
+                '}',
+                'custom_tag_turret = {',
+                ' size = extra_large',
+                ' component = weapon',
+                ' entities = { weapon_type_custom_scale = custom_turret_entity }',
+                '}',
+            ].join('\n'),
+            'common/inline_scripts/ed/nested_tag.txt': 'tags = { weapon_type_nested_energy }',
+            'common/inline_scripts/ed/superlazer.txt': [
+                'key = $KEY$',
+                'size = $SIZE$',
+                'component_set = $SET$',
+                'power = -100',
+                'inline_script = { script = ed/nested_tag }',
+                'tags = { weapon_type_custom_scale $SLOT$_slot weapon_type_energy }',
+            ].join('\n'),
+            'common/component_templates/inline_xl.txt': [
+                'weapon_component_template = {',
+                ' inline_script = { script = ed/superlazer KEY = "INLINE_RAY_XL" SIZE = extra_large SET = INLINE_RAY_XL SLOT = x }',
+                ' hidden = yes',
+                '}',
+            ].join('\n'),
+            'gfx/models/ships/inline_xl.asset': [
+                'entity = { name = inline_turret_entity pdxmesh = inline_turret_mesh }',
+                'entity = { name = custom_turret_entity pdxmesh = custom_turret_mesh }',
+            ].join('\n'),
+            'gfx/models/ships/inline_xl.gfx': [
+                'pdxmesh = { name = inline_turret_mesh file = "gfx/models/ships/inline_turret.mesh" }',
+                'pdxmesh = { name = custom_turret_mesh file = "gfx/models/ships/custom_turret.mesh" }',
+            ].join('\n'),
+        };
+        const catalog = await loadShipDesignCatalog(new MemorySource(inlineFiles, ['gfx/models/ships/humanoid_01']));
+        const ray = lookupShipDesignComponent(catalog, 'INLINE_RAY_XL');
+        expect(ray?.weaponType).to.equal('weapon_type_energy');
+        expect(ray?.tags).to.deep.equal([
+            'weapon_type_custom_scale',
+            'x_slot',
+            'weapon_type_energy',
+            'weapon_type_nested_energy',
+        ]);
+
+        const design = parseShipDesignDocument([
+            'ship_design = {',
+            ' name = INLINE_TEST',
+            ' ship_size = corvette',
+            ' graphical_culture = humanoid_01',
+            ' section = {',
+            '  template = INLINE_XL_BOW',
+            '  slot = mid',
+            '  component = { slot = EXTRA_LARGE_GUN_01 template = INLINE_RAY_XL }',
+            '  component = { slot = EXTRA_LARGE_GUN_02 template = INLINE_RAY_XL }',
+            ' }',
+            '}',
+        ].join('\n')).designs[0];
+        if (!design) throw new Error('fixture design missing');
+        const view = buildShipDesignView(catalog, design);
+        const turrets = view.model.filter(node => node.kind === 'component');
+        expect(turrets.map(node => ({ locator: node.locatorName, entity: node.entityName, mesh: node.meshFile }))).to.deep.equal([
+            { locator: 'L01', entity: 'inline_turret_entity', mesh: 'gfx/models/ships/inline_turret.mesh' },
+            { locator: 'L02', entity: 'custom_turret_entity', mesh: 'gfx/models/ships/custom_turret.mesh' },
+        ]);
+    });
+
     it('returns incompatibility reasons when all candidates are requested', async () => {
         const catalog = await loadShipDesignCatalog(new MemorySource(FILES, ['gfx/models/ships/humanoid_01']));
         const design = parseShipDesignDocument(DESIGN_SOURCE).designs[0];

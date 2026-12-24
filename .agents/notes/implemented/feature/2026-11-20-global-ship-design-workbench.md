@@ -76,6 +76,8 @@ Host 资源加载支持默认 state、材质覆盖、纹理、scale 与递归 at
 
 `common/inline_scripts` 先建立 `InlineScriptTemplate` 注册表，`extractTargetingFields` 提供模板块调用，`expandInlineScriptFields` 回填参数化 key。另建通用原始字段映射，因为索敌专用注册表不保留 icon/size，并且通用 tokenizer 会略去 `$`；原始行解析只收顶层标量，保留 `$param$` 和 `@[...]` 原文，再复用 `resolveInlineText` 与 `evaluateInlineExpression`。顶层显式 key/size/icon/power 始终优先，无法收敛的表达式进入目录警告。
 
+`inline_script` 同时参与武器标签与炮塔实体解析。`definitions.ts` 从原始脚本的顶层 `tags = { ... }` 收集标签，按调用参数展开 `$param$`，并沿模板的嵌套调用递归合并；递归受深度上限与活动调用链环检测约束，未解析的占位符不会进入标签。组件保留显式 `tags` 与 inline 标签（大小写不敏感去重），`weaponType` 优先选择标准的 `weapon_type_energy`、`weapon_type_kinetic` 或 `weapon_type_explosive`，其次才取首个其他 `weapon_type_*`。`slots.ts` 先按 `weaponType` 查区段模板实体，未命中时按组件 `tags` 的顺序回退匹配，因此只声明自定义 `weapon_type_*` 的 inline 武器也能解析到炮塔实体的 mesh。
+
 区段按列从左到右排列，列内按 5 个组件分组换行，避免把 14 个组件压成一长行，也避免把区段按上下行堆叠。该分组只改变展示，槽位 ID、候选与写回顺序不变。
 
 真实 Kuat Mod 验证中，`ED_HEAVY_TURBO_3_B` 从 `KEY = "ED_HEAVY_TURBO_3_B"`、`SIZE = large`、`ICON = "GFX_ship_part_sws_quad_turbolaser_green_05"`、`SET = "ED_HEAVY_TURBO_3_B"`、`MULT = 8` 展开为 size=large、componentSet=ED_HEAVY_TURBO_3_B、power=-24；未知组件与尺寸不兼容诊断均为空。

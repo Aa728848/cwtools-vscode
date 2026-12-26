@@ -1,0 +1,126 @@
+---
+name: stellaris-inline-script-templating
+description: >-
+  Stellaris `inline_script` 模板化重构、分层整理与校验工程规范。用于为 mod 批量抽离或整合 `common/inline_scripts/` 模板、判断是否值得模板化、用主模板与 `*_yes`/`*_no` 空占位子模板模拟可选参数、按 `sub/` 目录分层、控制嵌套栈深 ≤ 4 层（严守 ≤ 5 层上限）、避免引号内参数与列表/小代码块内嵌套、消除自引用与循环依赖，以及通过递归展开 AST 等价校验保障重构零行为漂移。
+allowed-tools: read_file, write_file, edit_file, run_command, query_cwt_schema, query_rules, get_diagnostics
+capability-domain: paradox
+---
+
+# Stellaris `inline_script` 模板化与整理规范
+
+本技能沉淀自大型 Stellaris mod 的全量 `inline_script` 重构实战经验，适用于任何涉及新建、合并、参数化、分层整理或审查 `common/inline_scripts/` 的任务。
+
+> **核心原则**：模板化的目标是**整合共性、留出未来维护与调平衡的修改空间、保持零行为漂移**，而不是把小块或固定内容硬拆成碎文件。
+
+---
+
+## 1. 适用边界：先做减法再抽模板
+
+| 决策 | 典型场景 | 原因 |
+| :--- | :--- | :--- |
+| **推荐模板化** | 大段重复的通用骨架（`ship_sizes` 公共属性/修正/建造条件、`megastructures` 多阶段建筑与选址、`decisions` 同构改造决议、`situations` 同构局势与方案、`global_ship_designs` 必备核心组件、`technology` 解锁门禁与成组科技、`buildings` 同构产出建筑组） | 改一处即可同步大批实例，收益显著 |
+| **保持直写（不要模板化）** | 仅 1–7 行且内容固定写死的小块（如 `country_types` 的 `faction`/`modules`、`button_effects` 的 `allow = { hidden_trigger = { always = yes } }`、`special_projects` 的 4 行 `requirements`、单行 `has_global_flag`、`building_sets`） | 抽模板反而增加跳转与误改其他条目的风险 |
+| **保持直写（已有变量）** | 已经使用 `@变量` 管理的单行资源造价（如 `alloys = @kuat_section_cost`） | 套一层 `inline_script` 纯属多余 |
+| **严禁过度拆分** | 为每艘船/每个建筑单独建一个 `kuat_design_*.txt` 等“一物一文件”碎片 | 徒增文件数量，违背整合初衷 |
+| **少数异构特例保持直写** | 同类文件中仅 1–2 个且含大量独有字段/修正/事件链的条目（如带独特修正的建筑、独立事件链 `approach`、含额外 `ship_armor_add` 的个别舰船 `modifier`） | 硬合会迫使其他调用处填大量无意义的 `none` 假参数 |
+
+---
+
+## 2. 模板架构设计
+
+### 2.1 参数化与默认值的划分
+- **共享默认值**留在模板内（例如全体舰船共用的再生率、基础隐身、初始经验、统一生态城改造造价），未来全局调平衡只需改 1 处。
+- **实例差异值**参数化为 `$PARAM$`，避免起 `*_19`、`*_100`、`*_5_5`、`*_2_10` 这类写死数值的模板名。
+- 若多处结构完全相同但只有少数数值/名称/作用域/背景色不同，合并为 1 个参数化模板。
+
+### 2.2 用“主模板 + 开关/类型子模板”模拟可选参数
+Clausewitz `inline_script` 只做纯文本 `$PARAM$` 替换，**不支持**默认参数、`for` 循环或条件分支。可选块的惯用实现是动态路径拼接配合空占位文件：
+
+```pdx
+# 主模板
+inline_script = {
+	script = decisions/sub/kuat_decision_eternal_city_effect_$TYPE$
+	DISTRICT3 = $DISTRICT3$
+}
+
+# 可选开关：_no.txt 为空文件，_yes.txt 输出完整块
+inline_script = {
+	script = buildings/sub/kuat_building_auto_icon_$HAS_ICON$
+	ICON = $ICON$
+}
+```
+
+- 尽量保持每个调用处只传真正需要的参数；若同族主模板强行合并会引入 7–8 个无意义的 `none` 假参数，应保留各自清晰的主模板。
+- 对于同文件内成组且完全对称的顶层定义（如 AI / 玩家各自 7 个自动产出建筑、巨舰的 1–8 阶段），可提供**顶层整块模板**（`$NAME$ = { ... }`），必要时再提供一个**组级汇总模板**一次联出整组顶层块——但必须先核验栈深度（见 §3.1）。
+
+### 2.3 `sub/` 子文件夹分层规则
+- **根目录 `common/inline_scripts/<dir>/`**：仅保留被业务文件（`common/`、`events/`、`interface/` 等）或其他 `inline_scripts/` 子目录**直接调用的主模板**（含同时被外部和内部调用的模板）。
+- **子目录 `common/inline_scripts/<dir>/sub/`**：放置**仅被本目录内部模板嵌套调用的纯子模板**。
+- **必须全仓库扫描外部引用**：划分前须扫描 `common/`、`events/`、`interface/` 等全部代码目录以及跨 `inline_scripts/` 目录的动态 `$PARAM$` 引用，避免把被事件或跨目录调用的模板误移入 `sub/`。
+- 移动已被 Git 追踪的文件时使用 `git mv`，保留重命名历史。
+- 不要让同一个动态前缀（如 `foo_$MODE$`）同时匹配根目录主模板与 `sub/` 子模板。
+
+---
+
+## 3. Clausewitz 引擎红线与安全约束
+
+### 3.1 嵌套栈深度 ≤ 4（严守 ≤ 5 层上限）
+- 从所有非 `inline_scripts/` 业务文件出发，静态 + 动态 `$PARAM$` 通配计算完整调用链深度（`业务文件 → 模板1 → … → 模板N`）。
+- 严格控制在 **`≤ 4` 层**（避免触碰或超过 5 层引擎限制）；一旦出现 `5` 层调用链（例如 `group → list → item → potential → pot_sub`），立即把其中固定且简短的公共块（如 4–5 行 `potential`）内联回上级模板降栈。
+
+### 3.2 严禁自引用与循环依赖
+- 每次重构后对 `common/inline_scripts/` 执行有向图 DFS 环检测（含动态 `$PARAM$` 通配展开），确保：
+  - **直接自引用（`A → A`）= `0`**；
+  - **间接循环依赖（`A → … → A`）= `0`**。
+
+### 3.3 禁止引号内参数
+- **禁止** `name = "$NAME$"`、`required_component = "$REACTOR$"` 这类引号内参数写法；统一改为无引号 `name = $NAME$`、`required_component = $REACTOR$`（确保调用点传入值不含空格或引号）。
+- **合法拼接**：无引号的宏/作用域/路径拼接在 Stellaris 中合法，无需拆分：
+  - `@kuat_boss_max_hitpoints_$TIER$`
+  - `$SCOPE$.value:kuat_pop_amount`
+  - `sub/kuat_situation_resources_$HAS_RESOURCES$_$HAS_ALLOYS$_$STAGE_CHECK$`
+
+### 3.4 禁止在列表块、逻辑块、深层子块内 `inline_script`
+- **业务文件中**：`inline_script` 应仅出现在**文件根部（`depth = 0`）**或**顶层实体一级（`depth = 1`）**。
+  - 不要写成 `modifier = { inline_script = ... }`、`ship_modifier = { inline_script = ... }`、`triggered_country_modifier = { inline_script = ... }`；应将 `modifier = { ... }` / `ship_modifier = { ... }` 整块包入模板，或将带独特额外字段的个别条目还原直写。
+- **模板内部**：不要在 `OR`、`AND`、`NOR`、`NOT`、`NAND`、`owner`、`custom_tooltip`、`on_select`、`resources`、`cost`、`upkeep`、`produces`、`hidden_effect > target`、`tags`、`ai_tags`、`building_sets`、`prerequisites`、`category`、`size_restriction`、`scripted_action`、`flags`、`upgrades`、`section_slots`、`components` 等小代码块/列表块内嵌套 `inline_script`；改用整块分发（例如把整个 `potential = { ... }`、`allow = { ... }`、`on_progress_complete = { ... }`、`resources = { ... }`、`weight_modifier = { ... }` 放入 `sub/`）。
+- **既有代码边界**：对仓库原本已稳定运行且用户确认无需修改的既有模板（如某些 `components/` 下既有写法），不要擅自改动或扩大重构范围。
+
+---
+
+## 4. 格式与编辑安全规范
+
+1. **换行规范**：
+   - **带参数的 `inline_script = { ... }`** 一律展开为标准多行（`script = ...` 独占一行，每参数一行，Tab 缩进）。
+   - **无参数的 `inline_script = dir/name`** 保持单行。
+2. **还原旧模板保持原排版**：撤回或展开旧模板时，恢复 `HEAD` 原先的多行竖排格式（如 `building_sets`），不要把模板中曾压成单行的列表展开回业务文件。
+3. **编码与行尾**：保留原有 CRLF/LF；本地化 `.yml` 文件必须保留 UTF-8 BOM（`EF BB BF`）。
+4. **防范编辑器旧缓冲区覆盖**：脚本批量改写用户正在打开的文件后，提醒用户从磁盘重载（Reload / Revert）；若发现重复行或格式回退，立刻用 `git diff` 排查全量修改文件。
+5. **原版疑点先保留再汇报**：重构期间发现的疑似原版笔误（如 `weight_modifier` 中 `has_technology` 与 `prerequisites` 不同、事件 `limit` 漏写后缀、`PROD_SCOPE` 在同类条目间混用 `owner`/`target`、`convert_to` 指向错误建筑、模板漏传参数等），**必须通过参数原样保留**以保证 100% 等价，并在汇报中单独列出交由用户拍板。
+
+---
+
+## 5. 强制校验闭环（每次改动必跑）
+
+CWTools 索引在批量重构后可能处于 `pending`/`stale`，**不可替代**以下离线脚本校验：
+
+1. **递归展开 AST 语义等价校验（vs `HEAD`）**
+   - 仅展开本轮涉及的 `inline_scripts/<dir>/` 前缀，剥离注释、替换 `$PARAM$`（先替换再递归，确保动态路径被解析）、支持顶层 `$NAME$ = { ... }` 与 `@[...]` 算式 token；
+   - 按块级无序键值对做 canonical 比较，确保相对 `HEAD` **零字段差异、零数值漂移、零误删键**（实战曾捕获漏写 `is_event_design = yes`、漏 `encamped` 图标、`weight_modifier` 写错 `tech_plasma_3`、`add_modifier` 漏 `multiplier = 2/3`、少 `\n` 导致 `}` 被注释吞掉等真实问题）。
+2. **静态完整性检查**
+   - 模板目录与全仓库交叉扫描：**零孤儿模板、零断链引用、花括号配平、零未解析 `$PARAM$`**。
+   - **零引号内参数 `"$PARAM$"`**、**零单行带参数 `inline_script = { ... }`**。
+   - **业务文件 `depth ≥ 2` 嵌套 = `0`**，**已知列表/逻辑块内 `inline_script` = `0`**。
+   - **最大递归栈深 `≤ 4`**，**直接自引用与间接循环依赖 = `0`**。
+3. **Git 状态清理**
+   - 删除已被 `git add` 的旧模板后执行 `git rm --cached` 清除 `AD` 暂存残留。
+   - 还原展开后仅剩 CRLF/LF 差异的文件用 `git checkout HEAD -- <file>` 恢复干净。
+
+---
+
+## 6. 工具与脚本踩坑速查
+
+- **Windows PowerShell 5.1**：不要使用 `&&` / `||` 或 POSIX 工具；复杂 Python 校验脚本统一用单引号 here-string 或写入临时 `scratch/*.py` 后执行。
+- **Python 正则误跨行**：匹配单行 `inline_script = { ... }` 时使用 `[ \t]+` 而非 `\s+`（后者会吞掉换行，误命中多行块）；嵌套局部计数函数写在 `main()` 内避免顶层 `nonlocal` 报错；读取带 BOM 脚本用 `encoding='utf-8-sig'`。
+- **动态前缀匹配校验**：匹配中间含变量的模式（如 `kuat_$TYPE$_cost`）时，将 `$[A-Za-z0-9_]+$` 转换为 `.+` 做正则全匹配，不要只按 `$` 前截断前缀判断。
+- **文件行数统计**：若把单行展开成多行或做了组级汇总，汇报时同时给出业务文件净减行数与主/子模板文件总数，避免口径混淆。

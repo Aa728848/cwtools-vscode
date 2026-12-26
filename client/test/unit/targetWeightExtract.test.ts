@@ -681,7 +681,7 @@ describe('inline_script template parsing', () => {
 describe('inline expression evaluation', () => {
     it('evaluates numbers, percents, params, variables and arithmetic', () => {
         const params = new Map<string, string>([['mult', '6'], ['chained', '$mult$']]);
-        const vars = new Map<string, number>([['base_damage', 40]]);
+        const vars = new Map<string, number>([['base_damage', 40], ['neg', -5]]);
         expect(evaluateInlineExpression('6', params, vars)).to.equal(6);
         expect(evaluateInlineExpression('50%', params, vars)).to.equal(0.5);
         expect(evaluateInlineExpression('$MULT$', params, vars)).to.equal(6);
@@ -690,13 +690,26 @@ describe('inline expression evaluation', () => {
         expect(evaluateInlineExpression('@[ 2 + 3 * 4 ]', params, vars)).to.equal(14);
         expect(evaluateInlineExpression('@[ (2 + 3) * 4 ]', params, vars)).to.equal(20);
         expect(evaluateInlineExpression('@[ -$MULT$ / 2 ]', params, vars)).to.equal(-3);
+        expect(evaluateInlineExpression('@[ 10 % 3 ]', params, vars)).to.equal(1);
+        expect(evaluateInlineExpression('@[ |3 - 10| % 4 ]', params, vars)).to.equal(3);
+        expect(evaluateInlineExpression('@[ |-3| + |2 - 7| ]', params, vars)).to.equal(8);
+        expect(evaluateInlineExpression('@[ |(|-3| - 5)| * 2 ]', params, vars)).to.equal(4);
+        expect(evaluateInlineExpression('@[ 3 * -1 ]', params, vars)).to.equal(-3);
         expect(evaluateInlineExpression('@base_damage', params, vars)).to.equal(40);
     });
 
     it('returns undefined for unresolvable input instead of throwing', () => {
         const params = new Map<string, string>([['a', '$b$'], ['b', '$a$']]);
-        const vars = new Map<string, number>();
+        const vars = new Map<string, number>([['neg', -5]]);
         expect(evaluateInlineExpression('@[ 10 / 0 ]', params, vars)).to.equal(undefined);
+        expect(evaluateInlineExpression('@[ 10 % 0 ]', params, vars)).to.equal(undefined);
+        expect(evaluateInlineExpression('@[ ||-3| - 5| ]', params, vars)).to.equal(undefined);
+        expect(evaluateInlineExpression('@[ -(1 + 2) ]', params, vars)).to.equal(undefined);
+        expect(evaluateInlineExpression('@[ --5 ]', params, vars)).to.equal(undefined);
+        expect(evaluateInlineExpression('@[ -neg ]', params, vars)).to.equal(undefined);
+        expect(evaluateInlineExpression('@[ +5 ]', params, vars)).to.equal(undefined);
+        expect(evaluateInlineExpression('@[ 2 ^ 3 ]', params, vars)).to.equal(undefined);
+        expect(evaluateInlineExpression('@[ 2 ? + 3 ]', params, vars)).to.equal(undefined);
         expect(evaluateInlineExpression('@[ unknown_var * 2 ]', params, vars)).to.equal(undefined);
         expect(evaluateInlineExpression('$MISSING$', params, vars)).to.equal(undefined);
         expect(evaluateInlineExpression('@[ 1 + ]', params, vars)).to.equal(undefined);

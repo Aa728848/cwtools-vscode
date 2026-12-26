@@ -46,7 +46,7 @@ capability-domain: paradox
   }
   power = @[ kuat_$kuat_index$_$kuat_weapon_type$_$kuat_weapon_name$_power * kuat_$kuat_index$_power_multiplier * kuat_component_$kuat_size$_power_factor ]
   ```
-- **注意**：`@[ ... ]` 中只能引用解析期 `@变量` 或宏替换后的字面量，不能直接放运行期变量（如星球人口数）。
+- **注意**：`@[ ... ]` 中只能引用解析期 `@变量`（不带 `@` 前缀，区分大小写，首字符 `[A-Za-z]`）或宏替换后的字面量，不能直接放运行期变量（如星球人口数）；完整支持 `+ - * / %`、`(...)` 与 `|...|` 绝对值，详规与 4.6 源码真实边界见 [stellaris-expression-patterns](../stellaris-expression-patterns/SKILL.md) §1.1。
 
 ### 2.2 复合键拼接（`@prefix_$PARAM$_suffix`）
 本项目 `components/` 与古代帝国 `buildings/`、`script_values/` 大量使用参数拼接常量名、变量名或修正名，使一份模板驱动一整族数值表：

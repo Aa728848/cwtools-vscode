@@ -1,5 +1,31 @@
 # Changelog
 
+## [3.10.2] - 2026-12-26
+
+### 内存与性能 / Memory & Performance
+
+- **[修复] 长时间编辑时内存不再持续上涨（Stop memory from growing during long editing sessions）**：
+  - 修复每次全量刷新都会叠加一份旧索引的问题，大型模组每次约泄漏 600 MB。
+  - 不再常驻保存未配置语言的本地化条目；停止操作约 30 秒后会自动归还编辑期间占用的内存。
+  - English: [Fix] Full refreshes no longer stack another copy of the previous index, which leaked about 600 MB each time in large mods. Localisation entries of languages that are not configured are no longer kept in memory, and memory used while editing is returned after about 30 seconds of inactivity.
+
+- **[修复] 脚本效果大量互相调用的模组现在可以正常加载（Load mods whose scripted effects call each other heavily）**：
+  - 修复展开脚本效果时枚举所有调用路径、导致加载长时间不结束且内存暴涨的问题。实测一个此前数分钟仍未加载完的大型模组，现在约 20 秒可用。
+  - English: [Fix] Expanding scripted effects no longer enumerates every call path, which could keep a workspace loading for minutes while memory climbed. A large mod that previously did not finish loading within minutes is now ready in about 20 seconds.
+
+- **[优化] 降低编辑期间的 CPU 尖峰与补全延迟（Reduce CPU spikes and completion latency while editing）**：
+  - 后台重新校验不再反复检查未变化的文档，也不再处理贴图、音效等无需校验的文件；某一批校验失败时不再无限重试。
+  - English: [Optimization] Background revalidation no longer rechecks unchanged documents over and over, skips files that have nothing to validate such as textures and sounds, and stops retrying a failing batch endlessly.
+
+### 脚本诊断与刷新 / Script Diagnostics & Refresh
+
+- **[修复] 编辑脚本效果或触发器后保留已保存事件目标的作用域（Keep saved event target scopes after editing scripted effects or triggers）**：
+  - 此前编辑后，`event_target:` 的精确作用域会丢失，直到下次全量刷新才恢复，期间会漏报 `CW247` 等作用域错误。现在编辑后的诊断与全量刷新一致，因此可能立即看到以前延迟出现的报错。
+  - English: [Fix] Exact `event_target:` scopes were lost after such an edit until the next full refresh, hiding scope errors such as `CW247` in the meantime. Diagnostics after an edit now match a full refresh, so errors that used to appear late may show up immediately.
+
+- **[修复] Windows 上同一文件的诊断不再重复，已改名或删除的脚本效果不再残留（No duplicate diagnostics on Windows and no leftover scripted definitions）**：
+  - English: [Fix] Background revalidation no longer publishes a second copy of a file's diagnostics on Windows, and renamed or deleted scripted effects and triggers no longer linger until the workspace is reloaded.
+
 ## [3.10.1] - 2026-12-26
 
 ### 脚本诊断与刷新 / Script Diagnostics & Refresh

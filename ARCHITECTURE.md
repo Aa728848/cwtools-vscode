@@ -174,7 +174,7 @@ Project knowledge watchers call the shared `initialize_project` implementation d
 - `cwtools-node` — Node host services (realpath-contained filesystem, LSP process, revalidation, project detection; no MCP SDK dependency).
 - `cwtools-mcp` — MCP transport wiring and root package re-exports (`export * from 'cwtools-node'`).
 
-Both Bridge mode (connecting to an active VS Code Extension Host manifest) and Standalone mode (spawning its own LSP) enforce the same capability gate: unsupported or ambiguous workspaces expose no tools/resources and spawn no LSP; CWT-only workspaces expose only CWT-capable tools. Whitelisted domain-write and initialization tools are enabled by default in MCP; non-whitelisted writes are rejected. DSH keeps every write explicitly opt-in. Tools requiring unavailable IDE capabilities are not disclosed.
+Both Bridge mode (connecting to an active VS Code Extension Host manifest) and Standalone mode (spawning its own LSP) enforce the same capability gate: unsupported or ambiguous workspaces expose no tools and spawn no LSP, while bundled skill resources remain available; CWT-only workspaces expose only CWT-capable tools. Whitelisted domain-write and initialization tools are enabled by default in MCP; non-whitelisted writes are rejected. DSH keeps every write explicitly opt-in. Tools requiring unavailable IDE capabilities are not disclosed.
 
 The internal `cwtools.ai.getHostCapabilities` handshake verifies `{ protocolVersion, serverVersion, commands }` before model load; incompatible hosts fail explicitly with `backend_incompatible`. For non-MCP consumers, the extension also exposes bearer-authenticated `/cwtools/healthz` and `/cwtools/rpc` forwarding only allowlisted semantic commands, navigation/document LSP methods, and explicitly named IDE operations.
 
@@ -382,7 +382,7 @@ flowchart LR
 - `cwtools-node` — Node 宿主服务（带 realpath 包含校验的文件系统、LSP 进程、复验、项目探测，不依赖 MCP SDK）。
 - `cwtools-mcp` — MCP 传输层接线与包根重导出（`export * from 'cwtools-node'`）。
 
-Bridge 模式（复用已运行的 VS Code 扩展清单）与 Standalone 模式（自启 LSP）执行统一能力门禁：非支持或歧义工作区不暴露任何工具/资源且不启动 LSP；CWT-only 仅暴露 CWT 能力工具。白名单领域写入与初始化工具在 MCP 默认启用，非白名单写入一律拒绝；DSH 的每项写入仍需显式授权。需要不存在 IDE 能力的工具不予披露。
+Bridge 模式（复用已运行的 VS Code 扩展清单）与 Standalone 模式（自启 LSP）执行统一能力门禁：非支持或歧义工作区不暴露工具且不启动 LSP，但内置技能资源仍可读取；CWT-only 仅暴露 CWT 能力工具。白名单领域写入与初始化工具在 MCP 默认启用，非白名单写入一律拒绝；DSH 的每项写入仍需显式授权。需要不存在 IDE 能力的工具不予披露。
 
 内部握手 `cwtools.ai.getHostCapabilities` 在游戏模型加载前校验 `{ protocolVersion, serverVersion, commands }`；不兼容宿主明确返回 `backend_incompatible`。面向非 MCP 消费者，扩展另在清单旁提供 bearer 认证的 `/cwtools/healthz` 与 `/cwtools/rpc`，仅转发白名单语义命令、导航/文档 LSP 方法及明确点名的 IDE 操作。
 

@@ -47,7 +47,7 @@ All source edits use VS Code workspace edits and support standard undo/redo. Pre
 
 ### External agents via MCP
 
-The extension has no built-in Agent. The separately released [`cwtools-mcp`](https://github.com/Aa728848/cwtools-mcp) package and DSH native plugin provide shared Paradox semantics, project initialization, whitelisted domain writes, skills, and host-side GUI evidence to external agents. Use Bridge mode to reuse the active VS Code host, or Standalone mode for an independent CWTools LSP.
+The extension has no built-in Agent. The separately released [`cwtools-mcp`](https://github.com/Aa728848/cwtools-mcp) package and DSH native plugin provide shared Paradox semantics, project initialization, whitelisted domain writes, skills, and host-side GUI evidence to external agents. Use Bridge mode to reuse the active VS Code host, or Standalone mode for an independent CWTools LSP. The npm MCP package bundles three Stellaris authoring skills as MCP resources, so they can be discovered and loaded on demand even outside this repository.
 
 ```sh
 codex mcp add cwtools -- npx -y cwtools-mcp --stdio
@@ -110,7 +110,7 @@ When reporting an issue on [GitHub](https://github.com/Aa728848/cwtools-vscode/i
 
 ### 通过 MCP 连接外部 Agent
 
-扩展不再内置 Agent。独立发布的 [`cwtools-mcp`](https://github.com/Aa728848/cwtools-mcp) 与 DSH 原生插件为外部 Agent 提供共享 Paradox 语义、项目初始化、白名单领域写入、技能和宿主 GUI 证据。Bridge 模式复用当前 VS Code 宿主，Standalone 模式启动独立 CWTools LSP。
+扩展不再内置 Agent。独立发布的 [`cwtools-mcp`](https://github.com/Aa728848/cwtools-mcp) 与 DSH 原生插件为外部 Agent 提供共享 Paradox 语义、项目初始化、白名单领域写入、技能和宿主 GUI 证据。Bridge 模式复用当前 VS Code 宿主，Standalone 模式启动独立 CWTools LSP。npm 版 MCP 包内置三项 Stellaris 编写技能并通过 MCP Resources 按需提供，即使不在本仓库工作区中也能发现和读取。
 
 ```sh
 codex mcp add cwtools -- npx -y cwtools-mcp --stdio

@@ -74,7 +74,7 @@ The extension no longer includes a built-in Agent, Provider pool, or inline AI c
 
 - **Bridge or Standalone**: reuse the active VS Code CWTools host, or start an independent LSP with the same project detection and capability gates.
 - **Project initialization**: `initialize_project` generates the V4 project profile and V7 SQLite knowledge pack without a chat command. This is the explicit opt-in: startup and file saves do not create project files, and incremental refresh starts only after a project has been initialized. Unsupported or ambiguous workspaces return `project_unsupported` without writing `.cwtools` or `CWTOOLS.md`.
-- **Domain workflows**: semantic/rule/asset/Shader queries, whitelisted writes, Archetype extraction, and Paradox skills are shared across MCP and DSH.
+- **Domain workflows**: semantic/rule/asset/Shader queries, whitelisted writes, Archetype extraction, and Paradox skills are shared across MCP and DSH. The npm MCP package bundles the three Stellaris authoring skills as on-demand resources, available even in unsupported workspaces.
 - **IDE evidence**: an active editor host can return IDE context, open visual editors, and capture bounded GUI Before/After/Diff artifacts. The external Agent controls its own plan and verification loop.
 
 ```sh
@@ -186,7 +186,7 @@ Stellaris Language Serves 是一款面向 Paradox Mod 开发的 VS Code 扩展�
 
 - **Bridge 或 Standalone**：复用当前 VS Code CWTools 宿主，或在同一套项目识别与能力门禁下启动独立 LSP。
 - **项目初始化**：`initialize_project` 无需聊天命令即可生成 V4 项目画像和 V7 SQLite 知识库。它是显式启用点：启动和保存文件都不会自动创建项目文件，只有初始化后的项目才进行增量刷新。未识别或存在歧义的工作区返回 `project_unsupported`，不会写入 `.cwtools` 或 `CWTOOLS.md`。
-- **领域工作流**：语义、规则、资产、Shader 查询、白名单写入、Archetype 提取和 Paradox 技能在 MCP 与 DSH 间共享。
+- **领域工作流**：语义、规则、资产、Shader 查询、白名单写入、Archetype 提取和 Paradox 技能在 MCP 与 DSH 间共享。npm 版 MCP 包内置三项 Stellaris 编写技能并按需提供，在不支持 CWTools 的工作区也可读取。
 - **IDE 证据**：活跃编辑器宿主可提供 IDE 上下文、打开可视化编辑器并生成有界 GUI Before/After/Diff artifact；计划与核对回合由外部 Agent 自主管理。
 
 ```sh

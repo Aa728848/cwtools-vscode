@@ -63,7 +63,7 @@ Run the narrowest useful check first, then broaden when crossing subsystem bound
 | Domain tools / workspace detection | Update `cwtools-shared/src/tools/catalog.ts` with dispatch, run `npm run generate:mcp-detection` when detection changes, then `npm run build && npm run test:contracts` inside `submodules/cwtools-mcp` |
 | Broad pre-release gate | `npm run verify` |
 
-Use `npm run check:mcp-detection` for a read-only workspace-detection drift check. Tool catalog consistency is covered by shared contract tests. Zero-dependency deterministic property-based tests run as part of `CWToolsTests` (`BugPropertyTests.fs`), `npm run test:fsx` (`src/Main/BugProperty.Tests.fsx`), `npm run test:unit` (`bugPropertyTests.test.ts`, `optional-fields.test.ts`), and `cwtools-mcp` `test:contracts`. Report explicitly if a relevant check cannot run; never silently skip it.
+Use `npm run check:mcp-detection` for a read-only workspace-detection drift check. After changing one of the three bundled Stellaris skills, run `npm run sync:mcp-skills` and commit the generated MCP snapshot; `npm run check:mcp-skills` verifies that snapshot in CI or pre-release checks. Tool catalog consistency is covered by shared contract tests. Zero-dependency deterministic property-based tests run as part of `CWToolsTests` (`BugPropertyTests.fs`), `npm run test:fsx` (`src/Main/BugProperty.Tests.fsx`), `npm run test:unit` (`bugPropertyTests.test.ts`, `optional-fields.test.ts`), and `cwtools-mcp` `test:contracts`. Report explicitly if a relevant check cannot run; never silently skip it.
 
 ### Repository boundaries and submodules
 
@@ -204,7 +204,7 @@ npm install
 | 领域工具 / 工作区探测 | 同步修改 `cwtools-shared/src/tools/catalog.ts` 与 dispatcher；探测变化时运行 `npm run generate:mcp-detection`，随后在 `submodules/cwtools-mcp` 内执行 `npm run build && npm run test:contracts` |
 | 发布前全量门禁 | `npm run verify` |
 
-工作区探测的只读漂移检查可使用 `npm run check:mcp-detection`；工具目录一致性由共享契约测试覆盖。零依赖确定性属性测试随 `CWToolsTests`（`BugPropertyTests.fs`）、`npm run test:fsx`（`src/Main/BugProperty.Tests.fsx`）、`npm run test:unit`（`bugPropertyTests.test.ts`、`optional-fields.test.ts`）与 `cwtools-mcp` `test:contracts` 一起运行。若相关检查无法运行，必须明确报告，绝不静默跳过。
+工作区探测的只读漂移检查可使用 `npm run check:mcp-detection`。修改三项内置 Stellaris 技能之一后，运行 `npm run sync:mcp-skills` 并提交生成的 MCP 快照；`npm run check:mcp-skills` 可在 CI 或发布前核对漂移。工具目录一致性由共享契约测试覆盖。零依赖确定性属性测试随 `CWToolsTests`（`BugPropertyTests.fs`）、`npm run test:fsx`（`src/Main/BugProperty.Tests.fsx`）、`npm run test:unit`（`bugPropertyTests.test.ts`、`optional-fields.test.ts`）与 `cwtools-mcp` `test:contracts` 一起运行。若相关检查无法运行，必须明确报告，绝不静默跳过。
 
 ### 仓库边界与子模块
 

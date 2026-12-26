@@ -1,5 +1,29 @@
 # Changelog
 
+## [3.12.0] - 2026-12-26
+
+### 脚本诊断与刷新 / Script Diagnostics & Refresh
+
+- **[特性] 新增 CW292，校验不受支持目录的顶层 `inline_script`（Add CW292 validation for top-level inline_script directories）**：
+  - 依据群星 4.6 加载器源码，对 15 个不支持在根作用域展开 `inline_script` 的目录报告 Error，避免游戏把模板调用当作无法加载的实体；定义块内部以及受支持目录中的顶层展开保持合法。
+  - English: [Feature] Added an Error for 15 directories whose Stellaris 4.6 root-scope loader does not expand `inline_script`, preventing template calls from being read as invalid definitions. Nested uses inside definition blocks and top-level expansion in supported directories remain valid.
+- **[特性] 新增 CW293，禁止纯字符串列表内部直接写 `inline_script`（Add CW293 for inline_script inside string-list fields）**：
+  - 覆盖 `convert_to`、`building_sets`、`upgrades`、`prerequisites`、`zone_slots`、`size_restriction`、`class_restriction`、`tags`、`ai_tags`、`point_defence_targets`，同时检查业务文件和 `common/inline_scripts/` 模板自身；在列表外层整块输出字段仍然合法。
+  - English: [Feature] Added CW293 for direct `inline_script` calls inside `convert_to`, `building_sets`, `upgrades`, `prerequisites`, `zone_slots`, `size_restriction`, `class_restriction`, `tags`, `ai_tags`, and `point_defence_targets`. The check covers business files and inline-script templates; replacing the whole field from its parent definition remains valid.
+
+### 内联算术与编辑器预览 / Inline Arithmetic & Editor Previews
+
+- **[修复] 对齐群星 4.6 的内联算术求值（Align inline arithmetic evaluation with Stellaris 4.6）**：
+  - 宏展开、悬停计算与行内提示现在共用同一 F# 求值器，GUI 与舰船索敌计算共用同一 TypeScript 求值规则；补齐 `%`、嵌套绝对值、空白和数字负号前缀支持，并按引擎边界拒绝除零、非法字符、未配对表达式、前置一元正号及 `^` 等写法，不再静默跳过或误算。
+  - 局部文件脚本变量现在正确覆盖全局变量；无法安全求值时保持无结果，不新增误报诊断。
+  - English: [Fix] Macro expansion, hover evaluation, and inlay hints now share one F# evaluator, while GUI and ship-targeting calculations share one TypeScript implementation. Added modulus, nested absolute values, whitespace, and signed numeric literals, and rejected divide/modulo by zero, invalid characters, unpaired expressions, leading unary plus, and `^` according to engine boundaries instead of silently skipping or mis-evaluating them. Local scripted variables now correctly override globals; unsupported inputs stay unevaluated without new false-positive diagnostics.
+
+### 开发文档与配套发布 / Documentation & Companion Releases
+
+- **[维护] 同步技能文档与独立包版本（Sync skill guidance and companion package versions）**：
+  - 更新 `inline_script` 模板化、参数传参、表达式三项技能正文并刷新 MCP 内置快照；独立发布 `cwtools-shared 0.9.0`、`cwtools-node 0.4.4`、`cwtools-mcp 0.6.5` 和 `dsh-cwtools 0.5.1`，扩展运行时依赖同步锁定到新的共享包与 Node 包。
+  - English: [Maintenance] Updated the inline-script templating, parameter-pattern, and expression skills and refreshed the bundled MCP snapshot. Independently released `cwtools-shared 0.9.0`, `cwtools-node 0.4.4`, `cwtools-mcp 0.6.5`, and `dsh-cwtools 0.5.1`; extension runtime dependencies now pin the new shared and Node packages.
+
 ## [3.11.1] - 2026-12-26
 
 ### 脚本诊断与刷新 / Script Diagnostics & Refresh

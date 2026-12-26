@@ -56,6 +56,31 @@ withTempDir "cwtools-document-store" (fun tempRoot ->
     assertEqual "key" (store.GetTextAtPosition(uri, { line = 1; character = 2 })) "GetTextAtPosition start of line"
     assertEqual "" (store.GetTextAtPosition(uri, { line = 0; character = 4 })) "GetTextAtPosition on delimiter"
     store.CleanupOrphanedDocuments(Set.empty)
-    assertEqual None (store.GetTextByPath(path)) "cleanup removes orphan")
+    assertEqual None (store.GetTextByPath(path)) "cleanup removes orphan"
+
+    // Cached version checks stay valid only while the revision does, so every operation that
+    // can change a version must advance it and reads must not.
+    let advances name operation =
+        let before = store.Revision
+        operation ()
+        assertEqual true (store.Revision > before) $"{name} advances the revision"
+
+    let openDocument version =
+        store.Open { textDocument = { uri = uri; languageId = "stellaris"; version = version; text = "a" } }
+
+    advances "open" (fun () -> openDocument 1)
+    advances "change" (fun () ->
+        store.Change
+            { textDocument = { uri = uri; version = 2 }
+              contentChanges = [ { range = None; rangeLength = None; text = "b" } ] })
+    let beforeReads = store.Revision
+    store.GetVersionByPath path |> ignore
+    store.GetTextByPath path |> ignore
+    store.OpenFiles() |> ignore
+    assertEqual beforeReads store.Revision "reads keep the revision"
+    advances "reopen with the same version" (fun () -> openDocument 2)
+    advances "close" (fun () -> store.Close { textDocument = { uri = uri } })
+    openDocument 3
+    advances "orphan cleanup" (fun () -> store.CleanupOrphanedDocuments Set.empty))
 
 printfn "DocumentStore platform lifecycle regression tests passed"

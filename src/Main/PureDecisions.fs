@@ -17,3 +17,16 @@ module PdxFragmentValidation =
     /// Run fallback syntax recovery only when the complete CKParser parse failed.
     let collectWhenParseFails parseSucceeded empty collect =
         if parseSucceeded then empty else collect ()
+
+module IdleMemoryTrim =
+    /// Edits and revalidation leave several gigabytes of garbage that the runtime keeps
+    /// committed. Returning it needs a blocking collection, so wait until the user has paused.
+    let quietPeriodMs = 30_000L
+
+    /// Allocation volume that makes a collection worthwhile.
+    let minAllocatedBytes = 1024L * 1024L * 1024L
+
+    let shouldTrim clientIdleMs backgroundBusy allocatedSinceLastTrim =
+        not backgroundBusy
+        && clientIdleMs >= quietPeriodMs
+        && allocatedSinceLastTrim >= minAllocatedBytes

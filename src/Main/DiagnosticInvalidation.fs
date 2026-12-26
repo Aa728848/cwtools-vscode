@@ -163,16 +163,16 @@ module DiagnosticInvalidation =
     /// Compacts per-path state against the current authoritative path set. Once every
     /// known path has completed a global epoch, that epoch becomes the acknowledged
     /// default and all temporary per-path acknowledgements can be discarded.
-    let reconcileKnownPaths domain paths state =
-        let known = paths |> Set.ofSeq
+    let reconcileKnownPaths domain (paths: seq<string>) state =
+        let known = System.Collections.Generic.HashSet<string>(paths, StringComparer.Ordinal)
         let d = get domain state
-        let targeted = d.TargetedRequired |> Map.filter (fun path _ -> Set.contains path known)
-        let overrides = d.AcknowledgedOverrides |> Map.filter (fun path _ -> Set.contains path known)
+        let targeted = d.TargetedRequired |> Map.filter (fun path _ -> known.Contains path)
+        let overrides = d.AcknowledgedOverrides |> Map.filter (fun path _ -> known.Contains path)
         let compacted = { d with TargetedRequired = targeted; AcknowledgedOverrides = overrides }
         let globalComplete =
             compacted.GlobalAcknowledged < compacted.GlobalRequired
-            && not (Set.isEmpty known)
-            && (known |> Set.forall (fun path -> requiredEpoch path compacted <= acknowledgedEpoch path compacted))
+            && known.Count > 0
+            && (known |> Seq.forall (fun path -> requiredEpoch path compacted <= acknowledgedEpoch path compacted))
         let reconciled =
             if globalComplete then
                 { compacted with
@@ -186,6 +186,13 @@ module DiagnosticInvalidation =
         { TargetedRequired = d.TargetedRequired.Count
           AcknowledgedOverrides = d.AcknowledgedOverrides.Count
           RetainedEntries = d.TargetedRequired.Count + d.AcknowledgedOverrides.Count }
+
+    /// False only when no path can be pending and there is no per-path state left to compact.
+    let mayHavePending domain state =
+        let d = get domain state
+        d.GlobalRequired > d.GlobalAcknowledged
+        || not d.TargetedRequired.IsEmpty
+        || not d.AcknowledgedOverrides.IsEmpty
 
     /// Enumerates every pending known path in ordinal order; results are never truncated.
     let pendingPaths domain paths state =
@@ -221,6 +228,10 @@ module DiagnosticInvalidation =
 
         member _.Counts(domain) =
             lock gate (fun () -> counts domain state)
+
+        /// Lets callers skip collecting the known paths while nothing is pending.
+        member _.MayHavePending(domain) =
+            lock gate (fun () -> mayHavePending domain state)
 
         member _.PendingPaths(domain, paths) =
             lock gate (fun () ->

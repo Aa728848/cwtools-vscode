@@ -165,6 +165,9 @@ postRefreshWake None                     // 让上面两个置位被下一次 re
 // => { ok: true, queued: <数量> }
 ```
 
+`queued` 只统计可能发布诊断的已加载文件：仅有文件名的资源与被 `errors.vanilla` 跳过的原版文件不进入队列
+（见 [刷新累积与 drain CPU 尖峰](2026-12-26-refresh-link-accumulation-and-drain-cpu-spikes.md) Decision 5）。
+
 不新建第二套调度器：把原本闭包在 `scheduleDeferredDynamicRevalidationImpl` 内的
 `trackerPendingKnownPaths` 提升为模块级函数并复用，
 排空仍由既有的**有界批处理 drain**（每轮从 tracker 补货、不截断总体待处理集）完成，

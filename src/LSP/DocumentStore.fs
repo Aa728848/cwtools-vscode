@@ -116,6 +116,9 @@ type DocumentStore() =
     /// All open documents, organized by absolute path
     let activeDocuments = System.Collections.Concurrent.ConcurrentDictionary<string, Version>()
 
+    let mutable revision = 0L
+    let advanceRevision () = System.Threading.Interlocked.Increment(&revision) |> ignore
+
     /// Get or create a text cache (the same version only creates a string once)
     let getCachedText (v: Version) =
         if v.cachedVersion = v.version then
@@ -156,6 +159,10 @@ type DocumentStore() =
         existing.lineOffsets <- buildLineOffsets existing.text
         existing.lineOffsetsDirty <- false
 
+    /// Advances after every change to an open document or to the set of open documents.
+    /// Versions read after observing a revision stay valid while the revision is unchanged.
+    member _.Revision = System.Threading.Volatile.Read(&revision)
+
     member this.Open(doc: DidOpenTextDocumentParams) : unit =
         let file = FileInfo(doc.textDocument.uri.LocalPath)
         let text = StringBuilder(doc.textDocument.text)
@@ -171,6 +178,7 @@ type DocumentStore() =
               lineOffsetsDirty = false }
 
         activeDocuments[PathIdentity.normalize file.FullName] <- version
+        advanceRevision ()
 
     member this.Change(doc: DidChangeTextDocumentParams) : unit =
         let file = FileInfo(doc.textDocument.uri.LocalPath)
@@ -193,6 +201,8 @@ type DocumentStore() =
                             match change.range with
                             | Some range -> patch (existing, doc.textDocument, range, change.text)
                             | None -> replace (existing, doc.textDocument, change.text))
+
+            advanceRevision ()
 
     /// Get text based on a file path string (avoids creating a FileInfo object)
     member this.GetTextByPath(filePath: string) : string option =
@@ -224,6 +234,7 @@ type DocumentStore() =
     member this.Close(doc: DidCloseTextDocumentParams) : unit =
         let file = FileInfo(doc.textDocument.uri.LocalPath)
         activeDocuments.TryRemove(PathIdentity.normalize file.FullName) |> ignore
+        advanceRevision ()
 
     member this.OpenFiles() : FileInfo list =
         [ for file in activeDocuments.Keys do
@@ -241,6 +252,7 @@ type DocumentStore() =
             activeDocuments.TryRemove(filePath) |> ignore
 
         if orphanedFiles.Length > 0 then
+            advanceRevision ()
             dprintfn $"Cleaned up %i{orphanedFiles.Length} orphaned documents"
 
     member this.GetTextAtPosition(fileUri: Uri, position: Position) : string =

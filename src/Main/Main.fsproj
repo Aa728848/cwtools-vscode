@@ -22,6 +22,8 @@
   <ItemGroup>
     <ProjectReference Include="..\Languages\Languages.csproj" />
     <RuntimeHostConfigurationOption Include="System.GC.NoAffinitize" Value="true" />
+    <!-- Compact fragmented generations sooner: edits otherwise leave gigabytes of holes committed. -->
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
 
     <ProjectReference Include="..\LSP\LSP.fsproj" />
     <ProjectReference Condition="'$(UseLocalCwtools)' != 'True'" Include="..\..\submodules\cwtools\CWTools\CWTools.fsproj" />

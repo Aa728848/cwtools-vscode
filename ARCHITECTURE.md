@@ -136,6 +136,8 @@ flowchart LR
 **Concurrency and locking**:
 - Read requests run concurrently while model mutations require exclusive access via `gameStateLock`.
 - `gameStateLock` is writer-preferring: a parked waiting writer blocks all incoming readers. Because batch validation holds read locks for seconds, deferrable background writers must acquire via `tryEnterGameStateWriteLock` (bounded polling) and yield pending work to the next cycle on contention; write-lock hold times must stay bounded.
+- `shouldCancel` callbacks run for every visited AST node, so they must stay cheap: compare documents through `DocumentStore.Revision` (`documentVersionsGuard`) instead of re-reading versions. Background drains only queue files that can publish, publish under the loaded spelling of a path, and stop after repeated failures rather than retrying in a busy loop.
+- Refresh hooks replace the links and scripted definitions they generate; feeding `lookup.triggers` / `lookup.effects` back unfiltered accumulates one generation per refresh. Incremental scripted commits must finish with the same hook (`refreshConfigAfterVarDefHook`), or saved event target scopes disappear until the next full refresh. See [the refresh accumulation Agent Note](.agents/notes/implemented/bug-fix/2026-12-26-refresh-link-accumulation-and-drain-cpu-spikes.md).
 - Incremental scripted-type refresh (currently implemented for Stellaris) must retain a guarded full-refresh fallback and match full-rebuild semantics. Changes span `src/Main/Program.fs` and `submodules/cwtools/`; commit each repository separately and compare incremental results against a full refresh.
 
 ### CWT document pipeline
@@ -342,6 +344,8 @@ flowchart LR
 **并发与锁约束**：
 - 只读请求可并发执行，模型变更需通过 `gameStateLock` 独占协调。
 - `gameStateLock` 为写者优先锁：一旦有写者挂起等待，后续所有读者都会阻塞。因批量校验会连续持读锁数秒，可延迟后台写任务必须使用 `tryEnterGameStateWriteLock`（有界轮询），争用时保留待处理状态留待下周期；进入写锁后的持有时间必须有界。
+- `shouldCancel` 回调会在每个 AST 节点上执行，必须足够廉价：文档是否变化通过 `DocumentStore.Revision`（`documentVersionsGuard`）判断，不要逐个重读版本。后台 drain 只排入可能发布诊断的文件，按实际加载的路径写法发布，连续失败后停止而不是空转重试。
+- 刷新钩子必须替换自己生成的链接与 scripted 定义；把 `lookup.triggers` / `lookup.effects` 不加过滤地传回去，会让每次刷新多累积一代。scripted 增量提交必须以同一个钩子（`refreshConfigAfterVarDefHook`）收尾，否则已保存事件目标的作用域会缺失到下一次全量刷新。详见[刷新累积 Agent Note](.agents/notes/implemented/bug-fix/2026-12-26-refresh-link-accumulation-and-drain-cpu-spikes.md)。
 - scripted type 增量刷新（当前仅 Stellaris 实现）必须保留受保护的全量刷新兜底，并与全量重建结果一致。改动横跨 `src/Main/Program.fs` 与 `submodules/cwtools/`，两个仓库须分别提交，并用全量刷新对照增量结果。
 
 ### CWT 文档管线

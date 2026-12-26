@@ -22,6 +22,11 @@ let private editorRequestLockTimeoutMs = 500
 /// Hard upper bound between transport closure and process exit when the main
 /// queue is still inside a synchronous validation/cache writer.
 let private transportCloseExitGraceMs = 2_000
+/// When the client last sent anything. Lets the server recognise a quiet session.
+let mutable private lastClientMessageAtUnixMs = 0L
+let clientIdleMs () =
+    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - Volatile.Read(&lastClientMessageAtUnixMs)
+
 let mutable completionImmediateFallback: (CompletionParams -> CompletionList option) option = None
 let mutable completionTimeoutFallback: (CompletionParams -> CompletionList option) option = None
 
@@ -546,6 +551,7 @@ let connect (serverFactory: ILanguageClient -> ILanguageServer, receive: BinaryR
         try
             // Read all messages on the main thread
             for m in readMessages receive do
+                Volatile.Write(&lastClientMessageAtUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
                 // Process cancellations immediately
                 match m with
                 | Parser.NotificationMessage("$/cancelRequest", Some json) ->

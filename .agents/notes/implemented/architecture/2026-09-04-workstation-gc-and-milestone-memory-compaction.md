@@ -18,11 +18,13 @@ Status: implemented
    - 全量后台规则校验结束（`startFullWorkspaceBackgroundValidation` finally 尾部）：清理数千个文件切片批处理与 2.2 万条诊断生成过程中的海量中间对象；
    - 原版快照重新生成后（`checkOrSetGameCache`）：清理重新解析原版的大量文本与词法缓冲；
 4. **常规交互 GC 调整**：将 `maybeCollectGarbage` 中的模式从 `Optimized` 调整为 `Forced`，仍保持非阻塞以保证打字与补全零卡顿。
-5. **计算数据重算只换已建实例、不预热（上游 submodule 同步收敛）**：`ResourceManager` 的 `forceRecompute` 在服务重建后仅为 `IsValueCreated = true` 的 computed-data `Lazy` 换新实例，使下次访问按需重算；从未创建的 `Lazy` 保留原实例、绝不强制求值，避免全表预热放大峰值分配。它与里程碑收缩同向削减校验中间对象与大对象堆压力，但只收紧重算时机，不改动上述任何 GC 决策。
+5. **编辑后静默期回收**：编辑与后台重算会留下数 GB 已死但仍提交的堆。`Program.fs` 的后台循环每 5 秒检查一次，当客户端 30 秒没有任何消息、没有后台工作、且距上次收缩已分配至少 1 GB 时（`IdleMemoryTrim.shouldTrim`），执行单趟 `trimMemory`。空闲收缩只跑一趟压缩回收，把停顿控制在约 1.3 秒；里程碑收缩（`forceTrimMemory`）仍为两趟。
+6. **启用 `System.GC.ConserveMemory=5`**：让碎片化的 gen2/LOH 更早压缩。同一浸泡流程下编辑峰值由约 5.8 GB 降到约 5.1 GB，CPU 时间不变。
+7. **计算数据重算只换已建实例、不预热（上游 submodule 同步收敛）**：`ResourceManager` 的 `forceRecompute` 在服务重建后仅为 `IsValueCreated = true` 的 computed-data `Lazy` 换新实例，使下次访问按需重算；从未创建的 `Lazy` 保留原实例、绝不强制求值，避免全表预热放大峰值分配。它与里程碑收缩同向削减校验中间对象与大对象堆压力，但只收紧重算时机，不改动上述任何 GC 决策。
 
 ## Alternatives considered
 1. **强制要求用户依赖静态打包的旧 `stl.cwb` 并不载入原版游戏**：已拒绝。群星版本更新频繁，旧快照缺乏新版本 triggers/effects 会造成大量假阳性报错；且通过本地实际原版生成 520MB 完整快照是保证 100% 规则准确性的基石，不应牺牲功能保真度换取内存；
-2. **仅在打字或每次保存文件时强制执行 Full GC**：已拒绝。这会导致严重的编辑器卡顿与交互掉帧；显式深度修剪仅严格限制在初始化完毕、后台全量批处理结束等处于空闲等待的宏观业务转折点。
+2. **仅在打字或每次保存文件时强制执行 Full GC**：已拒绝。这会导致严重的编辑器卡顿与交互掉帧；显式深度修剪仅限于初始化完毕、后台全量批处理结束，以及 Decision 5 定义的静默期，绝不在用户操作期间执行。
 
 ## Consequences
 - **预期收益**：消除了 16+ 核心堆段导致的 5.5 GB 闲置 Committed 内存扣押与 1.63 GB 的 LOH 碎片，预计物理工作集从 12.6 GB 压缩至 4.5~5.2 GB 真实存活基线（内存降幅超 60%）；

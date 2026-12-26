@@ -559,6 +559,34 @@ let private fullPathOr (filePath: string) =
     try FileInfo(filePath).FullName
     with _ -> filePath
 
+let private normalisedPathCacheMaxEntries = 65_536
+let private normalisedPathCache =
+    System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.Ordinal)
+
+/// Cache and lookup key of a file. Drains and index scans resolve the same workspace
+/// paths over and over, so the keys are remembered.
+let private normaliseCachePath (filePath: string) =
+    match normalisedPathCache.TryGetValue filePath with
+    | true, cached -> cached
+    | false, _ ->
+        let normalised = fullPathOr filePath |> PathIdentity.normalize
+
+        // Only absolute paths have a fixed key, and expanding a Windows short name
+        // (`~`) depends on whether the file exists.
+        if Path.IsPathFullyQualified filePath && not (filePath.Contains '~') then
+            if normalisedPathCache.Count >= normalisedPathCacheMaxEntries then
+                normalisedPathCache.Clear()
+
+            normalisedPathCache.[filePath] <- normalised
+
+        normalised
+
+/// Treats spellings of one file (separators, and casing on Windows) as the same key.
+let private filePathComparer =
+    { new System.Collections.Generic.IEqualityComparer<string> with
+        member _.Equals(left, right) = String.Equals(normaliseCachePath left, normaliseCachePath right)
+        member _.GetHashCode path = StringComparer.Ordinal.GetHashCode(normaliseCachePath path) }
+
 module private JsonArgs =
     let tryFirstRecord (args: JsonValue list) =
         args
@@ -1643,16 +1671,40 @@ type Server(client: ILanguageClient) =
     let committedInteractiveVersions =
         System.Collections.Concurrent.ConcurrentDictionary<string, struct (int * IGame)>()
 
-    let lintGenerationKey filePath =
-        fullPathOr filePath |> PathIdentity.normalize
+    /// Builds a repeatable check that every document still has the captured version.
+    /// Validation polls it for each visited node, so the versions are compared again only
+    /// after the document store has changed.
+    let documentVersionsGuard (versions: (string * int option) list) =
+        let verifiedRevision = ref -1L
+
+        fun () ->
+            let revision = docs.Revision
+
+            System.Threading.Volatile.Read(&verifiedRevision.contents) = revision
+            || (let current =
+                    versions
+                    |> List.forall (fun (filePath, version) -> docs.GetVersionByPath filePath = version)
+
+                if current then
+                    System.Threading.Volatile.Write(&verifiedRevision.contents, revision)
+
+                current)
+
+    let lintGenerationKey filePath = normaliseCachePath filePath
 
     let advanceLintGeneration filePath =
         latestLintGenerations.AddOrUpdate(lintGenerationKey filePath, 1L, fun _ current -> current + 1L)
 
-    let lintGeneration filePath =
-        match latestLintGenerations.TryGetValue(lintGenerationKey filePath) with
+    let lintGenerationForKey key =
+        match latestLintGenerations.TryGetValue key with
         | true, generation -> generation
         | false, _ -> 0L
+
+    /// Captures the current generation of a file and returns it with a cheap repeatable check.
+    let captureLintGeneration filePath =
+        let key = lintGenerationKey filePath
+        let generation = lintGenerationForKey key
+        generation, (fun () -> lintGenerationForKey key = generation)
 
     let releaseLintGeneration filePath generation =
         let entry =
@@ -1685,6 +1737,12 @@ type Server(client: ILanguageClient) =
     let bumpLocalisationModelEpoch () =
         System.Threading.Interlocked.Increment(&localisationModelEpoch) |> ignore
 
+    let isCurrentModelEpoch (epoch: ValidationModelEpoch) =
+        epoch.game = System.Threading.Interlocked.Read(&gameModelEpoch)
+        && epoch.rules = System.Threading.Interlocked.Read(&rulesModelEpoch)
+        && epoch.types = System.Threading.Interlocked.Read(&typesModelEpoch)
+        && epoch.localisation = System.Threading.Interlocked.Read(&localisationModelEpoch)
+
     let sameModelEpoch (a: ValidationModelEpoch) (b: ValidationModelEpoch) =
         a.game = b.game
         && a.rules = b.rules
@@ -1703,7 +1761,7 @@ type Server(client: ILanguageClient) =
             b.game b.rules b.types b.localisation
     /// Per-file diagnostic metadata (freshness/epoch/counts), maintained by lint and delayedAnalyze
     let fileDiagnosticStates =
-        System.Collections.Concurrent.ConcurrentDictionary<string, FileDiagnosticState>()
+        System.Collections.Concurrent.ConcurrentDictionary<string, FileDiagnosticState>(filePathComparer)
     let diagnosticInvalidation = CWTools.Main.DiagnosticInvalidation.Tracker()
 
     let diagnosticStateMutationLock = obj ()
@@ -2146,9 +2204,6 @@ type Server(client: ILanguageClient) =
     let pendingCompletionRefresh =
         System.Collections.Concurrent.ConcurrentDictionary<string, CompletionParams * int>()
 
-    let normaliseCachePath (filePath: string) =
-        fullPathOr filePath |> PathIdentity.normalize
-
     /// True when the path lives under a configured vanilla (game install)
     /// directory. Cached resources lose their "vanilla" scope (it becomes
     /// "embedded"), so vanilla identity must be path-based.
@@ -2378,19 +2433,6 @@ type Server(client: ILanguageClient) =
     let typeDefinitionsByFileCacheMaxEntries = 128
     let typeDefinitionsByFileCache =
         System.Collections.Concurrent.ConcurrentDictionary<string, (string * string * TypeDefInfo) list>()
-    let normalisedTypeDefinitionPathCacheMaxEntries = 32_768
-    let normalisedTypeDefinitionPathCache =
-        System.Collections.Concurrent.ConcurrentDictionary<string, string>()
-
-    let normaliseTypeDefinitionPath path =
-        match normalisedTypeDefinitionPathCache.TryGetValue path with
-        | true, cached -> cached
-        | false, _ ->
-            if normalisedTypeDefinitionPathCache.Count >= normalisedTypeDefinitionPathCacheMaxEntries then
-                normalisedTypeDefinitionPathCache.Clear()
-            let normalised = normaliseCachePath path
-            normalisedTypeDefinitionPathCache.[path] <- normalised
-            normalised
 
     let getTypesForFile (cancellationToken: System.Threading.CancellationToken) (game: IGame) filePath =
         cancellationToken.ThrowIfCancellationRequested()
@@ -2400,7 +2442,7 @@ type Server(client: ILanguageClient) =
         | true, cached -> cached
         | false, _ ->
             let belongsToRequestedFile path =
-                normaliseTypeDefinitionPath path = key
+                normaliseCachePath path = key
 
             let result =
                 game.Types()
@@ -2792,21 +2834,30 @@ type Server(client: ILanguageClient) =
             GC.Collect(2, GCCollectionMode.Forced, false, false)
             lastGCAllocBytes <- GC.GetTotalAllocatedBytes(false)
 
+    let mutable lastTrimAllocBytes = GC.GetTotalAllocatedBytes(false)
+
     /// Explicitly forces a compacting Gen2 and LOH collection and trims the process working set.
     /// This is invoked only at milestone boundaries (after initial project publication,
-    /// after background full-workspace validation, or after vanilla cache generation) so interactive
-    /// typing/completion is unaffected.
-    let forceTrimMemory (reason: string) =
+    /// after background full-workspace validation, or after vanilla cache generation) and once the
+    /// session has gone quiet after edits, so interactive typing/completion is unaffected.
+    let trimMemory (collectFinalized: bool) (reason: string) =
         try
+            let trimSw = Stopwatch.StartNew()
             System.Runtime.GCSettings.LargeObjectHeapCompactionMode <-
                 System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce
             GC.Collect(2, GCCollectionMode.Aggressive, true, true)
-            GC.WaitForPendingFinalizers()
-            GC.Collect(2, GCCollectionMode.Aggressive, true, true)
+
+            if collectFinalized then
+                GC.WaitForPendingFinalizers()
+                GC.Collect(2, GCCollectionMode.Aggressive, true, true)
+
             lastGCAllocBytes <- GC.GetTotalAllocatedBytes(false)
-            monitorLog Memory $"Memory trimmed ({reason}): {getPerfMemorySnapshot ()}"
+            lastTrimAllocBytes <- lastGCAllocBytes
+            monitorLog Memory $"Memory trimmed ({reason}) elapsedMs={trimSw.ElapsedMilliseconds}: {getPerfMemorySnapshot ()}"
         with e ->
-            logDiag $"forceTrimMemory failed ({reason}): {e.Message}"
+            logDiag $"trimMemory failed ({reason}): {e.Message}"
+
+    let forceTrimMemory reason = trimMemory true reason
 
     let mutable lastFocusedFile: string option = None
 
@@ -3018,8 +3069,15 @@ type Server(client: ILanguageClient) =
         (match Uri.TryCreate(f, UriKind.Absolute) with
          | TrySuccess value -> value
          | TryFailure ->
-             logWarning f
-             Uri "/")
+             // Embedded game resources are identified by their logical path. Point at the
+             // installed file when there is one; a location must never fail a whole batch.
+             vanillaPathMap
+             |> List.tryPick (fun (_, getter, _) ->
+                 getter ()
+                 |> Option.map (fun root -> Path.Combine(root, f))
+                 |> Option.filter File.Exists)
+             |> Option.defaultWith (fun () -> fullPathOr f)
+             |> filePathToUri)
 
     let isDynamicParameterError (code: string) (message: string) (related: CWRelatedError list option) =
         let relatedMessages =
@@ -3183,15 +3241,7 @@ type Server(client: ILanguageClient) =
     let existingDiagnosticsForFile filePath =
         match fileDiagnosticStates.TryGetValue(filePath) with
         | true, state -> state.diagnostics
-        | false, _ ->
-            let normalisedPath = normaliseCachePath filePath
-            fileDiagnosticStates
-            |> Seq.tryPick (fun kvp ->
-                if normaliseCachePath kvp.Key = normalisedPath then
-                    Some kvp.Value.diagnostics
-                else
-                    None)
-            |> Option.defaultValue []
+        | false, _ -> []
 
     let sendDiagnostics s =
         s
@@ -3487,12 +3537,23 @@ type Server(client: ILanguageClient) =
 
     let referenceFilesForDefinitions (game: IGame) (definitions: (string * string) list) =
         definitions
-        |> List.collect (fun (typeName, id) ->
-            try
-                game.FindAllRefsByType typeName id |> List.map _.FileName
-            with e ->
-                logDiag $"FindAllRefsByType failed for %s{typeName}:%s{id}: %s{e.Message}"
-                [])
+        |> List.chunkBySize 256
+        |> List.collect (fun batch ->
+            match game with
+            | :? IBatchReferenceLookup as lookup ->
+                try
+                    lookup.PrepareRefsByType batch
+                with e ->
+                    logDiag $"PrepareRefsByType failed; looking definitions up one by one: %s{e.Message}"
+            | _ -> ()
+
+            batch
+            |> List.collect (fun (typeName, id) ->
+                try
+                    game.FindAllRefsByType typeName id |> List.map _.FileName
+                with e ->
+                    logDiag $"FindAllRefsByType failed for %s{typeName}:%s{id}: %s{e.Message}"
+                    []))
         |> List.distinctBy normaliseCachePath
 
     let referenceFilesForDefinitionsFromIndex (game: IGame) (definitions: (string * string) list) =
@@ -3833,10 +3894,10 @@ type Server(client: ILanguageClient) =
                     | Some text -> Some text, None
                     | None -> None, None
 
-            let documentVersionStillCurrent () =
+            let documentVersionStillCurrent =
                 match validatedDocumentVersion with
-                | Some version -> docs.GetVersionByPath(name) = Some version
-                | None -> true
+                | Some version -> documentVersionsGuard [ name, Some version ]
+                | None -> fun () -> true
 
             let lintSnapshotStillCurrent () =
                 requestStillCurrent () && documentVersionStillCurrent ()
@@ -4672,10 +4733,47 @@ type Server(client: ILanguageClient) =
             return preparedCommitRetryRequested
         }
 
+    /// Embedded game resources are identified by relative logical paths. They have no URI, so
+    /// a finding reported against one cannot be published and must not fail the whole batch.
+    let hasPublishablePath (path: string) = Path.IsPathFullyQualified path
+
+    /// A drain that keeps failing would retry the same batch in a busy loop. After this many
+    /// failures in a row it stops; the paths stay pending for the next scheduled pass.
+    let maxConsecutiveDrainFailures = 3
+    let mutable deferredDynamicFailures = 0
+    let mutable deferredRuleFailures = 0
+
+    /// The drains queue normalized keys. Restore the spelling the files are loaded and
+    /// published under; otherwise Windows clients receive a second, upper-cased URI and
+    /// entity lookups miss.
+    let restoreLoadedPaths (game: IGame) (files: string list) =
+        let requested = System.Collections.Generic.HashSet<string>(files |> Seq.map normaliseCachePath)
+        let loaded = System.Collections.Generic.Dictionary<string, string>()
+
+        let remember path =
+            let key = normaliseCachePath path
+            if requested.Contains key then loaded.TryAdd(key, path) |> ignore
+
+        for resource in game.AllFiles() do
+            match resource with
+            | EntityResource(path, _)
+            | FileResource(path, _)
+            | FileWithContentResource(path, _) -> remember path
+
+        for path in fileDiagnosticStates.Keys do
+            remember path
+
+        files
+        |> List.map (fun path ->
+            match loaded.TryGetValue(normaliseCachePath path) with
+            | true, loadedPath -> loadedPath
+            | false, _ -> path)
+
     let revalidateDeferredDynamicFiles (files: string list) =
         match gameObj with
         | None -> ()
         | Some game when not files.IsEmpty ->
+            let files = restoreLoadedPaths game files
             try
                 if isCompletionHeavyInteractiveWindow () then
                     scheduleDeferredDynamicRevalidation files
@@ -4718,11 +4816,11 @@ type Server(client: ILanguageClient) =
                                     CWTools.Main.DiagnosticInvalidation.Domain.NonLocalisation,
                                     normaliseCachePath filePath))
                             |> Map.ofList
+                        let batchDocumentsStillCurrent = documentVersionsGuard batchVersions
+                        let batchVersionByKey =
+                            batchVersions |> List.rev |> List.map (fun (filePath, version) -> normaliseCachePath filePath, version) |> Map.ofList
                         let batchStillCurrent () =
-                            sameModelEpoch batchModelEpoch (modelEpochSnapshot ())
-                            && batchVersions
-                               |> List.forall (fun (filePath, version) ->
-                                   docs.GetVersionByPath(filePath) = version)
+                            isCurrentModelEpoch batchModelEpoch && batchDocumentsStillCurrent ()
 
                         if not (batchStillCurrent ()) then
                             scheduleDeferredDynamicRevalidation queued
@@ -4780,7 +4878,7 @@ type Server(client: ILanguageClient) =
                                     |> Map.ofList
                                 let filesToPublish =
                                     queued
-                                    @ (refreshedDynamicDiagnostics |> List.map fst)
+                                    @ (refreshedDynamicDiagnostics |> List.map fst |> List.filter hasPublishablePath)
                                     |> List.distinctBy normaliseCachePath
                                 let publishEpoch = nextDiagnosticEpoch ()
 
@@ -4806,7 +4904,7 @@ type Server(client: ILanguageClient) =
                                             pathKey)
                                     if sameInvalidationAdmission admitted currentAdmission
                                        && sameIndexModelEpoch validatedModelEpoch (modelEpochSnapshot ())
-                                       && docs.GetVersionByPath(filePath) = (batchVersions |> List.tryFind (fst >> normaliseCachePath >> (=) pathKey) |> Option.bind snd) then
+                                       && docs.GetVersionByPath(filePath) = (batchVersionByKey |> Map.tryFind pathKey |> Option.flatten) then
                                         publishFileDiagnostics filePath merged
 
                                         let validatedVersion =
@@ -4838,38 +4936,67 @@ type Server(client: ILanguageClient) =
                                 let allocatedMB = (GC.GetTotalAllocatedBytes(false) - allocBefore) / 1048576L
                                 monitorLog Lint
                                     $"ValidateFiles local dynamic batch files={queued.Length} diagnostics={refreshedDynamicDiagnostics.Length} elapsedMs={validationSw.ElapsedMilliseconds} allocDeltaMB={allocatedMB}{getPerfDiagnosticSnapshot()}"
-            with e -> logDiag $"Deferred dynamic revalidation failed: {e.Message}"
+
+                deferredDynamicFailures <- 0
+            with e ->
+                deferredDynamicFailures <- deferredDynamicFailures + 1
+                monitorLog Lint $"Deferred dynamic revalidation failed attempt={deferredDynamicFailures}/{maxConsecutiveDrainFailures}: {e.Message}"
         | _ -> ()
 
     let deferredRevalidationLock = obj ()
     let mutable pendingDeferredRevalidationFiles: Set<string> = Set.empty
     let mutable deferredRevalidationInFlight = false
 
+    // Weak, so that a replaced workspace model can be collected.
+    let mutable validatableResourcePathsCache: (WeakReference * int * string array) option = None
+
+    /// Normalized paths of the loaded files a background pass can publish results for.
+    /// Files known by name only (textures, sounds, meshes) have nothing to validate and
+    /// skipped vanilla files never publish; queueing them would keep the drains busy with
+    /// tens of thousands of paths after every global invalidation.
+    let validatableResourcePaths (game: IGame) =
+        // Read the epoch first: a file added meanwhile advances it and forces a rebuild.
+        let fileSetEpoch = ResourceManagerEager.currentFileSet ()
+
+        match validatableResourcePathsCache with
+        | Some(cachedGame, cachedEpoch, paths) when
+            Object.ReferenceEquals(cachedGame.Target, game) && cachedEpoch = fileSetEpoch
+            ->
+            paths
+        | _ ->
+            let paths =
+                game.AllFiles()
+                |> Seq.choose (function
+                    | EntityResource(filePath, _)
+                    | FileWithContentResource(filePath, _) when not (shouldSkipVanillaFile filePath) ->
+                        Some(normaliseCachePath filePath)
+                    | _ -> None)
+                |> Seq.toArray
+
+            validatableResourcePathsCache <- Some(WeakReference game, fileSetEpoch, paths)
+            paths
+
     /// Known non-localisation paths the invalidation tracker currently reports as
     /// pending. Shared by the deferred drain and by `cwtools.ai.revalidateAll`, which
     /// invalidates globally and then reports exactly what the drain will pick up.
     let trackerPendingKnownPaths () =
-        let loadedResourcePaths =
-            match gameObj with
-            | Some currentGame ->
-                currentGame.AllFiles()
-                |> Seq.map (function
-                    | CWTools.Games.EntityResource(filePath, _)
-                    | CWTools.Games.FileResource(filePath, _)
-                    | CWTools.Games.FileWithContentResource(filePath, _) -> normaliseCachePath filePath)
-            | None -> Seq.empty
-        let known =
-            CWTools.Main.DiagnosticInvalidation.knownPaths
-                [ loadedResourcePaths
-                  fileDiagnosticStates.Keys |> Seq.map normaliseCachePath
-                  locCache.Keys |> Seq.map normaliseCachePath
-                  docs.OpenFiles() |> Seq.map (fun file -> normaliseCachePath file.FullName) ]
-            |> List.filter (fun path ->
-                diagnosticDomainForPath path = CWTools.Main.DiagnosticInvalidation.Domain.NonLocalisation)
-        diagnosticInvalidation.PendingPaths(
-            CWTools.Main.DiagnosticInvalidation.Domain.NonLocalisation,
-            known)
-        |> Set.ofList
+        let domain = CWTools.Main.DiagnosticInvalidation.Domain.NonLocalisation
+
+        if not (diagnosticInvalidation.MayHavePending domain) then
+            Set.empty
+        else
+            let loadedResourcePaths =
+                match gameObj with
+                | Some currentGame -> validatableResourcePaths currentGame
+                | None -> [||]
+            let known =
+                CWTools.Main.DiagnosticInvalidation.knownPaths
+                    [ Seq.ofArray loadedResourcePaths
+                      fileDiagnosticStates.Keys |> Seq.map normaliseCachePath
+                      locCache.Keys |> Seq.map normaliseCachePath
+                      docs.OpenFiles() |> Seq.map (fun file -> normaliseCachePath file.FullName) ]
+                |> List.filter (fun path -> diagnosticDomainForPath path = domain)
+            diagnosticInvalidation.PendingPaths(domain, known) |> Set.ofList
 
     do
         scheduleDeferredDynamicRevalidationImpl <- fun (files: string list) ->
@@ -4922,7 +5049,9 @@ type Server(client: ILanguageClient) =
                             lock deferredRevalidationLock (fun () ->
                                 pendingDeferredRevalidationFiles <-
                                     Set.union pendingDeferredRevalidationFiles (trackerPendingKnownPaths ())
-                                if Set.isEmpty pendingDeferredRevalidationFiles then
+                                if Set.isEmpty pendingDeferredRevalidationFiles
+                                   || deferredDynamicFailures >= maxConsecutiveDrainFailures then
+                                    deferredDynamicFailures <- 0
                                     deferredRevalidationInFlight <- false
                                     false
                                 else
@@ -4966,7 +5095,7 @@ type Server(client: ILanguageClient) =
         | None -> ()
         | Some game when not files.IsEmpty ->
             let queued =
-                files
+                restoreLoadedPaths game files
                 |> List.distinctBy normaliseCachePath
                 |> List.filter (fun file ->
                     // Only rule consumers take part: localisation files belong to the
@@ -5024,11 +5153,11 @@ type Server(client: ILanguageClient) =
                                         CWTools.Main.DiagnosticInvalidation.Domain.NonLocalisation,
                                         normaliseCachePath filePath))
                                 |> Map.ofList
+                            let batchDocumentsStillCurrent = documentVersionsGuard batchVersions
+                            let batchVersionByKey =
+                                batchVersions |> List.rev |> List.map (fun (filePath, version) -> normaliseCachePath filePath, version) |> Map.ofList
                             let batchStillCurrent () =
-                                sameModelEpoch batchModelEpoch (modelEpochSnapshot ())
-                                && batchVersions
-                                   |> List.forall (fun (filePath, version) ->
-                                       docs.GetVersionByPath(filePath) = version)
+                                isCurrentModelEpoch batchModelEpoch && batchDocumentsStillCurrent ()
 
                             if not (batchStillCurrent ()) then
                                 scheduleDeferredRuleRevalidation queued
@@ -5066,7 +5195,7 @@ type Server(client: ILanguageClient) =
                                     // No dynamic-parameter error filter here: these files
                                     // own plain rule diagnostics and that filter would drop
                                     // every one of them.
-                                    let refreshedByFile =
+                                    let refreshedDiagnostics =
                                         refreshedErrors
                                         |> List.map (fun (e: CWError) ->
                                             (e.code,
@@ -5078,11 +5207,13 @@ type Server(client: ILanguageClient) =
                                              e.relatedErrors))
                                         |> List.map parserErrorToDiagnostics
                                         |> List.filter diagnosticFilter
+                                    let refreshedByFile =
+                                        refreshedDiagnostics
                                         |> List.groupBy (fst >> normaliseCachePath)
                                         |> Map.ofList
                                     let filesToPublish =
                                         queued
-                                        @ (refreshedByFile |> Map.toSeq |> Seq.map fst |> Seq.toList)
+                                        @ (refreshedDiagnostics |> List.map fst |> List.filter hasPublishablePath)
                                         |> List.distinctBy normaliseCachePath
                                     let publishEpoch = nextDiagnosticEpoch ()
 
@@ -5100,7 +5231,7 @@ type Server(client: ILanguageClient) =
                                                 pathKey)
                                         if sameInvalidationAdmission admitted currentAdmission
                                            && sameIndexModelEpoch validatedModelEpoch (modelEpochSnapshot ())
-                                           && docs.GetVersionByPath(filePath) = (batchVersions |> List.tryFind (fst >> normaliseCachePath >> (=) pathKey) |> Option.bind snd) then
+                                           && docs.GetVersionByPath(filePath) = (batchVersionByKey |> Map.tryFind pathKey |> Option.flatten) then
                                             let merged =
                                                 DiagnosticMerge.mergeDeferredRuleDiagnostics
                                                     (existingDiagnosticsForFile filePath)
@@ -5150,7 +5281,11 @@ type Server(client: ILanguageClient) =
                                     let allocatedMB = (GC.GetTotalAllocatedBytes(false) - allocBefore) / 1048576L
                                     monitorLog Lint
                                         $"ValidateFiles local rule fan-out batch files={queued.Length} diagnostics={publishedCount} elapsedMs={validationSw.ElapsedMilliseconds} allocDeltaMB={allocatedMB}{getPerfDiagnosticSnapshot()}"
-                with e -> logDiag $"Deferred rule revalidation failed: {e.Message}"
+
+                    deferredRuleFailures <- 0
+                with e ->
+                    deferredRuleFailures <- deferredRuleFailures + 1
+                    monitorLog Lint $"Deferred rule revalidation failed attempt={deferredRuleFailures}/{maxConsecutiveDrainFailures}: {e.Message}"
         | _ -> ()
 
     let deferredRuleRevalidationLock = obj ()
@@ -5224,7 +5359,9 @@ type Server(client: ILanguageClient) =
                                     Set.union pendingDeferredRuleRevalidationFiles (restockDeferredRulePaths ())
                                 deferredRuleOwnedPaths <-
                                     Set.intersect deferredRuleOwnedPaths pendingDeferredRuleRevalidationFiles
-                                if Set.isEmpty pendingDeferredRuleRevalidationFiles then
+                                if Set.isEmpty pendingDeferredRuleRevalidationFiles
+                                   || deferredRuleFailures >= maxConsecutiveDrainFailures then
+                                    deferredRuleFailures <- 0
                                     deferredRuleRevalidationInFlight <- false
                                     false
                                 else
@@ -6168,9 +6305,8 @@ type Server(client: ILanguageClient) =
                                         lastCycleEditAction = isEditAction
                                         lastError = None })
                                 logDiag $"lint forceDeep={options.forceDeepLint}, forceGlobal={options.forceGlobalRefresh}, fastDefinitionIndex={options.fastDefinitionIndex}, forceDisk={options.forceDisk}, shallow={useShallowAnalyze}"
-                                let requestGeneration = lintGeneration lintPath
+                                let requestGeneration, requestStillCurrent = captureLintGeneration lintPath
                                 ownedLintGeneration <- Some(lintPath, requestGeneration)
-                                let requestStillCurrent () = lintGeneration lintPath = requestGeneration
                                 let priorDiagnostics =
                                     match fileDiagnosticStates.TryGetValue(lintPath) with
                                     | true, state -> state.diagnostics
@@ -6343,8 +6479,7 @@ type Server(client: ILanguageClient) =
                         if requiresFileRelint then
                             for doc in docs.OpenFiles() do
                                 let uri = filePathToUri(doc.FullName)
-                                let generation = lintGeneration doc.FullName
-                                let requestStillCurrent () = lintGeneration doc.FullName = generation
+                                let _, requestStillCurrent = captureLintGeneration doc.FullName
                                 let! _ = lint uri true false false false false requestStillCurrent  // idle re-lint is never an edit
                                 ()
 
@@ -6862,6 +6997,40 @@ type Server(client: ILanguageClient) =
                         ))
                 forceTrimMemory "post-full-background-validation"
         ) |> ignore
+
+    let hasBackgroundWork () =
+        let validation = validationRuntimeSnapshot ()
+
+        validation.inProgress
+        || validation.queueDepth > 0
+        || validation.debounceQueueDepth > 0
+        || (loadingRuntimeSnapshot ()).inProgress
+        || heavyAnalysisGate.CurrentCount = 0
+        || needsTypeRefresh
+        || delayedLocUpdate
+        || delayedScriptLocUpdate
+        || lock deferredRevalidationLock (fun () -> deferredRevalidationInFlight)
+        || lock deferredRuleRevalidationLock (fun () -> deferredRuleRevalidationInFlight)
+        || lock backgroundValidationLock (fun () -> backgroundValidationCts.IsSome)
+
+    do
+        async {
+            while true do
+                do! Async.Sleep 5000
+
+                try
+                    if
+                        Main.IdleMemoryTrim.shouldTrim
+                            (LSP.LanguageServer.clientIdleMs ())
+                            (hasBackgroundWork ())
+                            (GC.GetTotalAllocatedBytes(false) - lastTrimAllocBytes)
+                    then
+                        // One pass halves the pause, in case the user returns meanwhile.
+                        trimMemory false "idle"
+                with e ->
+                    logDiag $"Idle memory trim check failed: {e.Message}"
+        }
+        |> Async.Start
 
     let prepareWorkspace (uri: option<Uri>) =
         let sw = Stopwatch.StartNew()

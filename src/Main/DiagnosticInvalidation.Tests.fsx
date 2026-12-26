@@ -376,4 +376,29 @@ check
     "the warm-up helper forces the queued files"
     (programSource.Contains("game.ForceDynamicParameterDataForFiles batch", StringComparison.Ordinal))
 
+// The drains skip collecting the known paths when this is false, so it must never hide work.
+let shortcutTracker = Tracker()
+let shortcutPaths = [ "a"; "b" ]
+let pendingAgrees name =
+    let mayHavePending = shortcutTracker.MayHavePending Domain.NonLocalisation
+    let pending = shortcutTracker.PendingPaths(Domain.NonLocalisation, shortcutPaths)
+    check name (mayHavePending || pending.IsEmpty)
+check "a new tracker has nothing pending" (not (shortcutTracker.MayHavePending Domain.NonLocalisation))
+for invalidation in [ GlobalUnknown; Targeted(Set.singleton "a"); GlobalUnknown ] do
+    shortcutTracker.Invalidate(Domain.NonLocalisation, invalidation)
+    check "an invalidation is reported" (shortcutTracker.MayHavePending Domain.NonLocalisation)
+    check "the other domain is unaffected" (not (shortcutTracker.MayHavePending Domain.Localisation))
+    for path in shortcutPaths do
+        shortcutTracker.TryAdmit(Domain.NonLocalisation, path)
+        |> Option.iter (fun admission -> shortcutTracker.Complete(true, admission))
+        pendingAgrees "the shortcut never hides a pending path"
+    check "a drained tracker has nothing pending" (not (shortcutTracker.MayHavePending Domain.NonLocalisation))
+
+check
+    "validation polls a revision-guarded check instead of comparing every document"
+    (not (programSource.Contains("sameModelEpoch batchModelEpoch (modelEpochSnapshot ())", StringComparison.Ordinal)))
+check
+    "both drains publish under the loaded spelling of a path"
+    (programSource.Split("restoreLoadedPaths game files").Length = 3)
+
 printfn "DiagnosticInvalidation: all tests passed (%d scale paths)" scalePending.Length

@@ -58,4 +58,11 @@ check (recoveryDiagnostics.IsEmpty) (sprintf "successful multi-root parse produc
 let fallbackDiagnostics = collectWhenParseFails false [] (fun () -> [ "parser error" ])
 equal [ "parser error" ] fallbackDiagnostics "failed parses must still collect fallback diagnostics"
 
-printfn "PureDecisions regression tests passed (CompletionFallbackPolicy + PdxFragmentValidation)"
+// 3. IdleMemoryTrim Tests
+let quiet, volume = Main.IdleMemoryTrim.quietPeriodMs, Main.IdleMemoryTrim.minAllocatedBytes
+assertEqual "a quiet session with enough garbage is trimmed" true (Main.IdleMemoryTrim.shouldTrim quiet false volume)
+assertEqual "an active client is never paused" false (Main.IdleMemoryTrim.shouldTrim (quiet - 1L) false volume)
+assertEqual "background work is never paused" false (Main.IdleMemoryTrim.shouldTrim quiet true volume)
+assertEqual "a trimmed session is not collected again" false (Main.IdleMemoryTrim.shouldTrim quiet false (volume - 1L))
+
+printfn "PureDecisions regression tests passed (CompletionFallbackPolicy + PdxFragmentValidation + IdleMemoryTrim)"

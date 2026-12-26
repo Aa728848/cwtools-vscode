@@ -602,6 +602,11 @@ const RULES: DiagnosticRule[] = [
         pattern: /^Weapon component '(.+)' should not be less than 0\.0, got (.+)$/,
         zh: m => `武器组件字段 '${m[1]}' 的取值不能小于 0.0(当前为 ${m[2]}):引擎读取武器表时将其校验为非负数,负值会被跳过缩放并在游戏日志中报错。`,
     },
+    {
+        codes: ['CW292'],
+        pattern: /^Top-level inline_script is not supported in '([^']+)'/,
+        zh: m => `目录 '${m[1]}' 顶层不支持 inline_script(群星 4.6 该目录加载器未处理根作用域 inline_script):请把外层实体定义块留在当前文件中,仅在其内部使用 inline_script。`,
+    },
 ];
 
 function codeOf(diag: EnrichableDiagnostic): string | undefined {

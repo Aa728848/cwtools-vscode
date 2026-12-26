@@ -845,6 +845,32 @@ meanings. Comments and double-quoted strings are skipped.
 `.gui`、`.csv` 和 Shader 文件中的 `[[` 含义不同，不在此列。`#` 注释与双引号字符串
 内的 `[[` 会被跳过。
 
+## CW292
+
+**Top-level `inline_script` not supported in folder (E)** — verified against
+Stellaris 4.6 loader implementations, the following folders do not check
+`inline_script` (token `0x438` / `CreateInlineScriptReader`) in their
+root-level `CReader` loop:
+`common/component_templates`, `common/component_sets`,
+`common/section_templates`, `common/global_ship_designs`, `common/game_rules`,
+`common/colors`, `common/random_names`, `common/random_names/base`,
+`common/species_names`, `common/start_screen_messages`, `common/scripted_loc`,
+`common/on_actions`, `common/solar_system_initializers`,
+`common/scripted_variables`, and `common/defines`. Keep the outer definition
+block in the file and use `inline_script` inside it (nested expansion inside
+definition blocks continues to work).
+
+该目录顶层不支持 `inline_script`（E）：经群星 4.6 加载器源码核实，以下目录的
+根作用域 `CReader` 循环未处理 `inline_script`（token `0x438` /
+`CreateInlineScriptReader`）：`common/component_templates`、
+`common/component_sets`、`common/section_templates`、
+`common/global_ship_designs`、`common/game_rules`、`common/colors`、
+`common/random_names`、`common/random_names/base`、`common/species_names`、
+`common/start_screen_messages`、`common/scripted_loc`、`common/on_actions`、
+`common/solar_system_initializers`、`common/scripted_variables`、
+`common/defines`。请将外层实体定义块留在当前文件顶层，仅在其内部使用
+`inline_script`（定义块内部嵌套展开依然受支持）。
+
 ---
 
 # Shader diagnostics (CWFX) / Shader 诊断

@@ -97,6 +97,18 @@ inline_script = {
 - **新模板可读性偏好**：新建或整顿模板时，为减少阅读跳转、方便整块分发，可**优先考虑**将 `inline_script` 放在文件根部（`depth = 0`）或顶层实体一级（`depth = 1`），以及将 `potential = { ... }`、`allow = { ... }`、`resources = { ... }`、`modifier = { ... }` 等作为完整块放入 `sub/`；但遇到像组件/修正开关等已稳定运行的写法时，保持原样即可。
 - **既有代码边界**：对仓库原本已稳定运行的既有模板与写法（如 `modifier`/`ship_modifier` 内嵌、`components/` 下既有写法），不要擅自改动或扩大重构范围。
 
+### 3.5 顶层 `inline_script` 的引擎目录支持边界（4.6 源码实锤红线）
+- **不要假设所有目录都支持顶层 `inline_script`**：群星 4.6 反编译源码中，`CReader` 并非自动在顶层展开 `inline_script`（token `0x438`），而是由各数据库加载器自行判断并调用 `CreateInlineScriptReader`。
+- **已确认支持顶层 `inline_script` 的典型目录**：`common/buildings/`、`common/armies/`、`events/` 等标准 `TGameDatabaseObject` 与事件加载器。
+- **已确认不支持顶层 `inline_script` 的 15 个目录**（CWTools 已加入 **`CW292`** Error 报错；定义块**内部**仍支持嵌套展开）：
+  - `common/component_templates`（顶层仅认武器/通用/舰载机三类，其余直接 `ReportUnexpected`！）
+  - `common/component_sets`、`common/section_templates`、`common/global_ship_designs`
+  - `common/game_rules`、`common/colors`、`common/random_names`、`common/random_names/base`、`common/species_names`
+  - `common/start_screen_messages`、`common/scripted_loc`、`common/on_actions`、`common/solar_system_initializers`
+  - `common/scripted_variables`、`common/defines`
+- 在上述不支持目录中，必须把外层定义块（如 `utility_component_template = { ... }`、`ship_design = { ... }`）留在业务文件顶层，仅在其内部调用 `inline_script`。
+- **递归深度说明**：群星 4.6 的 `CreateInlineScriptReader` 以纯文本 `ReplaceAll("$PARAM$", value)` 后压入新的子 `CReader` 读取，源码本身没有硬编码的 5 层递归上限（§3.1 的 `≤ 4` 层作为工程维护与性能规范保留）。
+
 ---
 
 ## 4. 格式与编辑安全规范

@@ -6791,8 +6791,9 @@ type Server(client: ILanguageClient) =
                                     diagnosticInvalidation.Delete(normaliseCachePath filePath)
                                 else
                                     let currentVersion = docs.GetVersionByPath filePath
+                                    let admissionOpt = backgroundAdmissionIfCurrent filePath
                                     let isSuperseded =
-                                        (backgroundAdmissionIfCurrent filePath).IsNone
+                                        admissionOpt.IsNone
                                         || match fileDiagnosticStates.TryGetValue filePath with
                                            | true, prior when prior.epoch > publishEpoch -> true
                                            | true, prior when DiagnosticMerge.isValidatedDocumentVersionStale prior.validatedVersion currentVersion -> true
@@ -6813,6 +6814,9 @@ type Server(client: ILanguageClient) =
                                             Fresh
                                             []
                                             diagnostics
+                                        admissionOpt
+                                        |> Option.flatten
+                                        |> Option.iter (fun admission -> diagnosticInvalidation.Complete(true, admission))
 
                             diagnosticsByFile
                             |> Map.toSeq
@@ -6820,8 +6824,9 @@ type Server(client: ILanguageClient) =
                                 match entries with
                                 | (filePath, _) :: _ when not (loadedNormalised.Contains(normaliseCachePath filePath)) ->
                                     let currentVersion = docs.GetVersionByPath filePath
+                                    let admissionOpt = backgroundAdmissionIfCurrent filePath
                                     let isSuperseded =
-                                        (backgroundAdmissionIfCurrent filePath).IsNone
+                                        admissionOpt.IsNone
                                         || match fileDiagnosticStates.TryGetValue filePath with
                                            | true, prior when prior.epoch > publishEpoch -> true
                                            | true, prior when DiagnosticMerge.isValidatedDocumentVersionStale prior.validatedVersion currentVersion -> true
@@ -6837,7 +6842,7 @@ type Server(client: ILanguageClient) =
                                             Fresh
                                             []
                                             diagnostics
-                                        (backgroundAdmissionIfCurrent filePath)
+                                        admissionOpt
                                         |> Option.flatten
                                         |> Option.iter (fun admission -> diagnosticInvalidation.Complete(true, admission))
                                 | _ -> ())
@@ -8398,9 +8403,66 @@ type Server(client: ILanguageClient) =
                                     bumpTypesModelEpoch ()
                                     incrementalScriptedPatchCount <- incrementalScriptedPatchCount + 1
                                     clearTypeCaches ()
-                                    let revalidateFiles =
-                                        callFiles
+                                    let deletedInlineCallers =
+                                        if isInlineScriptDefinitionPath path then
+                                            match tryInlineScriptNameFromPath path with
+                                            | Some scriptName ->
+                                                try
+                                                    let staged = game.PrepareInlineScriptCallers [ scriptName ]
+                                                    let inlineWriterAcquired = tryEnterGameStateWriteLock commitWriteLockPollBudgetMs
+                                                    if not inlineWriterAcquired then
+                                                        needsTypeRefresh <- true
+                                                        lastTypeRefreshRequestAt <- DateTime.UtcNow
+                                                        addPendingRefreshDomains [ "types"; "rules" ]
+                                                        monitorLog Refresh
+                                                            $"DeleteInlineScriptCallers deferred: root writer busy file={path}"
+                                                        []
+                                                    else
+                                                        try
+                                                            match staged with
+                                                            | Some candidate when game.CommitInlineScriptCallers candidate -> candidate.callerFiles
+                                                            | _ -> []
+                                                        finally
+                                                            exitGameStateWriteLock ()
+                                                with e ->
+                                                    logDiag $"Inline_script caller refresh on delete failed for {path}: {e.Message}"
+                                                    []
+                                            | None -> []
+                                        else
+                                            []
+                                    try
+                                        let existingFiles =
+                                            game.AllFiles()
+                                            |> List.choose (fun r ->
+                                                let filePath =
+                                                    match r with
+                                                    | CWTools.Games.EntityResource(f, _) -> Some f
+                                                    | CWTools.Games.FileWithContentResource(f, _) -> Some f
+                                                    | CWTools.Games.FileResource(f, _) -> Some f
+                                                filePath |> Option.map fullPathOr)
+                                            |> Set.ofList
+                                        game.CleanupCache existingFiles
+                                    with e ->
+                                        logDiag $"CleanupCache after delete failed for {path}: {e.Message}"
+                                    let baseRevalidateFiles =
+                                        callFiles @ deletedInlineCallers
                                         |> List.filter (fun file -> normaliseCachePath file <> normaliseCachePath path)
+                                        |> List.distinctBy normaliseCachePath
+                                    let revalidateFiles =
+                                        if not baseRevalidateFiles.IsEmpty || not (isInlineScriptDefinitionPath path) then
+                                            baseRevalidateFiles
+                                        else
+                                            // If the caller already dropped the deleted template before the delete
+                                            // event arrived, still revalidate existing CW274 carriers once so stale
+                                            // relocated markers from the deleted nested script are cleared.
+                                            fileDiagnosticStates
+                                            |> Seq.choose (fun kvp ->
+                                                if normaliseCachePath kvp.Key <> normaliseCachePath path
+                                                   && (kvp.Value.diagnostics |> List.exists DiagnosticMerge.isDynamicExpansionDiagnostic) then
+                                                    Some kvp.Key
+                                                else
+                                                    None)
+                                            |> Seq.toList
                                     if not revalidateFiles.IsEmpty then
                                         scheduleDeferredRuleRevalidation revalidateFiles
                                     monitorLog Refresh $"RemoveScriptedTypes file={path} patches={incrementalScriptedPatchCount} refs={revalidateFiles.Length}"

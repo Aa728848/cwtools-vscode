@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.11.0] - 2026-12-26
+
+### 诊断导航与事件排错 / Diagnostic Navigation & Event Troubleshooting
+
+- **[特性] 看错误时直接定位当前文件并支持悬停快捷跳转（Locate active file in error views and jump from diagnostic hovers）**：
+  - 打开「检查概览」时复用只读视图，自动将当前文件置顶并滚动定位；新增「查看当前文件错误」与「跳转到当前文件」命令，检查概览及导出的 `errors.csv` 中所有文件、行列和关联位置均支持点击跳转。
+  - 鼠标悬停在红线或黄线报错上时，悬停提示直接列出关联根因跳转链接，并在底部提供当前文件错误统计及一键查看当前文件全部错误/在检查概览中定位当前文件的快捷入口。
+  - English: [Feature] Opening Inspection Overview now reuses a read-only view that pins and scrolls to the active file automatically. Added View Current File Diagnostics and Jump to Current File commands, and made file headings, line/column entries, related locations, and exported `errors.csv` rows clickable. Hovering over error or warning squiggles now lists deduplicated jump links to related root causes along with current-file counts and quick links to open current-file diagnostics or locate the file in Inspection Overview.
+
+- **[特性] 精确定位事件文件爆裂根因并关联“缺失事件”报错（Pinpoint broken event root causes and link them from missing-event diagnostics）**：
+  - 启动加载、后台全量扫描与编辑校验统一分析事件文件语法与结构断链：修复转义引号导致括号错乱，新增未闭合双引号、事件块未闭合吞并后续事件（含缩进错位子块定位与括号意外配平场景）、以及多余 `}` 提前截断事件的精准诊断与中文说明。
+  - 其他文件因事件文件解析或结构损坏而报“缺失事件”时，报错信息直接指出损坏的事件文件与出错行，并通过「相关信息」一键跳转到出错根因行和原事件声明位置。
+  - English: [Feature] Startup loading, background full validation, and single-file linting now share unified event-file syntax and structure diagnostics: fixed escaped-quote handling in brace scanning, added unclosed-string detection, unclosed event blocks swallowing subsequent events (with indentation mismatch pinpoint and balanced-brace cases), and premature event closes caused by extra `}` braces, with localized Chinese guidance. Missing-event diagnostics referencing an event declared in a broken event file or namespace now identify the failing file and line inline and attach clickable Related Information links to the root cause and original declaration.
+
 ## [3.10.2] - 2026-12-26
 
 ### 内存与性能 / Memory & Performance

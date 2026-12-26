@@ -1,5 +1,27 @@
 # Changelog
 
+## [3.11.1] - 2026-12-26
+
+### 脚本诊断与刷新 / Script Diagnostics & Refresh
+
+- **[修复] 顶层 `inline_script` 模板变更后刷新调用方类型并合并重复 `CW274`（Refresh caller types for top-level inline_script templates and coalesce duplicate CW274 diagnostics）**：
+  - 修改或删除 `inline_script` 模板后，受影响调用方现在会重新准备并提交脚本类型，并继续刷新依赖这些定义的跨文件引用方；由类型派生的动态修正符同步更新，写锁繁忙时回退到后续类型刷新，避免丢失更新。
+  - 顶层模板展开出的实体定义、引用查询与跳转现在归属到实际调用文件；多个调用方共享同一模板行产生的重复 `CW274` 合并为一条，并保留全部关联位置。
+  - English: [Fix] Editing or deleting an `inline_script` template now re-prepares and commits scripted types for affected callers, then refreshes cross-file type referrers and type-derived dynamic modifiers; if the writer lock is busy, the update falls back to a later type refresh instead of being lost. Definitions, reference lookups, and navigation for expanded top-level definitions now belong to the actual caller files, and duplicate `CW274` markers from callers sharing a template line are coalesced while retaining every related location.
+
+### 配套 MCP / Companion MCP
+
+- **[特性] 独立 MCP 包内置三项 Stellaris 编写技能并按需加载（Bundle three Stellaris authoring skills in the standalone MCP package for on-demand loading）**：
+  - 独立发布的 `cwtools-mcp 0.6.4` 内置 `stellaris-inline-script-templating`、`stellaris-parameter-patterns`、`stellaris-expression-patterns`。支持 MCP Resources 的 Agent 可通过 `cwtools://skills/catalog` 发现，再按需读取对应的 `cwtools://skills/<name>`，不依赖当前工作区，也不受 CWTools 项目支持状态限制；同名工作区或用户技能会覆盖内置版本。
+  - 该包独立维护和发布，不随扩展 VSIX 打包；扩展内同步提供生成快照的同步与漂移检查脚本。
+  - English: [Feature] The standalone `cwtools-mcp 0.6.4` release bundles `stellaris-inline-script-templating`, `stellaris-parameter-patterns`, and `stellaris-expression-patterns`. Agents that support MCP Resources can discover them through `cwtools://skills/catalog` and read a relevant `cwtools://skills/<name>` body on demand, independent of the workspace and even when CWTools is disabled for that directory; same-name workspace or user skills override the bundled copy. The package is released independently and is not included in the VSIX; this repository includes the snapshot sync and drift-check tooling.
+
+### 开发文档与 Agent 技能 / Documentation & Agent Skills
+
+- **[维护] 校正 inline_script 与参数/表达式技能文档（Correct inline_script, parameter, and expression skill guidance）**：
+  - 明确引号内参数、修正块内和深层子块内的 `inline_script` 调用在引擎中合法，将无引号拼接与较浅嵌套定位为风格偏好而非红线；补充 mod 标识前缀、通用化命名、保留旧薄壳接口、中文参数注释与 `@[...]` 公式特例校验规范。
+  - English: [Maintenance] Clarified that quoted parameters and `inline_script` calls inside modifier blocks or deeper sub-blocks are valid in the engine, treating unquoted concatenation and shallower nesting as style preferences rather than hard errors. Added guidance for mod prefixes, generalized names, preserving legacy thin wrapper APIs, aligned Chinese parameter comments, and preserving irregular values when extracting `@[...]` formulas.
+
 ## [3.11.0] - 2026-12-26
 
 ### 诊断导航与事件排错 / Diagnostic Navigation & Event Troubleshooting

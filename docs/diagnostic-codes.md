@@ -871,6 +871,30 @@ definition blocks continues to work).
 `common/defines`。请将外层实体定义块留在当前文件顶层，仅在其内部使用
 `inline_script`（定义块内部嵌套展开依然受支持）。
 
+## CW293
+
+**`inline_script` not supported inside string-list field (E)** — verified
+against Stellaris 4.6 loader implementations, `CReader::ReadUniform<CString>`
+and the `CDistrictType::ReadMember` `convert_to` loop read literal `CString`
+items directly without checking `inline_script` (token `0x438` /
+`CreateInlineScriptReader`). Placing `inline_script` directly inside
+`convert_to`, `building_sets`, `upgrades`, `prerequisites`, `zone_slots`,
+`size_restriction`, `class_restriction`, `tags`, `ai_tags`, or
+`point_defence_targets` causes the game to treat it as a literal ID error.
+This rule also checks inside `common/inline_scripts/` templates. Replace the
+entire field block from its parent definition via `inline_script` instead (for
+example `inline_script = "buildings/wg_building_sets_all"`).
+
+纯字符串列表字段内部不支持 `inline_script`（E）：经群星 4.6 加载器源码核实，
+`CReader::ReadUniform<CString>` 与 `CDistrictType::ReadMember` 的 `convert_to`
+读取循环直接按字面量读取 `CString`，不会识别 `inline_script`（token `0x438` /
+`CreateInlineScriptReader`）。在 `convert_to`、`building_sets`、`upgrades`、
+`prerequisites`、`zone_slots`、`size_restriction`、`class_restriction`、
+`tags`、`ai_tags`、`point_defence_targets` 列表内部直接编写 `inline_script`
+会被游戏当成字面量 ID 报错。本规则同样检查 `common/inline_scripts/` 模板自身。
+如需复用，请从外层定义块一级用 `inline_script` 整块输出整个字段（例如
+`inline_script = "buildings/wg_building_sets_all"`）。
+
 ---
 
 # Shader diagnostics (CWFX) / Shader 诊断

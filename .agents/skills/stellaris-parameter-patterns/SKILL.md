@@ -237,3 +237,4 @@ controller? = { NOR = { ... } }
 6. **把 `owner? =` 误当作普通 `exists = owner` 无脑合并**，或修改 `.yml` 时丢失 UTF-8 BOM。
 7. **新增通用参数缺少 mod 前缀导致撞名**：新建模板与新增基础核心函数的参数应统一加 mod 标识前缀（如 `WSG_TIER`、`WSG_RESOURCE`），与所在模块既有大小写风格一致；但不要擅自改动 `HEAD` 既有模板的老参数或对外薄壳函数的原有参数名。
 8. **嵌套模板批量改参串改或注释误伤**：批量重命名参数时须分两步——先按**目标子模板**的映射表只改调用块中的 `script` 路径和左侧参数键（绝不改右侧值或原版路径如 `trait/subtitle/council_*`），再按**父模板**映射表改自身的 `$P$`/`[[P]`；头部 `# 参数说明：` 块只替换明确的 `$OLD$` 引用，不要全文盲替换备注里的散落英文单词（如 `GFX ID` 中的 `ID`），且必须严格保留行尾换行符。
+9. **纯字符串列表字段内部禁用 `inline_script`（`CW293`）**：`convert_to`、`building_sets`、`upgrades`、`prerequisites`、`zone_slots`、`size_restriction`、`class_restriction`、`tags`、`ai_tags`、`point_defence_targets` 在群星 4.6 源码中只逐项读取字面量字符串，不能在其 `{ ... }` 内写 `inline_script`；如需模板化，必须从外层定义块一级整块输出整个字段。

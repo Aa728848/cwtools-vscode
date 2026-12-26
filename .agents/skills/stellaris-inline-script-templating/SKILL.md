@@ -12,6 +12,13 @@ capability-domain: paradox
 
 > **核心原则**：模板化的目标是**整合共性、留出未来维护与调平衡的修改空间、保持零行为漂移**，而不是把小块或固定内容硬拆成碎文件。
 
+### 标准重构流程与处理目标
+
+1. **先判引擎红线，再定重构范围**：先对照 `CW292`（15 个顶层禁 `inline_script` 目录）与 `CW293`（10 个纯字符串列表禁内部 `inline_script` 字段）；仅在源码实锤支持的目录做**完整顶层定义块**模板化，跳过定位器与零碎模块化拆分。
+2. **先合并前后数字关系（新旧模板全覆盖）**：审计**全仓**（含已提交旧模板与未收口的孤立中间态如 `*_1_2`），凡存在等级/档位数字关系（`1/2/3`、`t1/t2`、天幕/环世界两档等）且有明确规律的，统一收口为单模板 + 单一阶数参数（`$MOD_TIER$` / `$MOD_LEVEL$`）+ `@[...]` 自动算值，消除重复手填数字与冗余拆分文件。
+3. **保真处理非线性特例与算式安全**：`@[...]` 仅使用扁平 `+ - * /` 并优先写成 `A * $TIER$ ± B`；真正非线性、封顶或个别异常值须保留显式参数/基准值参数并注释说明，绝不强行拟合或抹平差异。
+4. **严格闭环校验与工具同步**：每次重构必须执行“展开 AST 语义与数值级等价校验”+“全仓健康体检（孤儿/循环/深度/括号/残留参数/`CW292`/`CW293`/非法算式全部归零）”；若同步改动了 `cwtools` 规则或本技能，须同步中英文诊断、文档、单测、决策记录与 `cwtools-mcp` 技能快照。
+
 ---
 
 ## 1. 适用边界：先做减法再抽模板
@@ -97,9 +104,9 @@ inline_script = {
 - **新模板可读性偏好**：新建或整顿模板时，为减少阅读跳转、方便整块分发，可**优先考虑**将 `inline_script` 放在文件根部（`depth = 0`）或顶层实体一级（`depth = 1`），以及将 `potential = { ... }`、`allow = { ... }`、`resources = { ... }`、`modifier = { ... }` 等作为完整块放入 `sub/`；但遇到像组件/修正开关等已稳定运行的写法时，保持原样即可。
 - **既有代码边界**：对仓库原本已稳定运行的既有模板与写法（如 `modifier`/`ship_modifier` 内嵌、`components/` 下既有写法），不要擅自改动或扩大重构范围。
 
-### 3.5 顶层 `inline_script` 的引擎目录支持边界（4.6 源码实锤红线）
+### 3.5 顶层与列表内部 `inline_script` 的引擎支持边界（4.6 源码实锤红线）
 - **不要假设所有目录都支持顶层 `inline_script`**：群星 4.6 反编译源码中，`CReader` 并非自动在顶层展开 `inline_script`（token `0x438`），而是由各数据库加载器自行判断并调用 `CreateInlineScriptReader`。
-- **已确认支持顶层 `inline_script` 的典型目录**：`common/buildings/`、`common/armies/`、`events/` 等标准 `TGameDatabaseObject` 与事件加载器。
+- **已确认支持顶层 `inline_script` 的典型目录**：`common/buildings/`、`common/districts/`、`common/ship_sizes/`、`common/armies/`、`events/` 等（其数据库构造传 `param_3 = 0`，启动加载走完整读取分支并识别 `0x438`）。
 - **已确认不支持顶层 `inline_script` 的 15 个目录**（CWTools 已加入 **`CW292`** Error 报错；定义块**内部**仍支持嵌套展开）：
   - `common/component_templates`（顶层仅认武器/通用/舰载机三类，其余直接 `ReportUnexpected`！）
   - `common/component_sets`、`common/section_templates`、`common/global_ship_designs`
@@ -107,6 +114,11 @@ inline_script = {
   - `common/start_screen_messages`、`common/scripted_loc`、`common/on_actions`、`common/solar_system_initializers`
   - `common/scripted_variables`、`common/defines`
 - 在上述不支持目录中，必须把外层定义块（如 `utility_component_template = { ... }`、`ship_design = { ... }`）留在业务文件顶层，仅在其内部调用 `inline_script`。
+- **纯字符串列表内部禁止写 `inline_script`**（CWTools 已加入 **`CW293`** Error 报错）：经 4.6 源码 `CReader::ReadUniform<CString>` 与 `CDistrictType::ReadMember`（`convert_to`）核实，以下列表循环不处理 `0x438`，写在列表 `{ ... }` 内部不会被展开，还会把 `inline_script` 当成非法 ID 报错：`convert_to`、`building_sets`、`upgrades`、`prerequisites`、`zone_slots`、`size_restriction`、`class_restriction`、`tags`、`ai_tags`、`point_defence_targets`。正确做法是在其**外层一级**整块输出 `<字段> = { ... }`（例如 `inline_script = "buildings/wg_building_sets_all"`）。
+- **避免无效的 `t1`/`t2` 拆分模板，并收口所有带前后数字关系的模板（含已提交模板与区划档位）**：只要同族多等级/多档位实体（如 1/2/3 级建筑、天幕世界/环世界两档区划）存在前后数字关系（线性、等差、等比或规则递增），**新旧模板都应统一合为一个通用模板**，通过单一阶数参数（如 `$MOD_TIER$` / `$MOD_LEVEL$`）配合 `@[...]` 内联算式自动推导数值，严禁拆成冗余的 `*_t1`/`*_t2` 或让调用方重复手填派生数字。审计同族时也应顺带检查遗留未模板化的中间态变体（如 `*_1_2`），避免散落在主模板之外。
+  - **算式安全边界**：`@[...]` 仅使用扁平的 `+ - * /`（不用括号 `()` 或 `^`），优先写成 `A * $TIER$ ± B` 而非 `-B + A * $TIER$`，彻底规避前置一元负号边界与非法 `-@[...]`；不要把 `@[...]` 拼进键名/本地化 ID（标识符变化改用 `sub/*_$TIER$`）。
+  - **规律辨识与保真**：对于只有 2–3 阶的数据，先区分“真实策划规律（如等差/翻倍/同档位比例）”与“偶合波动”；真正非线性、封顶或个别特例数值须保留显式参数或基准值参数（如 `$MOD_BONUS_BASE$`）并在注释中写明，禁止强行插值抹平差异；若涉及 2 的幂（如 `tooltip_1/2/4/8`），优先用 `sub/*_$LEVEL$` 映射键名并在注释注明适用阶数。
+- **定位器与零碎模块化边界**：`ship_sizes` 的 `section_slots` 定位器属于每艘船各自独立定义的字段，不要强行抽模板；也不要把 1–4 行的通用子块强行拆成大量碎片模板（优先做真正的完整顶层定义块模板化）。
 - **递归深度说明**：群星 4.6 的 `CreateInlineScriptReader` 以纯文本 `ReplaceAll("$PARAM$", value)` 后压入新的子 `CReader` 读取，源码本身没有硬编码的 5 层递归上限（§3.1 的 `≤ 4` 层作为工程维护与性能规范保留）。
 
 ---
@@ -127,7 +139,7 @@ inline_script = {
 7. **顶层整块模板与工具链/联动诊断区分**：Stellaris 引擎原生支持顶层 `inline_script` 展开完整定义（如 `$MOD_BUILDING_KEY$ = { ... }`、`utility_component_template = { ... }`）。若旧版 CWTools 出现以下现象，应先用递归 AST 展开核实语法合法性，再决定是否调整或修复工具链，切勿盲目拆回：
    - 顶层 `$KEY$ = {` 未按调用方文件归属索引导致跨文件引用误报（已在新版源码修复）；
    - `convert_to` 等字段中原本就存在的外部联动 mod 未定义 ID（原 `CW264`）被两层模板包装成 `CW274` 挂在模板调用行，或在多个调用方共享同一模板行时重复计数。
-   - 模板批量迁移目录后，LSP 可能因缓存未刷新临时报 `Missing inline_script`，先等待刷新或核对磁盘真实路径后再下结论。
+   - 模板批量迁移目录后，LSP 可能因缓存未刷新临时报 `Missing inline_script`，先等待刷新或核对磁盘真实路径后再下结论；若当前 VS Code 窗口运行的是旧版打包的 `release/bin/server/`，则新修复的 `CW274` 去重及 `CW292`/`CW293` 规则须重新打包或启动调试后才会生效。
 
 ---
 
@@ -137,9 +149,10 @@ CWTools 索引在批量重构后可能处于 `pending`/`stale`，**不可替代*
 
 1. **递归展开 AST 语义等价校验（vs `HEAD`）**
    - 仅展开本轮涉及的 `inline_scripts/<dir>/` 前缀，剥离注释、替换 `$PARAM$`（先替换再递归，确保动态路径被解析）、支持顶层 `$NAME$ = { ... }` 与 `@[...]` 算式 token；
-   - 按块级无序键值对做 canonical 比较，确保相对 `HEAD` **零字段差异、零数值漂移、零误删键**（实战曾捕获漏写 `is_event_design = yes`、漏 `encamped` 图标、`weight_modifier` 写错 `tech_plasma_3`、`add_modifier` 漏 `multiplier = 2/3`、少 `\n` 导致 `}` 被注释吞掉等真实问题）。
+   - 按块级无序键值对或逐定义 canonical 比较，**并对 `@[...]` 纯字面量四则运算做安全求值与数字归一化（如 `0.1 == 0.10`）**，确保相对 `HEAD`/重构前快照 **零字段差异、零数值漂移、零误删键**（实战曾捕获漏写 `is_event_design = yes`、漏 `encamped` 图标、`weight_modifier` 写错 `tech_plasma_3`、`add_modifier` 漏 `multiplier = 2/3`、少 `\n` 导致 `}` 被注释吞掉等真实问题）。
 2. **静态完整性检查**
    - 模板目录与全仓库交叉扫描（**硬性**）：**零孤儿模板、零断链引用、花括号配平、零未解析 `$PARAM$`**。
+   - 引擎红线与算式安全扫描（**硬性**）：**`CW292` 顶层不支持目录命中 = `0`、`CW293` 纯字符串列表内 `inline_script` 命中 = `0`、`@[...]` 含 `()`/`^` = `0`、非法 `-@[...]` = `0`**。
    - 调用图安全（**硬性**）：**最大递归栈深 `≤ 4`**，**直接自引用与间接循环依赖 = `0`**。
    - 可选风格检查（仅按项目偏好参考，**不作为违规判定**）：无引号参数写法、单行/多行排版统一、`depth = 0/1` 整块封装偏好。
 3. **Git 状态清理**
@@ -159,3 +172,5 @@ CWTools 索引在批量重构后可能处于 `pending`/`stale`，**不可替代*
 - **迁移脚本必须加 `__main__` 保护**：不要在顶层直接执行写入逻辑，防止被后续脚本 `import` 复用辅助函数时意外重跑导致文件二次套壳。
 - **基准集合与薄壳校验细节**：批量 `git mv`/`git rm` 后校验基准读取须用 `git ls-tree -r --name-only HEAD` 而非 `git ls-files`；校验 `@[...]` 算式重构时可在比较器中安全求值纯字面量四则运算并展开已知常量映射；校验脚本函数薄壳等价展开时**不要剥离 `optimize_memory`**，以免制造大面积伪差异或漏检缺失项。
 - **区分暂存与未暂存改动口径**：汇报改动规模时若仓库同时存在已暂存与未暂存变更，应以 `git diff HEAD --shortstat` 为准或分别列明，避免误读文件数。
+- **跨目录范围审计与汇报口径**：扫描“其他还有哪些可算式化/模板化目标”时，须覆盖 `common/buildings/`、`common/districts/`、`common/component_templates/` 等全量业务目录（不要只看 `common/inline_scripts/`），并在汇报中区分“已支持顶层整块模板化（如建筑/区划）”与“受 `CW292` 限制只能内嵌/查表（如武器/组件）”。
+- **同步 `cwtools-mcp` 内置技能快照**：每次修改 `.agents/skills/` 后，必须运行 `npm run sync:mcp-skills` 并用 `npm run check:mcp-skills` 校验通过。

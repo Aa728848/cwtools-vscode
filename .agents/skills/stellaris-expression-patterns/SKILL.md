@@ -218,4 +218,4 @@ check_variable = { which = tmp value < carrier.trigger:planet_size }
 6. **`export_trigger_value_to_variable` 漏写 `parameters`**：对于 `num_districts` 等带参数触发器，必须把参数包进 `parameters = { ... }`。
 7. **改用 `@[ ... ]` 自动公式时悄悄抹平非规律特例**：将同类条目统一推导为 `@[ a + b * $TIER$ ]` 前，须逐条与原值比对（如个别 2 级建筑为 `0.02/-0.02` 而同族为 `0.015/-0.015`）；差异项应保留原值表达式并单独交由用户拍板，禁止被公式无声覆盖。
 8. **复用既有公式时盲加 `min = 1` 保护**：并非所有旧公式都能随意夹紧下限（例如 `< 100` 人口或小数值会被错误抬升为 `1`），复用前必须确认边界语义。
-9. **谨慎控制 `@[ ... ]` 的应用范围**：优先用在 `cost`、`ai_resource_production`、`planet_modifier`、`resources` 等加载期数值字段；对于 `random_list` 权重、带负号拼接（如 `-$COST$`）等位置，先确认语法与工具兼容性，必要时保留字面量或独立参数。
+9. **谨慎控制 `@[ ... ]` 的应用范围与写法**：优先用在 `cost`、`ai_resource_production`、`planet_modifier`、`resources`、`base_buildtime` 等加载期数值字段；只使用扁平 `+ - * /` 并优先写成 `A * $TIER$ ± B`（避免 `()`、`^`、前置一元负号及非法 `-@[...]`），禁止把 `@[...]` 拼进键名或本地化 ID（标识符随等级变化改用 `sub/*_$TIER$`）。对于 `random_list` 权重、带负号拼接（如 `-$COST$`）等位置，先确认语法与工具兼容性，必要时保留字面量或独立参数。

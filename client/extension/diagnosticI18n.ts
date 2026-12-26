@@ -607,6 +607,11 @@ const RULES: DiagnosticRule[] = [
         pattern: /^Top-level inline_script is not supported in '([^']+)'/,
         zh: m => `目录 '${m[1]}' 顶层不支持 inline_script(群星 4.6 该目录加载器未处理根作用域 inline_script):请把外层实体定义块留在当前文件中,仅在其内部使用 inline_script。`,
     },
+    {
+        codes: ['CW293'],
+        pattern: /^inline_script is not supported inside string list '([^']+)'/,
+        zh: m => `纯字符串列表 '${m[1]}' 内部不支持 inline_script(群星 4.6 列表读取循环不处理 inline_script,会将其当成字面量 ID 报错):请把 inline_script 移到列表外层,整块输出 '${m[1]} = { ... }'。`,
+    },
 ];
 
 function codeOf(diag: EnrichableDiagnostic): string | undefined {

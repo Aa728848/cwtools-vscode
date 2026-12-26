@@ -5363,7 +5363,63 @@ type Server(client: ILanguageClient) =
             else
                 []
 
-        let refreshedInlineCallFiles =
+        let refreshTypesForInlineCallers (game: IGame) (callerFiles: string list) (reasonFile: string) =
+            let targets =
+                callerFiles
+                |> List.filter (fun file -> not (isInlineScriptDefinitionPath file))
+                |> List.distinctBy normaliseCachePath
+            if targets.IsEmpty then
+                []
+            else
+                let stagedOpt =
+                    gameStateLock.EnterReadLock()
+                    try
+                        game.PrepareScriptedTypes(targets, false)
+                    finally
+                        gameStateLock.ExitReadLock()
+
+                match stagedOpt with
+                | Some staged when staged.semanticChanged ->
+                    let writeWaitSw = Stopwatch.StartNew()
+                    let writerAcquired = tryEnterGameStateWriteLock commitWriteLockPollBudgetMs
+                    writeWaitSw.Stop()
+                    if not writerAcquired then
+                        clearTypeCaches ()
+                        needsTypeRefresh <- true
+                        lastTypeRefreshRequestAt <- DateTime.UtcNow
+                        addPendingRefreshDomains [ "types"; "rules" ]
+                        monitorLog Refresh
+                            $"RefreshInlineScriptCallerTypes deferred: root writer busy wait={writeWaitSw.ElapsedMilliseconds}ms file={reasonFile} callers={targets.Length}"
+                        []
+                    else
+                        let committed =
+                            try
+                                game.CommitScriptedTypes staged
+                            finally
+                                exitGameStateWriteLock ()
+                        if not committed then
+                            needsTypeRefresh <- true
+                            lastTypeRefreshRequestAt <- DateTime.UtcNow
+                            addPendingRefreshDomains [ "types"; "rules" ]
+                            []
+                        else
+                            bumpTypesModelEpoch ()
+                            incrementalScriptedPatchCount <- incrementalScriptedPatchCount + 1
+                            clearTypeCaches ()
+                            gameStateLock.EnterReadLock()
+                            try
+                                targets
+                                |> List.collect (fun target ->
+                                    let defs =
+                                        definitionsInStagedMaps staged.baseTypeDefInfo staged.typeDefInfo target
+                                    if defs.IsEmpty then []
+                                    else referenceFilesForChangedDefinitions game target defs)
+                                |> List.distinctBy normaliseCachePath
+                            finally
+                                gameStateLock.ExitReadLock()
+                | _ -> []
+
+        let refreshedInlineCallFiles, refreshedInlineTypeReferrers =
             if isEditAction && isInlineScriptDefinitionPath defFile then
                 match gameObj, tryInlineScriptNameFromPath defFile with
                 | Some game, Some scriptName ->
@@ -5399,19 +5455,20 @@ type Server(client: ILanguageClient) =
                                         monitorLog Performance
                                             $"WriteLock hold budget exceeded file={defFile} phase=inlineCaller wait={inlineWriteWaitSw.ElapsedMilliseconds}ms hold={inlineWriteHoldSw.ElapsedMilliseconds}ms"
 
-                        for file in refreshed do
+                        let typeReferrers = refreshTypesForInlineCallers game refreshed defFile
+                        for file in refreshed @ typeReferrers do
                             clearFileCaches file
                             markFileStale file "types"
 
                         if not refreshed.IsEmpty then
-                            logDiag $"Refreshed {refreshed.Length} inline_script caller(s) for {defFile}"
-                        refreshed
+                            logDiag $"Refreshed {refreshed.Length} inline_script caller(s) and {typeReferrers.Length} type referrer(s) for {defFile}"
+                        refreshed, typeReferrers
                     with e ->
                         logDiag $"Inline_script caller refresh failed for {defFile}: {e.Message}"
-                        []
-                | _ -> []
+                        [], []
+                | _ -> [], []
             else
-                []
+                [], []
 
         let callFiles =
             (if isEditAction then
@@ -5426,6 +5483,7 @@ type Server(client: ILanguageClient) =
                  [])
             @ indexedCallFiles
             @ refreshedInlineCallFiles
+            @ refreshedInlineTypeReferrers
             |> List.distinctBy normaliseCachePath
         if not callFiles.IsEmpty then
             logDiag $"Refreshing {callFiles.Length} call-site file(s) for definition {defFile}"
@@ -8592,7 +8650,7 @@ type Server(client: ILanguageClient) =
                                     bumpTypesModelEpoch ()
                                     incrementalScriptedPatchCount <- incrementalScriptedPatchCount + 1
                                     clearTypeCaches ()
-                                    let deletedInlineCallers =
+                                    let deletedInlineCallers, deletedInlineTypeReferrers =
                                         if isInlineScriptDefinitionPath path then
                                             match tryInlineScriptNameFromPath path with
                                             | Some scriptName ->
@@ -8605,20 +8663,63 @@ type Server(client: ILanguageClient) =
                                                         addPendingRefreshDomains [ "types"; "rules" ]
                                                         monitorLog Refresh
                                                             $"DeleteInlineScriptCallers deferred: root writer busy file={path}"
-                                                        []
+                                                        [], []
                                                     else
-                                                        try
-                                                            match staged with
-                                                            | Some candidate when game.CommitInlineScriptCallers candidate -> candidate.callerFiles
-                                                            | _ -> []
-                                                        finally
-                                                            exitGameStateWriteLock ()
+                                                        let callers =
+                                                            try
+                                                                match staged with
+                                                                | Some candidate when game.CommitInlineScriptCallers candidate -> candidate.callerFiles
+                                                                | _ -> []
+                                                            finally
+                                                                exitGameStateWriteLock ()
+                                                        let targets =
+                                                            callers
+                                                            |> List.filter (fun f -> not (isInlineScriptDefinitionPath f))
+                                                            |> List.distinctBy normaliseCachePath
+                                                        let referrers =
+                                                            if targets.IsEmpty then
+                                                                []
+                                                            else
+                                                                let typeStageOpt =
+                                                                    gameStateLock.EnterReadLock()
+                                                                    try
+                                                                        game.PrepareScriptedTypes(targets, false)
+                                                                    finally
+                                                                        gameStateLock.ExitReadLock()
+                                                                match typeStageOpt with
+                                                                | Some typeStage when typeStage.semanticChanged ->
+                                                                    let acquired = tryEnterGameStateWriteLock commitWriteLockPollBudgetMs
+                                                                    if not acquired then
+                                                                        needsTypeRefresh <- true
+                                                                        lastTypeRefreshRequestAt <- DateTime.UtcNow
+                                                                        addPendingRefreshDomains [ "types"; "rules" ]
+                                                                        []
+                                                                    else
+                                                                        let ok =
+                                                                            try game.CommitScriptedTypes typeStage
+                                                                            finally exitGameStateWriteLock ()
+                                                                        if ok then
+                                                                            bumpTypesModelEpoch ()
+                                                                            incrementalScriptedPatchCount <- incrementalScriptedPatchCount + 1
+                                                                            clearTypeCaches ()
+                                                                            gameStateLock.EnterReadLock()
+                                                                            try
+                                                                                targets
+                                                                                |> List.collect (fun t ->
+                                                                                    let defs = definitionsInStagedMaps typeStage.baseTypeDefInfo typeStage.typeDefInfo t
+                                                                                    if defs.IsEmpty then [] else referenceFilesForChangedDefinitions game t defs)
+                                                                                |> List.distinctBy normaliseCachePath
+                                                                            finally
+                                                                                gameStateLock.ExitReadLock()
+                                                                        else []
+                                                                | _ -> []
+                                                        callers, referrers
                                                 with e ->
                                                     logDiag $"Inline_script caller refresh on delete failed for {path}: {e.Message}"
-                                                    []
-                                            | None -> []
+                                                    [], []
+                                            | None -> [], []
                                         else
-                                            []
+                                            [], []
                                     try
                                         let existingFiles =
                                             game.AllFiles()
@@ -8634,7 +8735,7 @@ type Server(client: ILanguageClient) =
                                     with e ->
                                         logDiag $"CleanupCache after delete failed for {path}: {e.Message}"
                                     let baseRevalidateFiles =
-                                        callFiles @ deletedInlineCallers
+                                        callFiles @ deletedInlineCallers @ deletedInlineTypeReferrers
                                         |> List.filter (fun file -> normaliseCachePath file <> normaliseCachePath path)
                                         |> List.distinctBy normaliseCachePath
                                     let revalidateFiles =

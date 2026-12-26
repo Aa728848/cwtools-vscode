@@ -1,5 +1,21 @@
 # Changelog
 
+## [3.10.1] - 2026-12-26
+
+### 脚本诊断与刷新 / Script Diagnostics & Refresh
+
+- **[修复] 多层嵌套 `inline_script` 不再丢失 `CW274` 底层报错信息（Preserve underlying error messages in nested `inline_script` `CW274` diagnostics）**：
+  - 修复 `RuleValidationService` 在多层嵌套 `inline_script` 展开报错时直接将内层错误 `relatedErrors` 覆写为 `"Related source"` 并把外层 `CW274` 填充为内层通用提示的问题。现在每一层都会保留既有 `relatedErrors` 并透传底层真实子错误位置与消息（去重），使悬停提示能定位真正错误，并让客户端 `ignoredKeys` 白名单在任意嵌套层级下继续生效。
+  - English: [Fix] Fixed `RuleValidationService` overwriting inner `relatedErrors` with `"Related source"` and filling outer `CW274` markers with generic inner marker messages when nested `inline_script` expansions fail. Every layer now preserves existing `relatedErrors` and forwards underlying error locations and messages (deduplicated), so hover details stay actionable and client-side `ignoredKeys` matching works across arbitrary nesting depths.
+
+- **[修复] 删除 `inline_script` 文件后刷新调用方并清理 `ErrorCache` 残留（Refresh callers and clean `ErrorCache` when deleting `inline_script` files）**：
+  - 在 `FileChangeType.Deleted` 增量提交成功后，对被删除的 `inline_script` 补齐 `PrepareInlineScriptCallers` / `CommitInlineScriptCallers` 刷新（写锁繁忙时回退 `needsTypeRefresh`），立即调用 `game.CleanupCache` 清理已删源文件的跨文件错误残留，并在直接 caller 为空时触发一次现存 `CW274` 载体文件的重验。
+  - English: [Fix] After an incremental `FileChangeType.Deleted` commit, deleted `inline_script` files now run `PrepareInlineScriptCallers` / `CommitInlineScriptCallers` (falling back to `needsTypeRefresh` if the writer lock is busy), invoke `game.CleanupCache` immediately to purge stale cross-file entries from `ErrorCache`, and revalidate existing `CW274` carrier files once when no direct callers remain.
+
+- **[修复] 后台全量验证主循环补齐 `diagnosticInvalidation.Complete`（Mark background full validation files complete in `diagnosticInvalidation`）**：
+  - 修复全量后台验证主循环发布诊断后丢弃 `admission` 未调用 `Complete` 的问题，并复用单次 `backgroundAdmissionIfCurrent` 读取避免竞态，防止验证完成后诊断状态长期停留在 `stale` / `pendingFiles`。
+  - English: [Fix] Fixed the full background validation main loop dropping the admission returned by `backgroundAdmissionIfCurrent` without calling `diagnosticInvalidation.Complete`, reusing the single admission lookup to avoid races and preventing workspace diagnostics from remaining stuck in `stale` / `pendingFiles` after validation finishes.
+
 ## [3.10.0] - 2026-12-26
 
 ### 舰船设计工作台 / Ship Design Workbench

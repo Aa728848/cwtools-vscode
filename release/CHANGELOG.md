@@ -1,5 +1,21 @@
 # Changelog
 
+## [3.10.0] - 2026-12-26
+
+### 舰船设计工作台 / Ship Design Workbench
+
+- **[特性] 从 `inline_script` 模板解析武器标签与炮塔实体（Resolve weapon tags and turret entities from `inline_script` templates）**：
+  - 舰船设计目录现在会递归收集 `inline_script` 模板顶层 `tags = { ... }`（含参数 `$param$` 展开、深度限制与循环环检测，未解析占位符不会混入标签），与组件显式 `tags` 大小写不敏感去重合并；`weaponType` 优先选取 `weapon_type_energy` / `weapon_type_kinetic` / `weapon_type_explosive`，否则取首个其他 `weapon_type_*`。
+  - 区段模板炮塔实体查找在 `weaponType` 未命中时，现在会按组件 `tags` 顺序回退匹配，使仅声明自定义 `weapon_type_*` 标签的 `inline_script` 武器也能正确显示炮塔实体模型。
+  - English: [Feature] The ship design catalog now recursively collects top-level `tags = { ... }` from `inline_script` templates (expanding `$param$` placeholders with recursion-depth and cycle guards, excluding unresolved placeholders) and merges them case-insensitively with explicit component tags. `weaponType` prefers `weapon_type_energy`, `weapon_type_kinetic`, or `weapon_type_explosive`, falling back to the first other `weapon_type_*`. Turret entity lookup now falls back across component `tags` in order when `weaponType` misses, so inline weapons using custom `weapon_type_*` tags resolve their turret meshes.
+
+### 开发文档与 Agent 技能 / Documentation & Agent Skills
+
+- **[维护] 精简 `AGENTS.md` 并新增三项 Stellaris 开发技能（Streamline `AGENTS.md` and add three Stellaris authoring skills）**：
+  - 按渐进披露精简根目录 `AGENTS.md` 索引结构，不改变运行时行为。
+  - 新增 `stellaris-inline-script-templating`、`stellaris-parameter-patterns`、`stellaris-expression-patterns` 三项 `.agents/skills/` 技能文档，沉淀 `inline_script` 模板化与 `sub/` 分层规范、跨机制参数用法（含 `$P|default$` / `[[P]...]` 边界、管道传参、安全作用域 `?=` 及 `.yml` UTF-8 with BOM 铁律）与脚本表达式实战模式；上述开发文档不改变扩展 VSIX 运行时依赖。
+  - English: [Maintenance] Streamlined root `AGENTS.md` with progressive disclosure without changing runtime behavior. Added three `.agents/skills/` authoring skills—`stellaris-inline-script-templating`, `stellaris-parameter-patterns`, and `stellaris-expression-patterns`—capturing inline-script templating and `sub/` layering rules, cross-mechanism parameter patterns (including `$P|default$` / `[[P]...]` boundaries, piped script values, optional scopes `?=`, and UTF-8 with BOM for `.yml`), and script expression idioms.
+
 ## [3.9.2] - 2026-12-22
 
 ### 实体与模型预览 / Entity & Model Previews

@@ -36,6 +36,8 @@
     "commands.stellarisLanguageServices.inlineScript.previewExpandedFile.title": "预览当前文件的 inline_script 展开结果",
     "commands.stellarisLanguageServices.rules.manageConfigGroups.title": "管理规则来源",
     "commands.stellarisLanguageServices.diagnostics.openInspectionOverview.title": "打开检查概览",
+    "commands.stellarisLanguageServices.diagnostics.openCurrentFileOverview.title": "查看当前文件错误",
+    "commands.stellarisLanguageServices.diagnostics.jumpToCurrentFile.title": "跳转到当前文件",
     "commands.listAllFiles.title": "调试：列出所有文件",
     "commands.listAllLocFiles.title": "调试：列出所有本地化文件",
     "commands.debugrules.title": "调试：列出所有配置规则",

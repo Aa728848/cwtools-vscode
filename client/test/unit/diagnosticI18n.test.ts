@@ -430,4 +430,68 @@ describe('diagnostic i18n enrichment', () => {
             expect(foldRelatedCallSiteInformation(diags, false)).to.deep.equal(diags);
         });
     });
+
+    describe('event breakage and missing-event correlation i18n', () => {
+        it('translates correlated CW240 and CW222 missing-event diagnostics in Chinese and English', () => {
+            const cw240Exact = "Expected value of type event.country, got 'my_mod.2' — event file 'events/my_events.txt' broke at line 7: Event 'my_mod.1' (line 3) is not closed before 'my_mod.2' (line 13); likely missing '}' for 'if' opened at line 7 (first indentation mismatch at line 10)";
+            expect(buildDiagnosticHint(cw240Exact, 'CW240', true))
+                .to.include('my_mod.2')
+                .and.to.include('events/my_events.txt')
+                .and.to.include('第 7 行');
+            expect(buildDiagnosticHint(cw240Exact, 'CW240', false))
+                .to.include("events/my_events.txt")
+                .and.to.include('Related Information');
+
+            const cw240Ns = "Expected value of type event, got 'my_mod.9' — namespace 'my_mod' event file 'events/my_events.txt' broke at line 4: Unclosed string starting at line 4 col 12; subsequent braces and blocks are swallowed";
+            expect(buildDiagnosticHint(cw240Ns, 'CW240', true))
+                .to.include('my_mod')
+                .and.to.include('events/my_events.txt')
+                .and.to.include('第 4 行');
+
+            const cw222Exact = "The event id my_mod.2 is not defined — event file 'events/my_events.txt' broke at line 7: Missing '}'";
+            expect(buildDiagnosticHint(cw222Exact, 'CW222', true))
+                .to.include('my_mod.2')
+                .and.to.include('events/my_events.txt');
+
+            const cw222Ns = "The event id my_mod.9 is not defined — namespace 'my_mod' event file 'events/my_events.txt' broke at line 4: Unmatched '}'";
+            expect(buildDiagnosticHint(cw222Ns, 'CW222', true))
+                .to.include('my_mod')
+                .and.to.include('events/my_events.txt');
+        });
+
+        it('translates CW001_UNCLOSED_STRING, CW001_EVENT_BLOCK_UNCLOSED, CW001_EVENT_BLOCK_PREMATURE_CLOSE, and FParsec CW001', () => {
+            expect(buildDiagnosticHint('Unclosed string starting at line 4 col 12; subsequent braces and blocks are swallowed', 'CW001_UNCLOSED_STRING', true))
+                .to.include('第 4 行第 12 列')
+                .and.to.include('双引号');
+
+            expect(buildDiagnosticHint("Event 'my_mod.1' (line 3) is not closed before 'my_mod.2' (line 13) (and 2 more event(s)); likely missing '}' for 'if' opened at line 7 (first indentation mismatch at line 10)", 'CW001_EVENT_BLOCK_UNCLOSED', true))
+                .to.include('my_mod.1')
+                .and.to.include('my_mod.2')
+                .and.to.include('2 个事件')
+                .and.to.include('缩进错位');
+
+            expect(buildDiagnosticHint("Top-level 'option' outside any event block; event 'my_mod.10' (line 2) was closed prematurely at line 8 (likely extra '}' around line 7)", 'CW001_EVENT_BLOCK_PREMATURE_CLOSE', true))
+                .to.include('option')
+                .and.to.include('my_mod.10')
+                .and.to.include('第 8 行')
+                .and.to.include('第 7 行');
+
+            expect(buildDiagnosticHint('Error in Ln: 12 Col: 5\nExpecting: closing brace', 'CW001', true))
+                .to.include('第 12 行第 5 列');
+        });
+
+        it('translates event breakage relatedInformation in Chinese', () => {
+            const diag: EnrichableDiagnostic = {
+                code: 'CW240',
+                message: "Expected value of type event.country, got 'my_mod.2' — event file 'events/my_events.txt' broke at line 7: missing 1 closing '}'",
+                relatedInformation: [
+                    { location: {}, message: "Event file error root cause: missing 1 closing '}'" },
+                    { location: {}, message: "Event 'my_mod.2' is declared here, but could not be loaded because this file failed to parse" },
+                ],
+            };
+            enrichDiagnosticsInPlace([diag], true);
+            expect(diag.relatedInformation?.[0]?.message).to.include('事件文件错误根因：缺少 1 个右花括号');
+            expect(diag.relatedInformation?.[1]?.message).to.include("事件 'my_mod.2' 声明于此处");
+        });
+    });
 });

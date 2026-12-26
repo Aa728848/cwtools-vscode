@@ -22,12 +22,18 @@ the same file. Parser recovery can make follow-up messages incomplete.
 ## CW001
 
 **Syntax / parse error (E)** — the file could not be parsed. Variants:
-`CW001_MISSING_CLOSE_BRACE` (an opened `{` is never closed),
-`CW001_UNMATCHED_CLOSE_BRACE` (a `}` has no matching `{`),
-`CW001_RECOVERY_SKIPPED_BLOCK` / `CW001_STRUCTURAL_RECOVERY` (the parser
-skipped broken top-level blocks; other diagnostics may be incomplete until fixed).
+`CW001_UNCLOSED_STRING` (a quoted string is never closed, swallowing later
+braces and blocks), `CW001_MISSING_CLOSE_BRACE` (an opened `{` is never
+closed), `CW001_UNMATCHED_CLOSE_BRACE` (a `}` has no matching `{`),
+`CW001_EVENT_BLOCK_UNCLOSED` (an event block is not closed before the next
+event starts, pointing to the outer event, swallowed event, and first
+indentation mismatch when available), `CW001_EVENT_BLOCK_PREMATURE_CLOSE` (an
+extra `}` closed an event early, leaving clauses such as `option` or
+`immediate` at top level), `CW001_RECOVERY_SKIPPED_BLOCK` /
+`CW001_STRUCTURAL_RECOVERY` (the parser skipped broken top-level blocks; other
+diagnostics may be incomplete until fixed).
 
-语法/解析错误:文件无法解析。常见为花括号不配对(漏写或多写 `{`/`}`)。
+语法/解析错误:文件无法解析。常见变体包括：`CW001_UNCLOSED_STRING`（双引号字符串未闭合，后续花括号与块都被吞掉）、`CW001_MISSING_CLOSE_BRACE`（漏写 `}`）、`CW001_UNMATCHED_CLOSE_BRACE`（多写 `}`）、`CW001_EVENT_BLOCK_UNCLOSED`（事件块未闭合吞并后续事件，并通过相关信息指向外层事件、被吞并事件与首个缩进错位行）、`CW001_EVENT_BLOCK_PREMATURE_CLOSE`（多余 `}` 把事件提前闭合，导致 `option`/`immediate` 等子句掉到顶层）、`CW001_RECOVERY_SKIPPED_BLOCK` / `CW001_STRUCTURAL_RECOVERY`（解析恢复跳过了损坏的顶层块）。
 出现此错误时,本文件其余规则报错可能不完整或失真——**永远先修语法错误**。
 
 ## CW002
@@ -221,9 +227,12 @@ set on some paths leading to this event.
 ## CW222
 
 **Event id not defined (W)** — the referenced event id does not exist. Check
-the namespace and number, and that the event file is loaded.
+the namespace and number, and that the event file is loaded. When a broken
+event file under `events/` declares the same event id or namespace, the message
+and Related Information point directly to the parse/structure root cause and
+declaration line.
 
-引用的事件 ID 不存在。检查 `namespace` 与编号,确认事件文件在 `events/` 目录且已加载。
+引用的事件 ID 不存在。检查 `namespace` 与编号,确认事件文件在 `events/` 目录且已加载。如果 `events/` 下存在声明了该事件 ID 或命名空间但解析/结构失败的事件文件，报错消息与“相关信息”会直接指向出错行与原事件声明位置。
 
 ## CW223
 
@@ -351,6 +360,13 @@ got '...'`). When a similarly-named definition exists, the message appends
 不在枚举列表中,或引用了不存在的定义(`Expected value of type X` 表示
 此处需要一个已定义的 X,检查拼写或先创建该定义)。
 如果存在相近名称,报错会附带 `did you mean '...'?` 建议,通常直接采纳即可。
+
+When an `event` / `event.*` reference fails because an event file under
+`events/` failed to parse or had broken event-block structure, the message and
+Related Information point directly to the failing file's root-cause line and
+the event's declaration line.
+
+当 `event` / `event.*` 引用因 `events/` 下某个事件文件解析或结构损坏而失败时，报错消息与“相关信息”会直接指向出错文件的根因行与原事件声明行。
 
 ## CW241
 

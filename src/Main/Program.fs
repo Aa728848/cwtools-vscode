@@ -1543,6 +1543,7 @@ type PreparedWorkspace =
       fileList: JsonValue array
       loadedFilePaths: string list
       parserErrors: (string * Severity * string * string * range * int * CWRelatedError list option) list
+      brokenEventSnapshots: Main.EventSyntaxDiagnostics.BrokenEventFileSnapshot list
       initialDiagnostics: (string * Diagnostic) list
       loading: PreparedWorkspaceLoadingStats
       prepareLogMessages: string list }
@@ -1762,6 +1763,8 @@ type Server(client: ILanguageClient) =
     /// Per-file diagnostic metadata (freshness/epoch/counts), maintained by lint and delayedAnalyze
     let fileDiagnosticStates =
         System.Collections.Concurrent.ConcurrentDictionary<string, FileDiagnosticState>(filePathComparer)
+    let brokenEventFiles =
+        System.Collections.Concurrent.ConcurrentDictionary<string, Main.EventSyntaxDiagnostics.BrokenEventFileSnapshot>(StringComparer.Ordinal)
     let diagnosticInvalidation = CWTools.Main.DiagnosticInvalidation.Tracker()
 
     let diagnosticStateMutationLock = obj ()
@@ -3610,105 +3613,79 @@ type Server(client: ILanguageClient) =
         value.EndsWith(".cwt", StringComparison.OrdinalIgnoreCase)
 
     let scanBraceIssuesWithPrefix (prefix: string) (text: string) (filePath: string) =
-        let lines = text.Split('\n')
-        let stack = System.Collections.Generic.Stack<int * int>()  // (lineIdx, col)
-        let issues = ResizeArray<string * Severity * string * string * range * int * (CWRelatedError list) option>()
-        for lineIdx in 0 .. lines.Length - 1 do
-            let line = lines.[lineIdx]
-            let mutable col = 0
-            let mutable inString = false
-            while col < line.Length do
-                let ch = line.[col]
-                match ch with
-                | '#' when not inString ->
-                    col <- line.Length   // Skip end-of-line comments
-                | '"' ->
-                    inString <- not inString
-                    col <- col + 1
-                | '{' when not inString ->
-                    stack.Push(lineIdx, col)
-                    col <- col + 1
-                | '}' when not inString ->
-                    if stack.Count = 0 then
-                        let pos = mkRange filePath (mkPos (lineIdx + 1) col) (mkPos (lineIdx + 1) (col + 1))
-                        issues.Add($"{prefix}_UNMATCHED_CLOSE_BRACE", Severity.Error, filePath,
-                            sprintf "Unmatched '}' - no matching '{' found", pos, 1, None)
-                    else
-                        stack.Pop() |> ignore
-                    col <- col + 1
-                | _ ->
-                    col <- col + 1
-        // Unclosed left bracket
-        while stack.Count > 0 do
-            let openLine, openCol = stack.Pop()
-            let pos = mkRange filePath (mkPos (openLine + 1) openCol) (mkPos (openLine + 1) (openCol + 1))
-            issues.Add($"{prefix}_MISSING_CLOSE_BRACE", Severity.Error, filePath,
-                sprintf "Missing '}' for '{' opened at line %d col %d" (openLine + 1) (openCol + 1),
-                pos, 1, None)
-        issues |> Seq.toList
+        Main.EventSyntaxDiagnostics.scanBraceIssuesWithPrefix prefix text filePath
 
     let scanBraceIssues (text: string) (filePath: string) =
-        scanBraceIssuesWithPrefix "CW001" text filePath
+        Main.EventSyntaxDiagnostics.scanBraceIssues text filePath
 
     let splitTopLevelFragments (text: string) =
-        let lines = text.Split('\n')
-        let fragments = ResizeArray<int * int * string>()
-        let mutable depth = 0
-        let mutable startLine = 0
-        let mutable inString = false
-        let mutable brokenDepth = false
-        for lineIdx in 0 .. lines.Length - 1 do
-            let line = lines.[lineIdx]
-            let mutable col = 0
-            while col < line.Length do
-                match line.[col] with
-                | '#' when not inString -> col <- line.Length
-                | '"' ->
-                    inString <- not inString
-                    col <- col + 1
-                | '{' when not inString ->
-                    depth <- depth + 1
-                    col <- col + 1
-                | '}' when not inString ->
-                    if depth = 0 then brokenDepth <- true
-                    else depth <- depth - 1
-                    col <- col + 1
-                | _ -> col <- col + 1
-            if depth = 0 && not brokenDepth then
-                let fragmentText = String.Join("\n", lines.[startLine .. lineIdx]).Trim()
-                if fragmentText.Length > 0 then
-                    fragments.Add(startLine + 1, lineIdx + 1, fragmentText)
-                startLine <- lineIdx + 1
-        if startLine < lines.Length then
-            let fragmentText = String.Join("\n", lines.[startLine .. lines.Length - 1]).Trim()
-            if fragmentText.Length > 0 then
-                fragments.Add(startLine + 1, lines.Length, fragmentText)
-        fragments |> Seq.toList
+        Main.EventSyntaxDiagnostics.splitTopLevelFragments text
 
     let scanRecoveryIssuesWithPrefix (prefix: string) (text: string) (filePath: string) =
-        let fragments = splitTopLevelFragments text
-        let mutable parsedHealthy = 0
-        let issues = ResizeArray<string * Severity * string * string * range * int * (CWRelatedError list) option>()
-        for (startLine, endLine, fragmentText) in fragments do
-            if scanBraceIssuesWithPrefix prefix fragmentText filePath |> List.isEmpty then
-                match CKParser.parseString fragmentText filePath with
-                | Success _ -> parsedHealthy <- parsedHealthy + 1
-                | Failure(msg, p, _) ->
-                    let line = startLine + int p.Position.Line - 1
-                    let col = int p.Position.Column
-                    let pos = mkRange filePath (mkPos line col) (mkPos line (col + 1))
-                    issues.Add($"{prefix}_RECOVERY_SKIPPED_BLOCK", Severity.Warning, filePath,
-                        sprintf "Skipped structurally invalid top-level block around lines %d-%d: %s" startLine endLine msg,
-                        pos, 1, None)
-        if parsedHealthy > 0 then
-            let pos = mkRange filePath (mkPos 1 0) (mkPos 1 1)
-            issues.Add($"{prefix}_STRUCTURAL_RECOVERY", Severity.Information, filePath,
-                sprintf "Parser recovery parsed %d healthy top-level block(s); rule diagnostics may be stale until the syntax error is fixed." parsedHealthy,
-                pos, 1, None)
-        issues |> Seq.toList
+        Main.EventSyntaxDiagnostics.scanRecoveryIssuesWithPrefix prefix text filePath
 
     let scanRecoveryIssues (text: string) (filePath: string) =
-        scanRecoveryIssuesWithPrefix "CW001" text filePath
+        Main.EventSyntaxDiagnostics.scanRecoveryIssues text filePath
+
+    let updateBrokenEventSnapshot (filePath: string) (textOpt: string option) (diagnosticsForFile: Main.EventSyntaxDiagnostics.DiagnosticTuple list) =
+        if Main.EventSyntaxDiagnostics.isEventScriptFile filePath && not (shouldSkipVanillaFile filePath) then
+            let key = normaliseCachePath filePath
+            let hasStructuralIssue =
+                diagnosticsForFile
+                |> List.exists (fun (code, _, _, _, _, _, _) -> code.StartsWith("CW001", StringComparison.OrdinalIgnoreCase))
+            if hasStructuralIssue then
+                match textOpt with
+                | Some text ->
+                    match Main.EventSyntaxDiagnostics.buildBrokenEventSnapshotFromDiagnostics filePath text diagnosticsForFile with
+                    | Some snap -> brokenEventFiles.[key] <- snap
+                    | None -> brokenEventFiles.TryRemove key |> ignore
+                | None -> ()
+            else
+                brokenEventFiles.TryRemove key |> ignore
+
+    let annotateWithBrokenEvents (diagnostics: Main.EventSyntaxDiagnostics.DiagnosticTuple list) =
+        if brokenEventFiles.IsEmpty then
+            diagnostics
+        else
+            let index = Main.EventSyntaxDiagnostics.buildBrokenEventIndex brokenEventFiles.Values
+            Main.EventSyntaxDiagnostics.annotateMissingEventDiagnostics index diagnostics
+
+    let tryReadBoundedText (filePath: string) =
+        try
+            match docs.Get(FileInfo(filePath)) with
+            | Some(text, _) -> Some text
+            | None ->
+                let info = FileInfo(filePath)
+                let limitBytes = int64 (max 1 maxFileSize) * 1024L * 1024L
+                if info.Exists && info.Length <= limitBytes then
+                    Some(File.ReadAllText filePath)
+                else
+                    None
+        with _ -> None
+
+    let hasSuspiciousHealthyEventAst (entity: Entity) =
+        if not (Main.EventSyntaxDiagnostics.isEventScriptFile entity.filepath) then
+            false
+        else
+            let root = entity.rawEntity
+            let hasTopLevelForbidden =
+                root.Nodes
+                |> Seq.exists (fun n -> Main.EventSyntaxDiagnostics.topLevelForbiddenEventChildKeys.Contains n.Key)
+                || (root.Leaves
+                    |> Seq.exists (fun l -> Main.EventSyntaxDiagnostics.topLevelForbiddenEventChildKeys.Contains l.Key))
+            if hasTopLevelForbidden then
+                true
+            else
+                root.Nodes
+                |> Seq.exists (fun n ->
+                    Main.EventSyntaxDiagnostics.isEventBlockKey n.Key
+                    && (n.Nodes
+                        |> Seq.exists (fun child ->
+                            Main.EventSyntaxDiagnostics.isEventBlockKey child.Key
+                            && ((child.Nodes
+                                 |> Seq.exists (fun grand -> Main.EventSyntaxDiagnostics.nestedEventDefinitionKeys.Contains grand.Key))
+                                || (child.Leaves
+                                    |> Seq.exists (fun grand -> Main.EventSyntaxDiagnostics.nestedEventDefinitionKeys.Contains grand.Key))))))
 
     let workspaceCwtRoot () =
         match workspaceFolders with
@@ -3908,33 +3885,25 @@ type Server(client: ILanguageClient) =
                     (mkPos (int start.Line) (int start.Column))
                     (mkPos (int endp.Line) (int endp.Column))
 
-            let parserErrors =
+            let parserErrors, healthyEventStructureErrors =
                 match filetext with
-                | None -> []
-                | Some _ when name.EndsWith(".shader", StringComparison.OrdinalIgnoreCase) -> []
-                | Some _ when name.EndsWith(".fxh", StringComparison.OrdinalIgnoreCase) -> []
+                | None -> [], []
+                | Some _ when name.EndsWith(".shader", StringComparison.OrdinalIgnoreCase) -> [], []
+                | Some _ when name.EndsWith(".fxh", StringComparison.OrdinalIgnoreCase) -> [], []
                 | Some t ->
                     let parsed = CKParser.parseString t name
 
                     match name, parsed with
-                    | x, _ when isCurrentGameLocalisationFile x -> []
-                    | _, Success _ -> []
+                    | x, _ when isCurrentGameLocalisationFile x -> [], []
+                    | _, Success _ ->
+                        [], Main.EventSyntaxDiagnostics.analyzeHealthyEventFileStructure name t
                     | _, Failure(msg, p, _) ->
                         if isCwtFilePath name then
                             // CWT documents use their own diagnostic family
                             // (CWT001-CWT099 for parser/structure recovery).
-                            let parserDiag =
-                                [ ("CWT001", Severity.Error, name, msg, (getRange p.Position p.Position), 0, None) ]
-                            parserDiag
-                            @ scanBraceIssuesWithPrefix "CWT001" t name
-                            @ scanRecoveryIssuesWithPrefix "CWT001" t name
+                            Main.EventSyntaxDiagnostics.analyzeParseFailure "CWT001" name t msg p.Position, []
                         else
-                            let parserDiag =
-                                [ ("CW001", Severity.Error, name, msg, (getRange p.Position p.Position), 0, None) ]
-                            // Run the bracket scanner when Parser fails to provide more precise diagnostics
-                            let braceIssues = scanBraceIssues t name
-                            let recoveryIssues = scanRecoveryIssues t name
-                            parserDiag @ braceIssues @ recoveryIssues
+                            Main.EventSyntaxDiagnostics.analyzeParseFailure "CW001" name t msg p.Position, []
 
             let locErrors =
                 match locCache.TryGetValue(doc.LocalPath) with
@@ -3973,9 +3942,13 @@ type Server(client: ILanguageClient) =
             let scriptSemanticErrors =
                 match filetext with
                 | Some t when not (isCwtFilePath name) ->
-                    Main.WeaponComponentRangeValidation.diagnostics name t
+                    healthyEventStructureErrors
+                    @ Main.WeaponComponentRangeValidation.diagnostics name t
                     @ Main.ConditionalBlockValidation.diagnostics name t
                 | _ -> []
+
+            if not (isCwtFilePath name) then
+                updateBrokenEventSnapshot name filetext (parserErrors @ healthyEventStructureErrors)
 
             let errors =
                 match gameObj with
@@ -4635,7 +4608,10 @@ type Server(client: ILanguageClient) =
             let diagnosticsList =
                 match errors with
                 | [] -> []
-                | x -> x |> List.map parserErrorToDiagnostics
+                | x ->
+                    x
+                    |> annotateWithBrokenEvents
+                    |> List.map parserErrorToDiagnostics
             let visibleDiagnosticsList = diagnosticsList |> List.filter diagnosticFilter
             let validatedModelEpoch =
                 validationModelEpochAtComputation |> Option.defaultWith modelEpochSnapshot
@@ -6853,7 +6829,7 @@ type Server(client: ILanguageClient) =
                         // the full workspace consolidation runs in a single short lock window (<100ms).
                         use _heavyAnalysisLease = acquireHeavyAnalysisGate ()
 
-                        let (valErrors, locErrors) =
+                        let (valErrors, locErrors, healthyEventErrors) =
                             gameStateLock.EnterReadLock()
                             try
                                 (try
@@ -6873,6 +6849,25 @@ type Server(client: ILanguageClient) =
                                     |> List.map (fun e ->
                                         (e.code, e.severity, e.range.FileName, e.message, e.range, e.keyLength, e.relatedErrors))
 
+                                let healthyEventErrors =
+                                    let visitor =
+                                        { new IGameVisitor<Main.EventSyntaxDiagnostics.DiagnosticTuple list> with
+                                            member _.Visit typed =
+                                                typed.AllEntities()
+                                                |> Seq.choose (fun struct (entity, _) ->
+                                                    if not (shouldSkipVanillaFile entity.filepath) && hasSuspiciousHealthyEventAst entity then
+                                                        match tryReadBoundedText entity.filepath with
+                                                        | Some text ->
+                                                            let findings = Main.EventSyntaxDiagnostics.analyzeHealthyEventFileStructure entity.filepath text
+                                                            updateBrokenEventSnapshot entity.filepath (Some text) findings
+                                                            if findings.IsEmpty then None else Some findings
+                                                        | None -> None
+                                                    else
+                                                        None)
+                                                |> Seq.collect id
+                                                |> Seq.toList }
+                                    gameDispatcher.Dispatch visitor |> Option.defaultValue []
+
                                 let locRaw = game.LocalisationErrors(true, true)
                                 clearLocalisationDiagnosticCache ()
                                 cachedLocMap <- None
@@ -6885,13 +6880,14 @@ type Server(client: ILanguageClient) =
                                     |> List.map (fun e ->
                                         (e.code, e.severity, e.range.FileName, e.message, e.range, e.keyLength, e.relatedErrors))
 
-                                valErrors, locErrors
+                                valErrors, locErrors, healthyEventErrors
                             finally
                                 gameStateLock.ExitReadLock()
 
                         if not ct.IsCancellationRequested then
                             let allDiagnostics =
-                                allParserErrors @ valErrors @ locErrors
+                                allParserErrors @ healthyEventErrors @ valErrors @ locErrors
+                                |> annotateWithBrokenEvents
                                 |> List.map parserErrorToDiagnostics
                                 |> List.filter diagnosticFilter
 
@@ -7042,6 +7038,7 @@ type Server(client: ILanguageClient) =
         let mutable fileList: JsonValue array = [||]
         let mutable loadedFilePaths: string list = []
         let mutable parserErrors: (string * Severity * string * string * range * int * CWRelatedError list option) list = []
+        let mutable brokenEventSnapshots: Main.EventSyntaxDiagnostics.BrokenEventFileSnapshot list = []
         let mutable initialDiagnostics: (string * Diagnostic) list = []
         let mutable validationErrorCount = 0
         let mutable loadError: string option = None
@@ -7161,10 +7158,25 @@ type Server(client: ILanguageClient) =
                                    "logicalpath", JsonValue.String logicalPath |])
                         |> Array.ofList
 
-                    parserErrors <-
+                    let expandedParserResults =
                         game.ParserErrors()
                         |> List.map (fun (name, error, position) ->
-                            "CW001", Severity.Error, name, error, getRange position position, 0, None)
+                            if shouldSkipVanillaFile name then
+                                [ ("CW001", Severity.Error, name, error, getRange position position, 0, None) ], None
+                            else
+                                match tryReadBoundedText name with
+                                | Some text ->
+                                    let detailed = Main.EventSyntaxDiagnostics.analyzeParseFailure "CW001" name text error position
+                                    let snapshot =
+                                        if Main.EventSyntaxDiagnostics.isEventScriptFile name then
+                                            Main.EventSyntaxDiagnostics.buildBrokenEventSnapshotFromDiagnostics name text detailed
+                                        else None
+                                    detailed, snapshot
+                                | None ->
+                                    [ ("CW001", Severity.Error, name, error, getRange position position, 0, None) ], None)
+
+                    parserErrors <- expandedParserResults |> List.collect fst
+                    brokenEventSnapshots <- expandedParserResults |> List.choose snd
 
                     let openFileSet =
                         docs.OpenFiles()
@@ -7192,12 +7204,16 @@ type Server(client: ILanguageClient) =
                                 error.keyLength,
                                 error.relatedErrors)
 
+                    let brokenEventIndex =
+                        Main.EventSyntaxDiagnostics.buildBrokenEventIndex brokenEventSnapshots
+
                     validationErrorCount <- priorityValidationErrors.Length
                     initialDiagnostics <-
                         (parserErrors
                          |> List.filter (fun (_, _, file, _, _, _, _) ->
                              openFileSet.Contains(normaliseCachePath file) || priorityFilePaths.IsEmpty))
                         @ priorityValidationErrors
+                        |> Main.EventSyntaxDiagnostics.annotateMissingEventDiagnostics brokenEventIndex
                         |> List.map parserErrorToDiagnostics
                         |> List.filter diagnosticFilter
             with error ->
@@ -7212,6 +7228,7 @@ type Server(client: ILanguageClient) =
           fileList = fileList
           loadedFilePaths = loadedFilePaths
           parserErrors = parserErrors
+          brokenEventSnapshots = brokenEventSnapshots
           initialDiagnostics = initialDiagnostics
           loading =
             { workspaceRoot = workspaceRoot
@@ -7268,6 +7285,9 @@ type Server(client: ILanguageClient) =
             if entry.Value.diagnostics.Length > 0 then
                 publishFileDiagnostics entry.Key []
         clearFileDiagnosticStates ()
+        brokenEventFiles.Clear()
+        for snap in prepared.brokenEventSnapshots do
+            brokenEventFiles.[normaliseCachePath snap.FilePath] <- snap
         latestLintGenerations.Clear()
         committedInteractiveVersions.Clear()
         committedTypeIndexVersions.Clear()

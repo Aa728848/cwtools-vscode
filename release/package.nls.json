@@ -26,6 +26,8 @@
     "commands.stellarisLanguageServices.inlineScript.previewExpandedFile.title": "Preview Inline Scripts Expanded (This File)",
     "commands.stellarisLanguageServices.rules.manageConfigGroups.title": "Manage Rules Sources",
     "commands.stellarisLanguageServices.diagnostics.openInspectionOverview.title": "Open Inspection Overview",
+    "commands.stellarisLanguageServices.diagnostics.openCurrentFileOverview.title": "View Current File Diagnostics",
+    "commands.stellarisLanguageServices.diagnostics.jumpToCurrentFile.title": "Jump to Current File",
     "commands.listAllFiles.title": "Debug: list all files",
     "commands.listAllLocFiles.title": "Debug: list all loc files",
     "commands.debugrules.title": "Debug: list all config rules",

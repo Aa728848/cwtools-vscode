@@ -22,6 +22,40 @@ export interface EnrichableDiagnostic {
     message: string;
     source?: string;
     code?: string | number | { value: string | number; target?: unknown };
+    relatedInformation?: { location: unknown; message: string }[];
+}
+
+function translateEventCauseSuffixZh(rawSuffix: string): string {
+    return rawSuffix
+        .replace(
+            /likely missing '\}' for '([^']+)' opened at line (\d+) \(first indentation mismatch at line (\d+)\)/,
+            (_, openKey: string, openLine: string, mismatchLine: string) =>
+                `疑似 '${openKey}'（第 ${openLine} 行开启）缺少右花括号 '}'（首个缩进错位在第 ${mismatchLine} 行）`,
+        )
+        .replace(
+            /missing (\d+) closing '\}'/,
+            (_, count: string) => `缺少 ${count} 个右花括号 '}'`,
+        );
+}
+
+function translateEventRelatedMessageZh(message: string): string {
+    let m = /^Event file error root cause: (.+)$/.exec(message);
+    if (m) return `事件文件错误根因：${translateEventCauseSuffixZh(m[1]!)}`;
+    m = /^Event '([^']+)' is declared here, but could not be loaded because this file failed to parse$/.exec(message);
+    if (m) return `事件 '${m[1]}' 声明于此处，但因该文件解析失败未能加载`;
+    m = /^Event file for namespace '([^']+)' has a parse\/structure error here: (.+)$/.exec(message);
+    if (m) return `命名空间 '${m[1]}' 的事件文件在此处存在解析/结构错误：${translateEventCauseSuffixZh(m[2]!)}`;
+    m = /^Outer unclosed event '([^']+)' \(line (\d+)\)$/.exec(message);
+    if (m) return `外层未闭合事件 '${m[1]}'（第 ${m[2]} 行）`;
+    m = /^Swallowed event '([^']+)' starts here$/.exec(message);
+    if (m) return `被吞并的事件 '${m[1]}' 从此处开始`;
+    m = /^First indentation mismatch at line (\d+)$/.exec(message);
+    if (m) return `第 ${m[1]} 行出现首个缩进错位`;
+    if (message === 'Event closed prematurely here') return '事件在此处被提前闭合';
+    if (message === "Likely extra '}' here") return "此处疑为多余的右花括号 '}'";
+    m = /^Event '([^']+)' started here$/.exec(message);
+    if (m) return `事件 '${m[1]}' 从此处开始`;
+    return message;
 }
 
 interface DiagnosticRule {
@@ -99,7 +133,58 @@ const RULES: DiagnosticRule[] = [
         en: () => 'Move user_scope to the first entry and scope to the second entry in the same scripted_action block.',
     },
 
+    // ---- Missing event correlated with broken event file (must precede generic CW240/CW222) ----
+    {
+        codes: ['CW240'],
+        pattern: /^Expected value of type ([A-Za-z0-9_.:-]+), got '([^']*)'(?: \(did you mean '([^']+)'\?\))? — event file '(.+)' broke at line (\d+): (.+)$/,
+        zh: m => `事件 "${m[2]}"（类型 ${m[1]}）未能加载：所在事件文件 "${m[4]}" 在第 ${m[5]} 行解析/结构异常（${translateEventCauseSuffixZh(m[6]!)}）；请查看"相关信息"直接跳转到出错行与事件声明。`,
+        en: m => `Event '${m[2]}' is declared in '${m[4]}', which broke at line ${m[5]} (${m[6]}); see Related Information to jump straight to the cause.`,
+    },
+    {
+        codes: ['CW240'],
+        pattern: /^Expected value of type ([A-Za-z0-9_.:-]+), got '([^']*)'(?: \(did you mean '([^']+)'\?\))? — namespace '([^']+)' event file '(.+)' broke at line (\d+): (.+)$/,
+        zh: m => `事件 "${m[2]}"（类型 ${m[1]}）未能加载：命名空间 '${m[4]}' 的事件文件 "${m[5]}" 在第 ${m[6]} 行解析/结构异常（${translateEventCauseSuffixZh(m[7]!)}）；请查看"相关信息"定位该文件出错位置。`,
+        en: m => `Event file '${m[5]}' for namespace '${m[4]}' broke at line ${m[6]} (${m[7]}); see Related Information to jump straight to the cause.`,
+    },
+    {
+        codes: ['CW222'],
+        pattern: /^The event id (\S+) is not defined — event file '(.+)' broke at line (\d+): (.+)$/,
+        zh: m => `事件 ID "${m[1]}" 未能加载：所在事件文件 "${m[2]}" 在第 ${m[3]} 行解析/结构异常（${translateEventCauseSuffixZh(m[4]!)}）；请查看"相关信息"直接跳转到出错行与事件声明。`,
+        en: m => `Event '${m[1]}' is declared in '${m[2]}', which broke at line ${m[3]} (${m[4]}); see Related Information to jump straight to the cause.`,
+    },
+    {
+        codes: ['CW222'],
+        pattern: /^The event id (\S+) is not defined — namespace '([^']+)' event file '(.+)' broke at line (\d+): (.+)$/,
+        zh: m => `事件 ID "${m[1]}" 未能加载：命名空间 '${m[2]}' 的事件文件 "${m[3]}" 在第 ${m[4]} 行解析/结构异常（${translateEventCauseSuffixZh(m[5]!)}）；请查看"相关信息"定位该文件出错位置。`,
+        en: m => `Event file '${m[3]}' for namespace '${m[2]}' broke at line ${m[4]} (${m[5]}); see Related Information to jump straight to the cause.`,
+    },
+
     // ---- Syntax / structure (CW001*, CW002) ----
+    {
+        codes: ['CW001_UNCLOSED_STRING', 'CWT001_UNCLOSED_STRING'],
+        pattern: /^Unclosed string starting at line (\d+) col (\d+)/,
+        zh: m => `第 ${m[1]} 行第 ${m[2]} 列开始的双引号字符串未闭合，后续的花括号与代码块都被吞入字符串中；补上闭合的英文双引号 '"'。`,
+        en: m => `Close the quoted string opened at line ${m[1]} col ${m[2]} so subsequent blocks parse correctly.`,
+    },
+    {
+        codes: ['CW001_EVENT_BLOCK_UNCLOSED'],
+        pattern: /^Event '([^']+)' \(line (\d+)\) is not closed before '([^']+)' \(line (\d+)\)(?: \(and (\d+) more event\(s\)\))?(?:; (.+))?$/,
+        zh: m => {
+            const extra = m[5] ? `（及后续 ${m[5]} 个事件）` : '';
+            const cause = m[6] ? `：${translateEventCauseSuffixZh(m[6])}` : '';
+            return `事件 '${m[1]}'（第 ${m[2]} 行）在 '${m[3]}'（第 ${m[4]} 行）${extra}出现前尚未闭合${cause}。请查看"相关信息"定位外层事件、被吞并事件与缩进错位行。`;
+        },
+        en: () => 'Check Related Information for the outer unclosed event, swallowed event, and first indentation mismatch.',
+    },
+    {
+        codes: ['CW001_EVENT_BLOCK_PREMATURE_CLOSE'],
+        pattern: /^Top-level '([^']+)' outside any event block; event '([^']+)' \(line (\d+)\) was closed prematurely at line (\d+)(?: \(likely extra '\}' around line (\d+)\))?$/,
+        zh: m => {
+            const extra = m[5] ? `（疑似第 ${m[5]} 行附近多写了 '}'）` : '';
+            return `顶层出现孤立的事件子句 '${m[1]}'：事件 '${m[2]}'（第 ${m[3]} 行）已在第 ${m[4]} 行被提前闭合${extra}。请检查"相关信息"并删掉多余的右花括号 '}'。`;
+        },
+        en: () => "Remove the extra '}' inside the event block so its trailing clauses stay inside it.",
+    },
     {
         pattern: /^Missing '\}' for '\{' opened at line (\d+) col (\d+)/,
         zh: m => `缺少右花括号 "}":第 ${m[1]} 行第 ${m[2]} 列的 "{" 没有闭合,从那里向下检查块结构。`,
@@ -117,6 +202,11 @@ const RULES: DiagnosticRule[] = [
     {
         pattern: /^Parser recovery parsed (\d+) healthy top-level block/,
         zh: () => '文件存在语法错误,解析器只恢复了部分内容;在语法错误修复前,本文件的规则校验结果可能不完整。',
+    },
+    {
+        codes: ['CW001'],
+        pattern: /^Error in Ln:\s*(\d+)\s+Col:\s*(\d+)/,
+        zh: m => `语法解析失败（第 ${m[1]} 行第 ${m[2]} 列）：请先检查该位置附近的花括号、引号与等号 "=" 是否成对且完整。`,
     },
     {
         codes: ['CW002'],
@@ -577,6 +667,11 @@ export function enrichDiagnosticsInPlace(diagnostics: EnrichableDiagnostic[], is
     for (const diag of diagnostics) {
         if (!diag.source || /^CW\d/i.test(diag.source)) {
             diag.source = 'CWTools';
+        }
+        if (isChinese && diag.relatedInformation) {
+            for (const rel of diag.relatedInformation) {
+                rel.message = translateEventRelatedMessageZh(rel.message);
+            }
         }
         if (diag.message.includes(HINT_PREFIX)) continue;
         const hint = buildDiagnosticHint(diag.message, codeOf(diag), isChinese);

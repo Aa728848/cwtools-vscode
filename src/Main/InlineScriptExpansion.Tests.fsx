@@ -55,4 +55,19 @@ let cyclic = expandFile "x.txt" "inline_script = loop/a\n" (function
 contains "循环引用" (String.concat "|" cyclic.Warnings)
 contains "loop/a" cyclic.Text
 
+let emptyQuotedArg =
+    expandFile
+        "x.txt"
+        "weapon_component_template = {\n\tinline_script = {\n\t\tscript = nested/empty_outer\n\t\tSHIPSIZE = \"\"\n\t}\n}\n"
+        (function
+            | "nested/empty_outer" ->
+                Some "inline_script = {\n\tscript = nested/empty_inner\n\tSHIPSIZE = $SHIPSIZE$\n}\ninline_script = {\n\tscript = nested/after\n}"
+            | "nested/empty_inner" -> Some "size_check = yes"
+            | "nested/after" -> Some "after_check = yes"
+            | _ -> None)
+contains "size_check = yes" emptyQuotedArg.Text
+contains "after_check = yes" emptyQuotedArg.Text
+assertEqual "empty quoted argument still expands nested inline scripts" 3 emptyQuotedArg.ExpandedCount
+assertEqual "empty quoted argument produces no warnings" [] emptyQuotedArg.Warnings
+
 printfn "InlineScriptExpansion regression tests passed"

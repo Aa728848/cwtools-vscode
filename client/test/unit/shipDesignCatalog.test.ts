@@ -331,6 +331,42 @@ describe('ship design catalog and slots', () => {
         ]);
     });
 
+    it('keeps inline_script weapon keys aligned when preceded by a keyed template that also uses inline_script', async () => {
+        const mixedFiles: Record<string, string> = {
+            ...FILES,
+            'common/inline_scripts/ed/effect_only.txt': 'tags = { weapon_type_explosive }',
+            'common/inline_scripts/ed/gun.txt': [
+                'key = $KEY$',
+                'icon = $ICON$',
+                'size = large',
+                'component_set = $SET$',
+                'power = -10',
+            ].join('\n'),
+            'common/component_templates/mixed_inline.txt': [
+                'weapon_component_template = {',
+                ' key = "DIRECT_MISSILE"',
+                ' icon = "GFX_missile"',
+                ' size = torpedo',
+                ' component_set = "DIRECT_MISSILE"',
+                ' inline_script = { script = ed/effect_only }',
+                '}',
+                'weapon_component_template = {',
+                ' inline_script = { script = ed/gun KEY = "AFTER_MISSILE_GUN" ICON = "GFX_after_gun" SET = "AFTER_MISSILE_GUN" }',
+                ' hidden = yes',
+                '}',
+            ].join('\n'),
+        };
+        const catalog = await loadShipDesignCatalog(new MemorySource(mixedFiles));
+        expect(catalog.warnings.filter(w => w.includes('mixed_inline.txt'))).to.deep.equal([]);
+        const missile = lookupShipDesignComponent(catalog, 'DIRECT_MISSILE');
+        const gun = lookupShipDesignComponent(catalog, 'AFTER_MISSILE_GUN');
+        expect(missile?.icon).to.equal('GFX_missile');
+        expect(missile?.size).to.equal('torpedo');
+        expect(gun?.icon).to.equal('GFX_after_gun');
+        expect(gun?.size).to.equal('large');
+        expect(gun?.componentSet).to.equal('AFTER_MISSILE_GUN');
+    });
+
     it('returns incompatibility reasons when all candidates are requested', async () => {
         const catalog = await loadShipDesignCatalog(new MemorySource(FILES, ['gfx/models/ships/humanoid_01']));
         const design = parseShipDesignDocument(DESIGN_SOURCE).designs[0];

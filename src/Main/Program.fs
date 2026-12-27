@@ -1740,6 +1740,10 @@ type Server(client: ILanguageClient) =
     /// Per-file diagnostic metadata (freshness/epoch/counts), maintained by lint and delayedAnalyze
     let fileDiagnosticStates =
         System.Collections.Concurrent.ConcurrentDictionary<string, FileDiagnosticState>(filePathComparer)
+    /// Per-file cooldown table for asynchronous revalidation triggered by MCP diagnostic queries.
+    let mcpAutoRevalidateAt =
+        System.Collections.Concurrent.ConcurrentDictionary<string, DateTime>(filePathComparer)
+    let mcpAutoRevalidateCooldown = TimeSpan.FromSeconds(3.0)
     let brokenEventFiles =
         System.Collections.Concurrent.ConcurrentDictionary<string, Main.EventSyntaxDiagnostics.BrokenEventFileSnapshot>(StringComparer.Ordinal)
     let diagnosticInvalidation = CWTools.Main.DiagnosticInvalidation.Tracker()
@@ -3894,7 +3898,7 @@ type Server(client: ILanguageClient) =
             let mutable lintUpdateSuperseded = false
             let mutable preparedCommitRetryRequested = false
             let mutable validationModelEpochAtComputation: ValidationModelEpoch option = None
-            let invalidationAdmission =
+            let mutable invalidationAdmission =
                 diagnosticInvalidation.TryAdmit(diagnosticDomainForPath name, normaliseCachePath name)
             let applicableCachedLocErrors = if isEditAction then [] else locErrors
 
@@ -4479,6 +4483,11 @@ type Server(client: ILanguageClient) =
                             | Some staged ->
                                 gameStateLock.EnterReadLock()
                                 try
+                                    // Refresh admission right before validating against the newly committed
+                                    // model so this lint pass does not reject its own commit's invalidation.
+                                    if incrementalCommitSucceeded then
+                                        invalidationAdmission <-
+                                            diagnosticInvalidation.TryAdmit(diagnosticDomainForPath name, normaliseCachePath name)
                                     let result =
                                         match game with
                                         | :? ICancellableFileValidation as cancellable ->
@@ -4507,6 +4516,11 @@ type Server(client: ILanguageClient) =
                             // completion requests run alongside it.
                             gameStateLock.EnterReadLock()
                             try
+                                // Same post-commit admission refresh for deep/cached revalidation so
+                                // fixes committed in this pass publish immediately and clear old errors.
+                                if incrementalCommitSucceeded then
+                                    invalidationAdmission <-
+                                        diagnosticInvalidation.TryAdmit(diagnosticDomainForPath name, normaliseCachePath name)
                                 let result =
                                     match game with
                                     | :? ICancellableFileValidation as cancellable ->
@@ -8862,6 +8876,20 @@ type Server(client: ILanguageClient) =
                                 0 }
                         gameDispatcher.Dispatch builder |> ignore
                         result
+                let expandInlinePreview (templatePath: string) (text: string) =
+                    if not (text.Contains("inline_script", StringComparison.OrdinalIgnoreCase)) then
+                        text
+                    else
+                        let lookup =
+                            gameDispatcher.Dispatch
+                                { new IGameVisitor<string -> string option> with
+                                    member _.Visit game = InlineExpansion.templateLookupFromEntities (game.AllEntities()) }
+                            |> Option.defaultValue (fun _ -> None)
+                        let res = InlineExpansion.expandFileWithLimits 8 120 32000 templatePath text lookup
+                        if res.Text.Length > 4000 then
+                            res.Text.Substring(0, 4000) + "\n..."
+                        else
+                            res.Text
                 let! hover =
                     hoverDocument
                         gameDispatcher
@@ -8870,6 +8898,7 @@ type Server(client: ILanguageClient) =
                         p.position
                         locMapForHover
                         uiText
+                        (Some expandInlinePreview)
                 sw.Stop()
                 let allocAfter = GC.GetTotalAllocatedBytes(false)
                 let allocDelta = allocAfter - allocBefore
@@ -13259,9 +13288,23 @@ type Server(client: ILanguageClient) =
                             arguments = uriArg :: _ } when
                                 cmd = "cwtools.ai.getDiagnosticsFresh"
                                 || cmd = "cwtools.ai.waitDiagnosticsFresh" ->
-                            let filePath =
-                                let raw = uriArg.AsString()
-                                getPathFromDoc (Uri(raw))
+                            let rawUri = uriArg.AsString()
+                            let filePath = getPathFromDoc (Uri(rawUri))
+                            let tryTriggerMcpRevalidate () =
+                                if not (loadingRuntimeSnapshot().inProgress)
+                                   && not (validationRuntimeSnapshot().inProgress)
+                                   && (pendingRefreshDomainList ()).IsEmpty
+                                   && File.Exists filePath then
+                                    let nowUtc = DateTime.UtcNow
+                                    let shouldPost =
+                                        match mcpAutoRevalidateAt.TryGetValue(filePath) with
+                                        | true, lastAt when nowUtc - lastAt < mcpAutoRevalidateCooldown -> false
+                                        | _ ->
+                                            mcpAutoRevalidateAt.[filePath] <- nowUtc
+                                            true
+                                    if shouldPost then
+                                        // Queue a read-lock cached revalidation so stale files probed by MCP recover to fresh.
+                                        lintAgent.Post(OpenRequest({ uri = Uri(rawUri); version = 0 }))
                             let result =
                                 match fileDiagnosticStates.TryGetValue(filePath) with
                                 | true, state ->
@@ -13270,6 +13313,8 @@ type Server(client: ILanguageClient) =
                                     let pendingKinds = effectivePendingKinds filePath state
                                     let effectiveFreshness =
                                         effectiveDiagnosticFreshness filePath currentVersion currentModelEpoch state
+                                    if effectiveFreshness <> Fresh then
+                                        tryTriggerMcpRevalidate ()
                                     let freshnessStr =
                                         match effectiveFreshness with
                                         | Fresh -> "fresh" | Pending -> "pending" | Stale -> "stale"
@@ -13334,6 +13379,7 @@ type Server(client: ILanguageClient) =
                                     // "stale" exactly like a superseded snapshot, so the
                                     // response also states that nothing ever validated this
                                     // file and lets the client tell the two apart.
+                                    tryTriggerMcpRevalidate ()
                                     JsonValue.Record
                                         [| "ok",        JsonValue.Boolean true
                                            "file",      JsonValue.String (filePath.Replace('\\', '/'))

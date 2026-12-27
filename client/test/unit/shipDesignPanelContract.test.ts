@@ -50,6 +50,7 @@ describe('ship design panel release layout', () => {
         expect(layer).to.include('overflow-y: hidden');
         expect(layer).to.include('pointer-events: none');
         // The strip owns the real, draggable vertical scrollbar for a cluster taller than its layer.
+        expect(strip).to.include('flex-wrap: nowrap');
         expect(strip).to.include('overflow-y: auto');
         expect(strip).to.include('overflow-x: hidden');
         expect(strip).to.include('max-block-size: 100%');
@@ -57,5 +58,9 @@ describe('ship design panel release layout', () => {
         expect(strip).not.to.include('pointer-events: none');
         // Centring must not clip the top of an overflowing cluster.
         expect(strip).to.include('justify-content: safe center');
+        // Section captions stay pinned at the top of each strip instead of wrapping sideways.
+        const caption = css.slice(css.indexOf('.sd-strip-caption {', marker), css.indexOf('.sd-slot-grid {', marker));
+        expect(caption).to.include('position: sticky');
+        expect(caption).to.include('top: 0');
     });
 });

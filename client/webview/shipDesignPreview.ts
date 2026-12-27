@@ -236,6 +236,28 @@ function title(section: HTMLElement, text: string): HTMLElement {
     return group;
 }
 
+/**
+ * 槽位网格列数：少槽位保持原版 5 列；超多槽位按分段数与可用宽度适度向两侧展开，
+ * 避免纵向拉出过长滚动条，同时保留两侧 3D 视野与横向不溢出的舒适余量。
+ */
+function stripColumnCount(slotCount: number, sectionCount: number, availableWidth: number): number {
+    if (slotCount <= 25) return 5;
+    let desired: number;
+    if (sectionCount <= 1) {
+        desired = slotCount <= 50 ? 8 : slotCount <= 90 ? 10 : 12;
+    } else if (sectionCount === 2) {
+        desired = slotCount <= 60 ? 7 : 9;
+    } else {
+        desired = slotCount <= 60 ? 6 : slotCount <= 120 ? 7 : 8;
+    }
+    if (availableWidth > 0) {
+        const usable = Math.max(260, availableWidth - 104 - Math.max(0, sectionCount - 1) * 14 - sectionCount * 18);
+        const budgetPerSection = Math.floor(usable / (Math.max(1, sectionCount) * 50));
+        return Math.max(5, Math.min(desired, budgetPerSection));
+    }
+    return desired;
+}
+
 function clampPanel(panel: Panel, width: unknown): number {
     const config = panels[panel];
     if (width === 0) return 0;
@@ -252,6 +274,7 @@ function mount(app: HTMLElement): void {
         navigation: clampPanel('navigation', state.navigationWidth), inspector: clampPanel('inspector', state.inspectorWidth),
     };
     let showDesignBar = state.designBar !== false;
+    let showSlots = state.showSlots !== false;
     const savedFilter = isRecord(state.libraryFilter) ? state.libraryFilter : {};
     const libraryFilter: { query: string; hideObsolete: boolean; hideVanilla: boolean; emptyOnly: boolean; tier: number; sort: 'name' | 'tier' } = {
         query: typeof savedFilter.query === 'string' ? savedFilter.query.slice(0, 200) : '',
@@ -462,6 +485,15 @@ function mount(app: HTMLElement): void {
             setError(message);
         },
     });
+    const slotsToggle = button(tr('Slots', '组件位'), () => {
+        showSlots = !showSlots;
+        syncLayout();
+        persist();
+    });
+    slotsToggle.setAttribute('aria-controls', 'ship-design-strips');
+    const sceneToolbar = sceneHost.querySelector('.ship-design-scene-toolbar');
+    if (sceneToolbar) sceneToolbar.append(slotsToggle);
+    strips.id = 'ship-design-strips';
     const resizeObserver = new ResizeObserver(() => scene.resize());
     resizeObserver.observe(sceneHost);
 
@@ -484,7 +516,7 @@ function mount(app: HTMLElement): void {
     function persist(): void {
         vscode.setState({
             mode, navigationWidth: widths.navigation, inspectorWidth: widths.inspector,
-            designBar: showDesignBar, libraryFilter: { ...libraryFilter },
+            designBar: showDesignBar, showSlots, libraryFilter: { ...libraryFilter },
         });
     }
 
@@ -495,6 +527,10 @@ function mount(app: HTMLElement): void {
         }
         inspector.hidden = !widths.inspector || mode === 'preview';
         designBar.hidden = !showDesignBar;
+        strips.hidden = !showSlots;
+        requiredRail.hidden = !showSlots || !selectedDesign() || !(view?.designId === selectedDesign()?.id && view?.requiredSlots.length);
+        slotsToggle.setAttribute('aria-pressed', String(showSlots));
+        slotsToggle.title = showSlots ? tr('Hide component slots', '隐藏组件位') : tr('Show component slots', '显示组件位');
         leftRail.hidden = true;
         rightRail.hidden = inspector.hidden;
         navigationToggle.setAttribute('aria-expanded', String(showDesignBar));
@@ -630,7 +666,10 @@ function mount(app: HTMLElement): void {
             const topLayer = node('div', 'sd-slot-layer sd-slot-layer-top');
             const bottomLayer = node('div', 'sd-slot-layer sd-slot-layer-bottom');
             strips.append(topLayer, bottomLayer);
-            const appendStrip = (target: HTMLElement, entry: ShipDesignViewData['sections'][number], slots: ShipDesignSlotData[], kind: string): void => {
+            const availableWidth = strips.clientWidth || sceneFrame.clientWidth || 0;
+            const weaponSectionsCount = view.sections.filter(entry => entry.slots.some(slot => slot.kind !== 'utility')).length;
+            const utilitySectionsCount = view.sections.filter(entry => entry.slots.some(slot => slot.kind === 'utility')).length;
+            const appendStrip = (target: HTMLElement, entry: ShipDesignViewData['sections'][number], slots: ShipDesignSlotData[], kind: string, sectionCount: number): void => {
                 if (!slots.length) return;
                 const strip = node('div', 'sd-strip sd-strip-' + kind);
                 const caption = button(displayName(entry.section.template) || entry.section.slot || tr('Section', '分段'),
@@ -641,9 +680,10 @@ function mount(app: HTMLElement): void {
                 caption.title = entry.section.template;
                 selectionRow(entry.section.id, caption);
                 const grid = node('div', 'sd-slot-grid');
-                for (let start = 0; start < slots.length; start += 5) {
+                const columns = stripColumnCount(slots.length, sectionCount, availableWidth);
+                for (let start = 0; start < slots.length; start += columns) {
                     const row = node('div', 'sd-slot-row');
-                    for (const slot of slots.slice(start, start + 5)) {
+                    for (const slot of slots.slice(start, start + columns)) {
                         const chip = button('', () => armed ? placeArmed(slot) : selectSlot(slot), 'sd-chip');
                         chip.dataset.slotId = slot.id;
                         chip.classList.toggle('sd-placeable', !!armed && placeableSlots.has(slot.id));
@@ -680,8 +720,8 @@ function mount(app: HTMLElement): void {
             for (const entry of view.sections) {
                 const weapons = entry.slots.filter(slot => slot.kind !== 'utility');
                 const utilities = entry.slots.filter(slot => slot.kind === 'utility');
-                appendStrip(topLayer, entry, weapons, 'weapons');
-                appendStrip(bottomLayer, entry, utilities, 'utilities');
+                appendStrip(topLayer, entry, weapons, 'weapons', weaponSectionsCount);
+                appendStrip(bottomLayer, entry, utilities, 'utilities', utilitySectionsCount);
                 if (!entry.slots.length) topLayer.append(note(tr('No component slots', '没有部件槽位')));
             }
         } else strips.append(note(item && !view ? pendingLabel : tr('No sections to display.', '没有可显示的分段。')));
@@ -770,7 +810,7 @@ function mount(app: HTMLElement): void {
         requiredRail.replaceChildren();
         const item = selectedDesign();
         const slots = item && view?.designId === item.id ? view.requiredSlots : [];
-        requiredRail.hidden = !item || slots.length === 0;
+        requiredRail.hidden = !showSlots || !item || slots.length === 0;
         if (!item || !slots.length) return;
         for (const required of slots) {
             const chip = button('', () => selectRequired(required), 'sd-chip sd-required-chip');

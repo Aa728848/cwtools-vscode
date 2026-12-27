@@ -76,6 +76,190 @@ let private parseRoot (filePath: string) (text: string) =
         | _ -> None
     with _ -> None
 
+let private isIdentChar (ch: char) =
+    Char.IsLetterOrDigit ch || ch = '_' || ch = '.' || ch = '-'
+
+let private skipWs (text: string) (start: int) =
+    let mutable i = start
+    while i < text.Length && (text.[i] = ' ' || text.[i] = '\t' || text.[i] = '\r' || text.[i] = '\n') do
+        i <- i + 1
+    i
+
+let private skipWsAndComments (text: string) (start: int) =
+    let mutable i = start
+    let mutable keepGoing = true
+    while keepGoing && i < text.Length do
+        let ch = text.[i]
+        if ch = ' ' || ch = '\t' || ch = '\r' || ch = '\n' then
+            i <- i + 1
+        elif ch = '#' then
+            while i < text.Length && text.[i] <> '\n' do i <- i + 1
+        else
+            keepGoing <- false
+    i
+
+let private readQuotedEnd (text: string) (quoteStart: int) =
+    let mutable i = quoteStart + 1
+    let mutable closed = false
+    while i < text.Length && not closed do
+        if text.[i] = '\\' && i + 1 < text.Length then
+            i <- i + 2
+        elif text.[i] = '"' then
+            closed <- true
+            i <- i + 1
+        else
+            i <- i + 1
+    i
+
+let private parseFallbackBlockArgs (body: string) =
+    let mutable templatePath: string option = None
+    let mutable args = Map.empty<string, string>
+    let mutable i = 0
+    let mutable depth = 0
+    while i < body.Length do
+        let ch = body.[i]
+        if ch = '#' then
+            while i < body.Length && body.[i] <> '\n' do i <- i + 1
+        elif ch = '"' then
+            i <- readQuotedEnd body i
+        elif ch = '{' then
+            depth <- depth + 1
+            i <- i + 1
+        elif ch = '}' then
+            depth <- max 0 (depth - 1)
+            i <- i + 1
+        elif depth = 0 && (Char.IsLetter ch || ch = '_') then
+            let keyStart = i
+            while i < body.Length && isIdentChar body.[i] do i <- i + 1
+            let key = body.Substring(keyStart, i - keyStart)
+            let eqPos = skipWs body i
+            if eqPos < body.Length && body.[eqPos] = '=' && (eqPos + 1 >= body.Length || body.[eqPos + 1] <> '=') then
+                let mutable valStart = eqPos + 1
+                while valStart < body.Length && (body.[valStart] = ' ' || body.[valStart] = '\t') do
+                    valStart <- valStart + 1
+                if valStart < body.Length && body.[valStart] = '"' then
+                    let valEnd = readQuotedEnd body valStart
+                    let raw = body.Substring(valStart, valEnd - valStart)
+                    let unquoted = if raw.Length >= 2 then raw.Substring(1, raw.Length - 2) else ""
+                    if key.Equals(scriptKey, StringComparison.OrdinalIgnoreCase) then
+                        if not (String.IsNullOrWhiteSpace unquoted) then templatePath <- Some unquoted
+                    else
+                        args <- args.Add(key.ToLowerInvariant(), unquoted)
+                    i <- valEnd
+                elif valStart < body.Length && body.[valStart] = '{' then
+                    depth <- depth + 1
+                    i <- valStart + 1
+                elif valStart < body.Length && body.[valStart] = '@' && valStart + 1 < body.Length && body.[valStart + 1] = '[' then
+                    let mutable exprEnd = valStart + 2
+                    while exprEnd < body.Length && body.[exprEnd] <> ']' && body.[exprEnd] <> '\n' do
+                        exprEnd <- exprEnd + 1
+                    if exprEnd < body.Length && body.[exprEnd] = ']' then exprEnd <- exprEnd + 1
+                    let raw = body.Substring(valStart, exprEnd - valStart).Trim()
+                    if not (key.Equals(scriptKey, StringComparison.OrdinalIgnoreCase)) then
+                        args <- args.Add(key.ToLowerInvariant(), raw)
+                    i <- exprEnd
+                else
+                    let mutable valEnd = valStart
+                    while valEnd < body.Length
+                          && body.[valEnd] <> ' ' && body.[valEnd] <> '\t'
+                          && body.[valEnd] <> '\r' && body.[valEnd] <> '\n'
+                          && body.[valEnd] <> '#' && body.[valEnd] <> '}' do
+                        valEnd <- valEnd + 1
+                    let raw = body.Substring(valStart, valEnd - valStart).Trim()
+                    if key.Equals(scriptKey, StringComparison.OrdinalIgnoreCase) then
+                        if not (String.IsNullOrWhiteSpace raw) then templatePath <- Some raw
+                    elif raw <> "" then
+                        args <- args.Add(key.ToLowerInvariant(), raw)
+                    else
+                        args <- args.Add(key.ToLowerInvariant(), "")
+                    i <- valEnd
+            else
+                i <- max (keyStart + 1) eqPos
+        else
+            i <- i + 1
+    templatePath, args
+
+/// Lightweight comment/quote/brace-aware fallback scanner used when CKParser
+/// rejects a substituted template (for example `key = ""` expanded to an empty RHS).
+let private collectInvocationSpansFallback (text: string) =
+    let found = ResizeArray<InvocationSpan>()
+    let mutable i = 0
+    while i < text.Length do
+        let ch = text.[i]
+        if ch = '#' then
+            while i < text.Length && text.[i] <> '\n' do i <- i + 1
+        elif ch = '"' then
+            i <- readQuotedEnd text i
+        elif (ch = 'i' || ch = 'I')
+             && i + inlineScriptKey.Length <= text.Length
+             && text.Substring(i, inlineScriptKey.Length).Equals(inlineScriptKey, StringComparison.OrdinalIgnoreCase)
+             && (i = 0 || not (isIdentChar text.[i - 1]))
+             && (i + inlineScriptKey.Length >= text.Length || not (isIdentChar text.[i + inlineScriptKey.Length])) then
+            let keyStart = i
+            let eqPos = skipWsAndComments text (i + inlineScriptKey.Length)
+            if eqPos < text.Length && text.[eqPos] = '=' && (eqPos + 1 >= text.Length || text.[eqPos + 1] <> '=') then
+                let valStart = skipWsAndComments text (eqPos + 1)
+                if valStart < text.Length && text.[valStart] = '{' then
+                    let mutable j = valStart + 1
+                    let mutable depth = 1
+                    while j < text.Length && depth > 0 do
+                        let cj = text.[j]
+                        if cj = '#' then
+                            while j < text.Length && text.[j] <> '\n' do j <- j + 1
+                        elif cj = '"' then
+                            j <- readQuotedEnd text j
+                        elif cj = '{' then
+                            depth <- depth + 1
+                            j <- j + 1
+                        elif cj = '}' then
+                            depth <- depth - 1
+                            j <- j + 1
+                        else
+                            j <- j + 1
+                    if depth = 0 then
+                        let body = text.Substring(valStart + 1, j - valStart - 2)
+                        let templatePath, args = parseFallbackBlockArgs body
+                        found.Add
+                            { StartOffset = keyStart
+                              EndOffset = j
+                              TemplatePath = templatePath
+                              Arguments = args }
+                        i <- j
+                    else
+                        i <- valStart + 1
+                elif valStart < text.Length && text.[valStart] = '"' then
+                    let valEnd = readQuotedEnd text valStart
+                    let raw = text.Substring(valStart, valEnd - valStart)
+                    let unquoted = (if raw.Length >= 2 then raw.Substring(1, raw.Length - 2) else "").Trim()
+                    found.Add
+                        { StartOffset = keyStart
+                          EndOffset = valEnd
+                          TemplatePath = if String.IsNullOrWhiteSpace unquoted then None else Some unquoted
+                          Arguments = Map.empty }
+                    i <- valEnd
+                else
+                    let mutable valEnd = valStart
+                    while valEnd < text.Length
+                          && text.[valEnd] <> ' ' && text.[valEnd] <> '\t'
+                          && text.[valEnd] <> '\r' && text.[valEnd] <> '\n'
+                          && text.[valEnd] <> '#' && text.[valEnd] <> '}' do
+                        valEnd <- valEnd + 1
+                    if valEnd > valStart then
+                        let raw = text.Substring(valStart, valEnd - valStart).Trim()
+                        found.Add
+                            { StartOffset = keyStart
+                              EndOffset = valEnd
+                              TemplatePath = if String.IsNullOrWhiteSpace raw then None else Some raw
+                              Arguments = Map.empty }
+                        i <- valEnd
+                    else
+                        i <- valStart + 1
+            else
+                i <- i + inlineScriptKey.Length
+        else
+            i <- i + 1
+    found |> Seq.toList
+
 let private collectInvocationSpans (text: string) (root: Node) =
     let starts = lineStartOffsets text
     let found = ResizeArray<InvocationSpan>()
@@ -151,10 +335,16 @@ let private lineNumberAt (text: string) (offset: int) =
         if text.[index] = '\n' then line <- line + 1
     line
 
-/// Expand every inline_script call in a file's source text. The caller supplies
-/// the template lookup (normalized id -> raw template text). Unresolved,
-/// recursive and over-limit calls are left as written and reported in Warnings.
-let expandFile (filePath: string) (fileText: string) (readTemplate: string -> string option) : InlineScriptExpansionResult =
+/// Expand every inline_script call in a file's source text with explicit limits.
+/// Unresolved, recursive and over-limit calls are left as written and reported in Warnings.
+let expandFileWithLimits
+    (maxDepth: int)
+    (maxCalls: int)
+    (maxChars: int)
+    (filePath: string)
+    (fileText: string)
+    (readTemplate: string -> string option)
+    : InlineScriptExpansionResult =
     let source = fileText.Replace("\r\n", "\n").Replace("\r", "\n")
     let warnings = ResizeArray<string>()
     let mutable expandedCount = 0
@@ -164,59 +354,69 @@ let expandFile (filePath: string) (fileText: string) (readTemplate: string -> st
         let substituted = substituteParameters text arguments
         if not (substituted.Contains(inlineScriptKey, StringComparison.OrdinalIgnoreCase)) then substituted
         else
-            match parseRoot filePath substituted with
-            | None ->
-                if depth = 0 then addWarning "无法解析当前文件，已原样显示。"
-                substituted
-            | Some root ->
-                let spans = collectInvocationSpans substituted root
-                if spans.IsEmpty then substituted
-                else
-                    let builder = StringBuilder()
-                    let mutable cursor = 0
-                    for span in spans do
-                        if span.StartOffset >= cursor && span.EndOffset <= substituted.Length && span.EndOffset > span.StartOffset then
-                            builder.Append(substituted, cursor, span.StartOffset - cursor) |> ignore
-                            let original = substituted.Substring(span.StartOffset, span.EndOffset - span.StartOffset)
-                            let replacement =
-                                match span.TemplatePath with
-                                | None ->
-                                    addWarning(sprintf "第 %d 行的 inline_script 缺少 script 路径。" (lineNumberAt substituted span.StartOffset))
+            let spans =
+                match parseRoot filePath substituted with
+                | Some root -> collectInvocationSpans substituted root
+                | None ->
+                    // Fallback scanner keeps multi-level expansion working when a substituted
+                    // template contains partial syntax or empty RHS values (e.g. `foo = ""`).
+                    let fallback = collectInvocationSpansFallback substituted
+                    if fallback.IsEmpty && depth = 0 then
+                        addWarning "无法解析当前文件，已原样显示。"
+                    fallback
+            if spans.IsEmpty then substituted
+            else
+                let builder = StringBuilder()
+                let mutable cursor = 0
+                for span in spans do
+                    if span.StartOffset >= cursor && span.EndOffset <= substituted.Length && span.EndOffset > span.StartOffset then
+                        builder.Append(substituted, cursor, span.StartOffset - cursor) |> ignore
+                        let original = substituted.Substring(span.StartOffset, span.EndOffset - span.StartOffset)
+                        let replacement =
+                            match span.TemplatePath with
+                            | None ->
+                                addWarning(sprintf "第 %d 行的 inline_script 缺少 script 路径。" (lineNumberAt substituted span.StartOffset))
+                                None
+                            | Some rawPath ->
+                                let templateId = normalizeTemplateId rawPath
+                                if String.IsNullOrWhiteSpace templateId then
+                                    addWarning(sprintf "第 %d 行的 inline_script 路径为空。" (lineNumberAt substituted span.StartOffset))
                                     None
-                                | Some rawPath ->
-                                    let templateId = normalizeTemplateId rawPath
-                                    if String.IsNullOrWhiteSpace templateId then
-                                        addWarning(sprintf "第 %d 行的 inline_script 路径为空。" (lineNumberAt substituted span.StartOffset))
+                                elif depth >= maxDepth then
+                                    addWarning(sprintf "inline_script '%s' 超过最大嵌套深度 %d。" templateId maxDepth)
+                                    None
+                                elif active.Contains templateId then
+                                    addWarning(sprintf "inline_script '%s' 存在循环引用，已保留原调用。" templateId)
+                                    None
+                                elif expandedCount >= maxCalls then
+                                    addWarning(sprintf "inline_script 展开超过 %d 次，已保留其余调用。" maxCalls)
+                                    None
+                                else
+                                    match readTemplate templateId with
+                                    | None ->
+                                        addWarning(sprintf "未找到 inline_script 模板 '%s'。" templateId)
                                         None
-                                    elif depth >= MaxInlineScriptDepth then
-                                        addWarning(sprintf "inline_script '%s' 超过最大嵌套深度 %d。" templateId MaxInlineScriptDepth)
-                                        None
-                                    elif active.Contains templateId then
-                                        addWarning(sprintf "inline_script '%s' 存在循环引用，已保留原调用。" templateId)
-                                        None
-                                    elif expandedCount >= MaxExpandedCalls then
-                                        addWarning(sprintf "inline_script 展开超过 %d 次，已保留其余调用。" MaxExpandedCalls)
-                                        None
-                                    else
-                                        match readTemplate templateId with
-                                        | None ->
-                                            addWarning(sprintf "未找到 inline_script 模板 '%s'。" templateId)
-                                            None
-                                        | Some template ->
-                                            expandedCount <- expandedCount + 1
-                                            let normalizedTemplate = template.Replace("\r\n", "\n").Replace("\r", "\n")
-                                            let body = expandText normalizedTemplate span.Arguments (depth + 1) (active.Add templateId)
-                                            Some(indentBody (indentationAt substituted span.StartOffset) body)
-                            builder.Append(match replacement with Some value -> value | None -> original) |> ignore
-                            cursor <- span.EndOffset
-                    builder.Append(substituted, cursor, substituted.Length - cursor) |> ignore
-                    builder.ToString()
+                                    | Some template ->
+                                        expandedCount <- expandedCount + 1
+                                        let normalizedTemplate = template.Replace("\r\n", "\n").Replace("\r", "\n")
+                                        let body = expandText normalizedTemplate span.Arguments (depth + 1) (active.Add templateId)
+                                        Some(indentBody (indentationAt substituted span.StartOffset) body)
+                        builder.Append(match replacement with Some value -> value | None -> original) |> ignore
+                        cursor <- span.EndOffset
+                builder.Append(substituted, cursor, substituted.Length - cursor) |> ignore
+                builder.ToString()
     let expanded = expandText source Map.empty 0 Set.empty
-    if expanded.Length > MaxExpandedTextChars then
-        addWarning(sprintf "inline_script 展开结果超过 %d 字符，已原样显示。" MaxExpandedTextChars)
+    if expanded.Length > maxChars then
+        addWarning(sprintf "inline_script 展开结果超过 %d 字符，已原样显示。" maxChars)
         { Text = source; ExpandedCount = expandedCount; Warnings = warnings |> Seq.toList }
     else
         { Text = expanded; ExpandedCount = expandedCount; Warnings = warnings |> Seq.toList }
+
+/// Expand every inline_script call in a file's source text. The caller supplies
+/// the template lookup (normalized id -> raw template text). Unresolved,
+/// recursive and over-limit calls are left as written and reported in Warnings.
+let expandFile (filePath: string) (fileText: string) (readTemplate: string -> string option) : InlineScriptExpansionResult =
+    expandFileWithLimits MaxInlineScriptDepth MaxExpandedCalls MaxExpandedTextChars filePath fileText readTemplate
 
 
 /// Builds the normalized template lookup from the loaded game entities. Workspace

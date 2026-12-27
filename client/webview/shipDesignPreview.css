@@ -604,7 +604,7 @@ body { letter-spacing: .015em; }
     justify-content: space-between;
     gap: 12px;
     max-block-size: none;
-    padding: 12px 12px 14px;
+    padding: 38px 12px 14px;
     overflow: hidden;
     border: 0;
     background: transparent;
@@ -632,6 +632,7 @@ body { letter-spacing: .015em; }
     display: flex;
     flex: 0 0 auto;
     flex-direction: column;
+    flex-wrap: nowrap;
     align-items: center;
     /* safe: keep the cluster centred when it fits, but fall back to start so a tall grid is not clipped at the top. */
     justify-content: safe center;
@@ -649,15 +650,20 @@ body { letter-spacing: .015em; }
 }
 .sd-strip + .sd-strip { border: 0; }
 .sd-strip-caption {
+    position: sticky;
+    top: 0;
+    z-index: 2;
     flex: none;
     align-self: center;
     min-block-size: 22px;
     padding: 2px 8px;
+    border-color: var(--sd-border);
     color: var(--sd-gold);
     font-size: 10px;
     font-weight: 500;
     text-align: center;
-    background: rgba(5, 24, 18, .76);
+    background: rgba(5, 24, 18, .92);
+    backdrop-filter: blur(4px);
 }
 .sd-slot-grid {
     display: flex;
@@ -666,7 +672,7 @@ body { letter-spacing: .015em; }
     justify-content: center;
     gap: 4px;
     max-width: none;
-    padding: 2px;
+    padding: 6px 8px 4px;
     overflow: visible;
     pointer-events: auto;
 }

@@ -192,6 +192,7 @@ module LanguageServerFeatures =
         (pos: Position)
         (locMap: (string * Entry) list)
         (uiText: string -> string -> string)
+        (expandInlinePreview: (string -> string -> string) option)
         =
         async {
             let unescapedWord = docs.GetTextAtPosition(doc, pos)
@@ -450,7 +451,12 @@ module LanguageServerFeatures =
                                 info.localisation
                                 |> List.tryFind (fun l -> l.key = "preview" && l.value <> "")
                                 |> Option.map (fun l ->
-                                    sprintf "```\n%s\n```" (inlineScriptPreviewWithSubstitutions fileContent position.Line l.value))
+                                    let substituted = inlineScriptPreviewWithSubstitutions fileContent position.Line l.value
+                                    let expanded =
+                                        match expandInlinePreview with
+                                        | Some expand -> expand pathInfo substituted
+                                        | None -> substituted
+                                    sprintf "```\n%s\n```" expanded)
                                 |> Option.defaultValue ""
                             let header = sprintf "**%s**: `%s`" (uiText "Inline Script" "内联脚本") pathInfo
                             Some (if preview <> "" then header + "\n\n" + preview else header)

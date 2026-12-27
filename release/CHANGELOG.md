@@ -1,5 +1,37 @@
 # Changelog
 
+## [3.12.1] - 2026-12-28
+
+### 舰船设计预览器 / Ship Design Preview
+
+- **[修复] 修复带 `inline_script` 的直接声明武器导致后续武器图标丢失（Fix missing weapon icons after keyed templates using inline_script）**：
+  - `cwtools-shared` 目录加载器现在优先按块起始行号配对 `inline_script` 武器模板，避免像直接写 `key` 同时又调用 `inline_script` 的导弹/武器导致紧随其后的模板序号错位并被当成重复定义忽略。
+  - English: [Fix] `cwtools-shared` now pairs `inline_script` weapon templates by block start line, preventing keyed templates that also invoke `inline_script` from shifting subsequent inline entries and dropping weapons/icons as false duplicates.
+- **[修复] 修复超长槽位网格把分段标题折到左侧并支持吸顶与角标防裁切（Keep section captions pinned above tall slot grids）**：
+  - 纵向分段容器显式禁止换行，分段标题改为吸顶固定在各自网格正上方，并适当增加网格内边距与顶部工具条留白，防止圆形槽位角标被裁边或顶边压到右上角按钮。
+  - English: [Fix] Enforced `flex-wrap: nowrap` on vertical section strips so long slot grids never wrap their caption sideways, pinned captions sticky at the top, and added padding around corner badges and below the viewport toolbar.
+- **[优化] 多槽位自适应向两侧展开并新增「组件位」显隐开关（Adaptive multi-column slot grids and slot visibility toggle）**：
+  - 少槽位（≤25 个，含辅助槽）维持 5 列不变；超多槽位按分段数与可用宽度自适应扩展至 6–12 列，充分利用两侧视口空间并显著缩短纵向滚动。
+  - 3D 视口右上角工具条（「重置视角」「定位点」旁）新增同款风格的「组件位」开关，支持一键隐藏/显示所有槽位与右侧必需部件栏并持久化状态。
+  - English: [Optimization] Kept compact sections (≤25 slots, including utilities) at 5 columns while widening dense sections to 6–12 columns based on section count and viewport width. Added a matching `Slots` toggle in the viewport toolbar to hide/show slot overlays and the required-components rail persistently.
+
+### 语言服务与内联脚本预览 / Language Server & Inline Script Previews
+
+- **[修复] 编辑改完整后立即刷新诊断并自动恢复 MCP `stale` 状态（Publish fixed diagnostics immediately and recover stale MCP queries）**：
+  - 增量提交完成后、基于新模型重验前重新采样失效凭证，防止本次 `lint` 误丢弃自己刚算出的最新诊断（如已修复的旧错误不清空）。
+  - MCP 查询 `get_diagnostics` 遇到 `stale` / `pending` 且服务端空闲时，按单文件 3 秒冷却异步触发只读缓存重验，避免无人编辑的文件长期卡在 `stale`。
+  - English: [Fix] Refreshed the invalidation admission right before validating against a newly committed model so a lint pass no longer discards its own up-to-date result. MCP diagnostic queries on `stale`/`pending` files now asynchronously queue a read-only cached revalidation (3s per-file cooldown) when the server is idle.
+- **[修复] 多级 `inline_script` 命令与悬停预览支持递归展开（Expand nested inline_script calls in both preview command and hover）**：
+  - 命令展开预览新增注释、引号与花括号感知的回退扫描器，解决第 1 级参数（如空引号 `""`）展开出空右值导致解析失败并静默跳过后续层级的问题。
+  - 鼠标悬停预览同步接入递归展开（带深度、调用次数与输出长度上限保护）。
+  - English: [Fix] Added a comment/quote/brace-aware fallback scanner in `InlineScriptExpansion` so empty-RHS expansions (e.g. `""` arguments) no longer silently halt nested expansion. Hover previews now recursively expand nested `inline_script` calls within bounded depth, call, and length limits.
+
+### 配套包版本 / Companion Packages
+
+- **[维护] 独立发布修复版配套包（Release companion npm patch versions）**：
+  - 按依赖顺序独立发布 `cwtools-shared 0.9.1`、`cwtools-node 0.4.5`、`cwtools-mcp 0.6.6`；扩展 `release/package.json` 与锁文件同步锁定至 `cwtools-shared 0.9.1` 与 `cwtools-node 0.4.5`。
+  - English: [Maintenance] Released `cwtools-shared 0.9.1`, `cwtools-node 0.4.5`, and `cwtools-mcp 0.6.6` in dependency order; extension runtime dependencies now pin `cwtools-shared 0.9.1` and `cwtools-node 0.4.5`.
+
 ## [3.12.0] - 2026-12-26
 
 ### 脚本诊断与刷新 / Script Diagnostics & Refresh

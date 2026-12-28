@@ -1,5 +1,39 @@
 # Changelog
 
+## [3.14.0] - 2026-12-29
+
+### 3D、粒子与星系预览 / 3D, Particle & Solar System Previews
+
+- **[特性] 新增 3D 星系预览并全面对齐 4.6 引擎渲染管线（Add 3D solar system view and align 3D/particle/solar previews with Stellaris 4.6）**：
+  - 新增 `solarSystem3D` 交互式 3D 星系视图（支持巨构、环境物体、星基、舰队、轨道与星球真实位置预览），补充曲线编辑器与 3D 场景协议。
+  - 对齐 4.6 引擎的天空盒 YCoCg/HSV 解码、additive/alphaBlend 着色器、WebGL2 兼容、泛光、丝带拖尾、舰船骨骼/关键帧动画（`pdxAnimClip`），补齐星体/星灵裂隙/重力陷阱/星舰特效着色器注入与粒子模拟算法。
+  - English: [Feature] Added an interactive 3D solar system preview (megastructures, ambient objects, starbases, fleets, orbits, and planets) with a curve editor, and aligned skybox YCoCg/HSV decoding, additive/alphaBlend shaders, WebGL2 compatibility, bloom, ribbon trails, ship animation clips, and particle simulation with Stellaris 4.6.
+
+### GUI、GFX 与解析器对齐 / GUI, GFX & Parser Parity
+
+- **[修复] 对齐 `interface/*.gfx`、GUI 布局预览与核心解析器（Align interface `.gfx`, GUI preview, and core parsers with Stellaris 4.6）**：
+  - 修复 `interface/*.gfx` 与模型 `.gfx` 解析、九宫格切片、滚动条/饼图布局、克隆链及 GUI 预览渲染。
+  - 对齐 `planetClasses`（支持 `hsv/rgb` 颜色块与 `@[expr]` 数学表达式）、`solarSystemObjects`、`targetWeightPanel`、`techTreePanel` 等解析与展示逻辑，并通过 `cwtools-mcp` 同步核心解析器、闪避上限与 DDS/TGA 解码修复。
+  - English: [Fix] Fixed interface/model `.gfx` parsing, nine-slice rendering, scrollbars/piecharts, clone chains, and GUI preview layout; aligned `planetClasses`, `solarSystemObjects`, `targetWeightPanel`, `techTreePanel`, targeting evasion caps, and DDS/TGA decoding with Stellaris 4.6.
+
+### 语言服务、编码与规则 / LSP, Encoding, Rules & Hover Performance
+
+- **[修复] 修复 LSP URI 编码、JSON 错误转义、列 0 查找与内联模板展开（Fix LSP URI encoding, JSON escaping, col-0 lookup, and open inline templates）**：
+  - 修复 `DocumentStore`、`LanguageServer`、`Ser`、`Tokenizer`、`InlineScriptExpansion` 及 `CWTools` 编码处理问题。
+  - 修复全局失效（`GlobalUnknown`）被动态展开队列抢收导致新增实体/粒子后 `CW240` 长期不消的问题，并恢复项目知识库在 `stale`/`missing` 时的全量重建（避免长期卡在 `unavailable`）。
+  - English: [Fix] Fixed LSP URI encoding, JSON error escaping, col-0 symbol lookup, open inline script template expansion, and `CWTools` encoding handling; routed `GlobalUnknown` invalidations to the full rule drain so `CW240` clears promptly, and recovered stale/missing project knowledge via full rebuild.
+- **[修复] 补全 4.6/4.6.2 `override_modes.cwt` 与修正规则及性能悬停提示（Update 4.6/4.6.2 `override_modes.cwt`, rules, and hover performance tips）**：
+  - `override_modes.cwt` 条目由 164 补齐至 207（`UNKNOWN` 从 41 降至 2）：修正 `governments/authorities`、`species_classes`、`economic_plans` 为 `MERGE`，更新 `diplomacy_economy` 并标注已移除旧目录，补齐 43 个缺失的 4.6.2 目录。
+  - 修正 `scope_changes.cwt` 中 `count_bypass_in_system`、`any_bypass_in_system`、`*_system_planet_colony`、`count_system_ship_colony` 的目标作用域及重复项；去重并补齐 `localisation.cwt` 与 `scopes.cwt` 中的确认项。
+  - 对照 4.6 源码修正性能悬停提示矛盾：`has_relation_flag` 改为 `o(n)`、`num_fleets` 改为 `o(1)`，并修正 `is_at_war_with`、`exists`、`used_naval_capacity_percent`、`opinion` / `their_opinion` / `opinion_level`、`is_criminal_syndicate`、`is_exhibit_active` 与 7 条 `o(n^2)` 效果的说明文本。
+  - English: [Fix] Expanded `override_modes.cwt` from 164 to 207 entries (`UNKNOWN` 41 -> 2), fixed `governments/authorities`, `species_classes`, and `economic_plans` to `MERGE`, replaced legacy `diplomatic_economy` with `diplomacy_economy`, fixed bypass/colony push scopes and duplicates in `scope_changes.cwt`, `localisation.cwt`, and `scopes.cwt`, and corrected hover engine-cost ratings/descriptions (`has_relation_flag` -> `o(n)`, `num_fleets` -> `o(1)`, plus consistent descriptions for `is_at_war_with`, `exists`, opinion/naval-capacity triggers, and `o(n^2)` effects).
+
+### 配套包版本 / Companion Packages
+
+- **[维护] 独立发布配套 npm 包（Release companion npm patch versions）**：
+  - 按依赖顺序发布 `cwtools-shared 0.9.3`、`cwtools-node 0.4.7` 与 `cwtools-mcp 0.6.8`（包含 4.6 解析器、瞄准权重、闪避上限与 DDS/TGA 解码修复，以及此前 `0.9.2`/`0.4.6`/`0.6.7` 的知识库回退全量重建与动态技能说明）；扩展 `release/package.json` 锁定 `cwtools-shared 0.9.3` 与 `cwtools-node 0.4.7`。
+  - English: [Maintenance] Released `cwtools-shared 0.9.3`, `cwtools-node 0.4.7`, and `cwtools-mcp 0.6.8` in dependency order; extension runtime dependencies pin `cwtools-shared 0.9.3` and `cwtools-node 0.4.7`.
+
 ## [3.13.0] - 2026-12-28
 
 ### 脚本验证与错误提示 / Script Validation & Diagnostics

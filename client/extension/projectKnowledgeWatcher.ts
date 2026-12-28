@@ -2,7 +2,13 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vs from 'vscode';
-import { initializeProjectWithHost, type HostServices } from 'cwtools-shared';
+import {
+    CURRENT_KNOWLEDGE_SCHEMA_VERSION,
+    getProjectKnowledgeManifestPath,
+    initializeProjectWithHost,
+    PROJECT_KNOWLEDGE_DATABASE_FILE,
+    type HostServices,
+} from 'cwtools-shared';
 import { ErrorReporter } from './errorReporter';
 import { shouldAutoRefreshProjectKnowledge } from './projectKnowledgePolicy';
 import { ProjectKnowledgeRefreshScheduler } from './projectKnowledgeRefreshScheduler';
@@ -85,10 +91,29 @@ export function registerProjectKnowledgeWatcher(context: vs.ExtensionContext, ho
     }));
 }
 
-/** Retry after the language server reports that its model is ready. */
+/** Rebuild knowledge only when missing, obsolete, or marked stale/unavailable. */
 export function resumeStaleProjectKnowledgeRefreshes(host: HostServices): void {
     if (!shouldAutoRefreshProjectKnowledge(host)) return;
-    void initializeProjectWithHost(host, { mode: 'incremental' }).catch(error => {
+    const manifestPath = getProjectKnowledgeManifestPath(host.workspaceRoot);
+    const databasePath = path.join(path.dirname(manifestPath), PROJECT_KNOWLEDGE_DATABASE_FILE);
+    let needsFullRebuild = !fs.existsSync(databasePath) || !fs.existsSync(manifestPath);
+    if (!needsFullRebuild) {
+        try {
+            const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+                status?: unknown;
+                schemaVersion?: unknown;
+                staleReasons?: unknown;
+            };
+            const staleReasons = Array.isArray(manifest.staleReasons) ? manifest.staleReasons : [];
+            needsFullRebuild = manifest.status !== 'ready'
+                || Number(manifest.schemaVersion) !== CURRENT_KNOWLEDGE_SCHEMA_VERSION
+                || staleReasons.length > 0;
+        } catch {
+            needsFullRebuild = true;
+        }
+    }
+    if (!needsFullRebuild) return;
+    void initializeProjectWithHost(host, { mode: 'full' }).catch(error => {
         ErrorReporter.debug('ProjectKnowledge', 'Unable to resume project knowledge refresh', error);
     });
 }

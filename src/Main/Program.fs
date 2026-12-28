@@ -3565,6 +3565,12 @@ type Server(client: ILanguageClient) =
     let scheduleDeferredDynamicRevalidation files =
         scheduleDeferredDynamicRevalidationImpl files
 
+    let mutable deferredRuleGlobalSweepRequested = false
+    let mutable scheduleDeferredGlobalRuleRevalidationImpl: unit -> unit = fun () -> ()
+
+    let scheduleDeferredGlobalRuleRevalidation () =
+        scheduleDeferredGlobalRuleRevalidationImpl ()
+
     let mutable scheduleDeferredRuleRevalidationImpl: string list -> unit = fun _ -> ()
 
     /// Referrers discovered from any definition file are ordinary rule consumers.
@@ -3741,7 +3747,7 @@ type Server(client: ILanguageClient) =
                     game.ForceRecompute()
                     Main.Lang.CwtLanguageFeatures.recordActivation generation hash
                     logInfo $"CWT rules activated generation={generation} files={ruleFiles.Length} hash={hash} staged=true"
-                    scheduleDeferredDynamicRevalidation []
+                    scheduleDeferredGlobalRuleRevalidation ()
                 else
                     invalidOp $"CWT rules candidate was superseded before commit (generation={generation})"
             with e ->
@@ -4400,6 +4406,9 @@ type Server(client: ILanguageClient) =
                                 completeRefreshDomains [ "types"; "rules" ] "incremental_scripted_services"
                                 monitorLog Refresh
                                     $"RefreshIncrementalTypes decision=scripted-services file={name} patch={incrementalScriptedPatchCount}/{maxIncrementalScriptedPatchCount}"
+                                // ScriptedServices invalidates NonLocalisation globally; wake the full
+                                // rule drain so newly added IDs with zero indexed referrers are still revalidated.
+                                scheduleDeferredGlobalRuleRevalidation ()
                             | Some semanticDelta, Some (SemanticDecision.FullRefresh reason) ->
                                 clearTypeCaches ()
                                 incrementalScriptedPatchCount <- 0
@@ -4878,11 +4887,22 @@ type Server(client: ILanguageClient) =
                                             priorState
                                             |> Option.bind _.validatedVersion
                                             |> Option.orElseWith (fun () -> docs.GetVersionByPath(filePath))
-                                        let pendingKinds =
+                                        let priorPendingKinds =
                                             priorState
                                             |> Option.map _.pendingGlobalKinds
                                             |> Option.defaultValue []
+                                        let ruleRevalidationPending =
+                                            deferredRuleGlobalSweepRequested
+                                            || (priorPendingKinds |> List.exists (fun kind -> kind = "types" || kind = "rules"))
+                                        let pendingKinds =
+                                            priorPendingKinds
                                             |> List.filter (fun kind -> kind <> "dynamicParameters")
+                                            |> fun kinds ->
+                                                if ruleRevalidationPending
+                                                   && not (kinds |> List.exists (fun kind -> kind = "types" || kind = "rules")) then
+                                                    kinds @ [ "types"; "rules" ]
+                                                else
+                                                    kinds
                                         let freshness =
                                             if DiagnosticMerge.isValidatedDocumentVersionStale validatedVersion (docs.GetVersionByPath(filePath)) then Stale
                                             elif pendingKinds.IsEmpty then Fresh
@@ -4895,8 +4915,11 @@ type Server(client: ILanguageClient) =
                                             freshness
                                             pendingKinds
                                             merged
-                                        currentAdmission
-                                        |> Option.iter (fun admission -> diagnosticInvalidation.Complete(true, admission))
+                                        // Only acknowledge the invalidation tracker when no rule-domain
+                                        // recomputation is owed; otherwise the rule drain must consume it.
+                                        if not ruleRevalidationPending then
+                                            currentAdmission
+                                            |> Option.iter (fun admission -> diagnosticInvalidation.Complete(true, admission))
                                     else
                                         scheduleDeferredDynamicRevalidation [ filePath ]
 
@@ -4980,12 +5003,14 @@ type Server(client: ILanguageClient) =
                 markFilePendingDynamicRevalidation path
             let shouldStart =
                 lock deferredRevalidationLock (fun () ->
+                    // Keep the dynamic drain scoped to explicitly requested files;
+                    // GlobalUnknown belongs to the full rule drain so CW240/rule errors
+                    // are recomputed instead of being acknowledged away here.
                     pendingDeferredRevalidationFiles <-
                         queued
                         |> List.map normaliseCachePath
                         |> Set.ofList
                         |> Set.union pendingDeferredRevalidationFiles
-                        |> Set.union (trackerPendingKnownPaths ())
                     if deferredRevalidationInFlight || Set.isEmpty pendingDeferredRevalidationFiles then
                         false
                     else
@@ -4999,11 +5024,6 @@ type Server(client: ILanguageClient) =
                             if delay > 0 then System.Threading.Thread.Sleep(delay)
                             let batch =
                                 lock deferredRevalidationLock (fun () ->
-                                    // Replenish from the lazy tracker every pass. GlobalUnknown
-                                    // therefore drains all known states in bounded batches without
-                                    // truncating the overall pending set.
-                                    pendingDeferredRevalidationFiles <-
-                                        Set.union pendingDeferredRevalidationFiles (trackerPendingKnownPaths ())
                                     let batch, remainder =
                                         CWTools.Main.DiagnosticInvalidation.boundedSnapshot
                                             dynamicDeferMaxFiles
@@ -5014,8 +5034,6 @@ type Server(client: ILanguageClient) =
                          with e -> logDiag $"Deferred dynamic revalidation scheduling failed: {e.Message}")
                         go <-
                             lock deferredRevalidationLock (fun () ->
-                                pendingDeferredRevalidationFiles <-
-                                    Set.union pendingDeferredRevalidationFiles (trackerPendingKnownPaths ())
                                 if Set.isEmpty pendingDeferredRevalidationFiles
                                    || deferredDynamicFailures >= maxConsecutiveDrainFailures then
                                     deferredDynamicFailures <- 0
@@ -5270,11 +5288,60 @@ type Server(client: ILanguageClient) =
     /// global invalidation landing mid-drain re-queues its referrers without the
     /// unbounded sweep the dynamic drain performs.
     let restockDeferredRulePaths () =
-        if Set.isEmpty deferredRuleOwnedPaths then
-            Set.empty
+        let globalPending =
+            if deferredRuleGlobalSweepRequested then
+                let pending = trackerPendingKnownPaths ()
+                if not (Set.isEmpty pending) then
+                    deferredRuleOwnedPaths <- Set.union deferredRuleOwnedPaths pending
+                pending
+            else
+                Set.empty
+        let ownedPending =
+            if Set.isEmpty deferredRuleOwnedPaths then
+                Set.empty
+            else
+                trackerPendingKnownPaths ()
+                |> Set.filter deferredRuleOwnedPaths.Contains
+        Set.union globalPending ownedPending
+
+    let startDeferredRuleDrainLocked (delay: int) =
+        if deferredRuleRevalidationInFlight || Set.isEmpty pendingDeferredRuleRevalidationFiles then
+            false
         else
-            trackerPendingKnownPaths ()
-            |> Set.filter deferredRuleOwnedPaths.Contains
+            deferredRuleRevalidationInFlight <- true
+            Task.Run(fun () ->
+                let mutable go = true
+                while go do
+                    (try
+                        if delay > 0 then System.Threading.Thread.Sleep(delay)
+                        let batch =
+                            lock deferredRuleRevalidationLock (fun () ->
+                                pendingDeferredRuleRevalidationFiles <-
+                                    Set.union pendingDeferredRuleRevalidationFiles (restockDeferredRulePaths ())
+                                let batch, remainder =
+                                    CWTools.Main.DiagnosticInvalidation.boundedSnapshot
+                                        dynamicDeferMaxFiles
+                                        pendingDeferredRuleRevalidationFiles
+                                pendingDeferredRuleRevalidationFiles <- Set.ofList remainder
+                                batch)
+                        if not batch.IsEmpty then revalidateDeferredRuleFiles batch
+                     with e -> logDiag $"Deferred rule revalidation scheduling failed: {e.Message}")
+                    go <-
+                        lock deferredRuleRevalidationLock (fun () ->
+                            pendingDeferredRuleRevalidationFiles <-
+                                Set.union pendingDeferredRuleRevalidationFiles (restockDeferredRulePaths ())
+                            deferredRuleOwnedPaths <-
+                                Set.intersect deferredRuleOwnedPaths pendingDeferredRuleRevalidationFiles
+                            if Set.isEmpty pendingDeferredRuleRevalidationFiles
+                               || deferredRuleFailures >= maxConsecutiveDrainFailures then
+                                deferredRuleFailures <- 0
+                                deferredRuleGlobalSweepRequested <- false
+                                deferredRuleRevalidationInFlight <- false
+                                false
+                            else
+                                true))
+            |> ignore
+            true
 
     do
         scheduleDeferredRuleRevalidationImpl <- fun (files: string list) ->
@@ -5292,48 +5359,19 @@ type Server(client: ILanguageClient) =
                 diagnosticInvalidation.Invalidate(
                     CWTools.Main.DiagnosticInvalidation.Domain.NonLocalisation,
                     CWTools.Main.DiagnosticInvalidation.Targeted queued)
-            let shouldStart =
-                lock deferredRuleRevalidationLock (fun () ->
-                    deferredRuleOwnedPaths <- Set.union deferredRuleOwnedPaths queued
-                    pendingDeferredRuleRevalidationFiles <-
-                        Set.union pendingDeferredRuleRevalidationFiles queued
-                    if deferredRuleRevalidationInFlight || Set.isEmpty pendingDeferredRuleRevalidationFiles then
-                        false
-                    else
-                        deferredRuleRevalidationInFlight <- true
-                        true)
-            if shouldStart then
-                Task.Run(fun () ->
-                    let mutable go = true
-                    while go do
-                        (try
-                            if delay > 0 then System.Threading.Thread.Sleep(delay)
-                            let batch =
-                                lock deferredRuleRevalidationLock (fun () ->
-                                    pendingDeferredRuleRevalidationFiles <-
-                                        Set.union pendingDeferredRuleRevalidationFiles (restockDeferredRulePaths ())
-                                    let batch, remainder =
-                                        CWTools.Main.DiagnosticInvalidation.boundedSnapshot
-                                            dynamicDeferMaxFiles
-                                            pendingDeferredRuleRevalidationFiles
-                                    pendingDeferredRuleRevalidationFiles <- Set.ofList remainder
-                                    batch)
-                            if not batch.IsEmpty then revalidateDeferredRuleFiles batch
-                         with e -> logDiag $"Deferred rule revalidation scheduling failed: {e.Message}")
-                        go <-
-                            lock deferredRuleRevalidationLock (fun () ->
-                                pendingDeferredRuleRevalidationFiles <-
-                                    Set.union pendingDeferredRuleRevalidationFiles (restockDeferredRulePaths ())
-                                deferredRuleOwnedPaths <-
-                                    Set.intersect deferredRuleOwnedPaths pendingDeferredRuleRevalidationFiles
-                                if Set.isEmpty pendingDeferredRuleRevalidationFiles
-                                   || deferredRuleFailures >= maxConsecutiveDrainFailures then
-                                    deferredRuleFailures <- 0
-                                    deferredRuleRevalidationInFlight <- false
-                                    false
-                                else
-                                    true))
-                |> ignore
+            lock deferredRuleRevalidationLock (fun () ->
+                deferredRuleOwnedPaths <- Set.union deferredRuleOwnedPaths queued
+                pendingDeferredRuleRevalidationFiles <-
+                    Set.union pendingDeferredRuleRevalidationFiles queued
+                startDeferredRuleDrainLocked delay |> ignore)
+
+        scheduleDeferredGlobalRuleRevalidationImpl <- fun () ->
+            let delay = max 0 dynamicDeferDelayMs
+            lock deferredRuleRevalidationLock (fun () ->
+                deferredRuleGlobalSweepRequested <- true
+                pendingDeferredRuleRevalidationFiles <-
+                    Set.union pendingDeferredRuleRevalidationFiles (restockDeferredRulePaths ())
+                startDeferredRuleDrainLocked delay |> ignore)
 
     let refreshDynamicCallSitesForDefinition (defFile: string) (priorDiagnostics: Diagnostic list) (isEditAction: bool) =
         let indexedCallFiles =
@@ -7615,7 +7653,7 @@ type Server(client: ILanguageClient) =
             preparedRules |> Option.iter (fun (preparedGame, _, _) -> preparedGame.ForceRecompute())
             if startupGame = STL then reloadStellarisShaderRuleCatalogs configs
             monitorLog Refresh $"Background rules committed staged=true generation={generation} files={configs.Length}"
-            scheduleDeferredDynamicRevalidation [])
+            scheduleDeferredGlobalRuleRevalidation ())
 
         if rulesUpdateIsCurrent generation startupCachePath startupRemoteRepoPath startupRulesChannel startupGame
            && gameObj.IsNone then
@@ -11607,8 +11645,8 @@ type Server(client: ILanguageClient) =
                             if committed then
                                 game.ForceRecompute()
                                 if activeGame = STL then reloadStellarisShaderRuleCatalogs configs
-                                // Wake the bounded production drain; GlobalUnknown stays lazy.
-                                scheduleDeferredDynamicRevalidation []
+                                // Wake the full rule drain; GlobalUnknown stays lazy.
+                                scheduleDeferredGlobalRuleRevalidation ()
                             else
                                 logWarning "Manual rules reload was superseded before commit; previous rules remain active."
                             None
@@ -13502,9 +13540,9 @@ type Server(client: ILanguageClient) =
                             delayedLocUpdate <- true
                             addPendingRefreshDomains [ "localisation" ]
                             let queued = trackerPendingKnownPaths () |> Set.count
-                            // An empty request still seeds the drain from the tracker, so
+                            // An empty request still seeds the full rule drain from the tracker, so
                             // the global epoch is worked off without a second scheduler.
-                            scheduleDeferredDynamicRevalidation []
+                            scheduleDeferredGlobalRuleRevalidation ()
                             postRefreshWake None
                             monitorLog Refresh $"RevalidateAll queued={queued}"
                             Some(

@@ -401,4 +401,26 @@ check
     "both drains publish under the loaded spelling of a path"
     (programSource.Split("restoreLoadedPaths game files").Length = 3)
 
+// Regression: GlobalUnknown must be drained by the full rule drain so ordinary
+// rule diagnostics (such as CW240 after adding a new entity/particle) are
+// recomputed instead of being acknowledged away by the expansion-only drain.
+let dynamicSchedulerStart =
+    programSource.IndexOf("scheduleDeferredDynamicRevalidationImpl <-", StringComparison.Ordinal)
+let dynamicSchedulerEnd =
+    programSource.IndexOf("let batchCarriesExpansionDiagnostics", dynamicSchedulerStart, StringComparison.Ordinal)
+check
+    "the dynamic revalidation scheduler block stays discoverable"
+    (dynamicSchedulerStart >= 0 && dynamicSchedulerEnd > dynamicSchedulerStart)
+let dynamicSchedulerBlock =
+    programSource.Substring(dynamicSchedulerStart, dynamicSchedulerEnd - dynamicSchedulerStart)
+check
+    "the dynamic drain never sweeps GlobalUnknown paths from the shared tracker"
+    (not (dynamicSchedulerBlock.Contains("trackerPendingKnownPaths ()", StringComparison.Ordinal)))
+check
+    "no GlobalUnknown caller still wakes the dynamic-only drain"
+    (not (programSource.Contains("scheduleDeferredDynamicRevalidation []", StringComparison.Ordinal)))
+check
+    "GlobalUnknown callers and ScriptedServices wake the full rule drain"
+    (occurrences "scheduleDeferredGlobalRuleRevalidation ()" programSource >= 5)
+
 printfn "DiagnosticInvalidation: all tests passed (%d scale paths)" scalePending.Length

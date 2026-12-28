@@ -425,7 +425,8 @@ export class SolarSystemPanel {
                 }
             }
         }
-        return buildSpriteIndex(gfxContents);
+        // searchRoots 为 mod 优先于原版；buildSpriteIndex 采用后者覆盖前者，反转顺序以保证 mod 精灵覆盖原版
+        return buildSpriteIndex(gfxContents.reverse());
     }
 
     private async _collectCelestialClasses(searchRoots: string[]) {

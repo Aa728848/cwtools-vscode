@@ -3,7 +3,7 @@ import type { GuiElement } from '../shared/guiPreview';
 export const ORIENTATION_FRACS: Record<string, [number, number]> = {
     'UPPER_LEFT': [0, 0], 'TOP_LEFT': [0, 0], 'LEFT_UP': [0, 0],
     'UPPER_CENTER': [0.5, 0], 'TOP': [0.5, 0], 'CENTER_UP': [0.5, 0],
-    'CENTERUP': [0.5, 0], 'CENTERED_UP': [0.5, 0],
+    'CENTERUP': [0.5, 0], 'CENTERED_UP': [0.5, 0], 'CENTERED_UP_BY_LINE': [0.5, 0],
     'UPPER_RIGHT': [1, 0], 'TOP_RIGHT': [1, 0], 'RIGHT_UP': [1, 0],
     'CENTER_LEFT': [0, 0.5], 'CENTERED_LEFT': [0, 0.5], 'LEFT': [0, 0.5],
     'CENTER': [0.5, 0.5], 'CENTRE': [0.5, 0.5], 'CENTER_CENTER': [0.5, 0.5],
@@ -135,3 +135,44 @@ export function computeGuiCanvasSize(elements: GuiElement[]): { width: number; h
         ? { width: Math.max(1920, maxR + 50), height: Math.max(1080, maxB + 50) }
         : { width: Math.max(800, maxR + 50), height: Math.max(600, maxB + 50) };
 }
+
+/** 计算 `gridBoxType` 子元素在网格中的槽位偏移（对齐 max_slots_horizontal / add_horizontal） */
+export function computeGridSlotOffset(
+    index: number,
+    slotW: number,
+    slotH: number,
+    maxHorizontal = 0,
+    maxVertical = 0,
+    addHorizontal = true,
+): { x: number; y: number } {
+    const safeW = slotW > 0 ? slotW : 40;
+    const safeH = slotH > 0 ? slotH : 40;
+    if (addHorizontal) {
+        const cols = maxHorizontal > 0 ? maxHorizontal : Number.MAX_SAFE_INTEGER;
+        const col = index % cols;
+        const row = Math.floor(index / cols);
+        return { x: col * safeW, y: row * safeH };
+    }
+    const rows = maxVertical > 0 ? maxVertical : Number.MAX_SAFE_INTEGER;
+    const row = index % rows;
+    const col = Math.floor(index / rows);
+    return { x: col * safeW, y: row * safeH };
+}
+
+/** 解析 GUI 文本颜色代码（`text_color_code`）对应的默认原版色值（源自 interface/fonts.gfx） */
+export const DEFAULT_GUI_TEXT_COLORS: Record<string, string> = {
+    M: '#23ceff',
+    L: '#c3b091',
+    G: '#29e126',
+    R: '#f25646',
+    Y: '#f7fc34',
+    H: '#fbaa29',
+    T: '#ffffff',
+    E: '#87ffcf',
+    S: '#e49c2a',
+    W: '#ffffff',
+    g: '#808080',
+    B: '#3399ff',
+    P: '#df7aff',
+    I: '#80e6ff',
+};

@@ -162,12 +162,14 @@ const imageCache = new LRUCache<string, CachedImage>(64);
 class ImageHoverProvider implements vs.HoverProvider {
     provideHover(document: vs.TextDocument, position: vs.Position): vs.Hover | null {
         if (!isPositionInDocument(document, position)) return null;
+        // 剥离行内注释，避免悬停在注释内的路径上误弹预览
         const lineText = document.lineAt(position).text;
+        const searchable = lineText.slice(0, findCommentStartOutsideQuotes(lineText));
 
         // Try quoted paths first
         const quotedRe = new RegExp(IMAGE_PATH_QUOTED_RE.source, 'gi');
         let match: RegExpExecArray | null;
-        while ((match = quotedRe.exec(lineText)) !== null) {
+        while ((match = quotedRe.exec(searchable)) !== null) {
             const start = match.index + 1; // skip opening quote
             const end = start + match[1]!.length;
             if (position.character >= start && position.character <= end) {
@@ -179,7 +181,7 @@ class ImageHoverProvider implements vs.HoverProvider {
 
         // Try unquoted paths (e.g. texturefile = gfx/foo.dds)
         const unquotedRe = new RegExp(IMAGE_PATH_UNQUOTED_RE.source, 'gi');
-        while ((match = unquotedRe.exec(lineText)) !== null) {
+        while ((match = unquotedRe.exec(searchable)) !== null) {
             // Group 1 is the path; find its position within the match
             const fullMatch = match[0]!;
             const pathStr = match[1]!;
@@ -252,8 +254,9 @@ let gfxIndexBuildPromise: Promise<Map<string, GfxEntry>> | null = null;
  */
 function parseGfxFile(uri: vs.Uri, text: string): GfxEntry[] {
     const entries: GfxEntry[] = [];
-    const nameRe = /\bname\s*=\s*["']?([A-Za-z0-9_]+)["']?/;
-    const texRe = /\btexture[Ff]ile\s*=\s*["']?([^"'\s}]+)["']?/;
+    const nameRe = /\bname\s*=\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_]+))/;
+    // 兼容 texturefile / textureFile1 / textureFile2 / masking_texture 及含空格引号路径
+    const texRe = /\b(?:texturefile[12]?|masking_texture)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^"'\s{}#]+))/i;
     const lines = text.split('\n');
     let depth = 0;
     let currentName: string | null = null;
@@ -261,28 +264,36 @@ function parseGfxFile(uri: vs.Uri, text: string): GfxEntry[] {
     let currentTex: string | undefined;
 
     for (let i = 0; i < lines.length; i++) {
-        const line = lines[i]!;
-        // Skip commented lines
-        if (line.trimStart().startsWith('#')) continue;
+        const rawLine = lines[i]!;
+        const line = rawLine.slice(0, findCommentStartOutsideQuotes(rawLine));
+        if (!line.trim()) continue;
 
+        // 仅在精灵块顶层（depth === 2）提取贴图路径，避免 animation 等子块里的贴图覆盖精灵主贴图
         const tm = texRe.exec(line);
-        if (tm) {
-            currentTex = tm[1]!;
+        if (tm && (depth <= 2 || !currentTex)) {
+            currentTex = (tm[1] ?? tm[2] ?? tm[3])!;
         }
 
         const nm = nameRe.exec(line);
-        if (nm) {
+        if (nm && depth <= 2) {
             // If we already have a pending name without closure, emit it first
             if (currentName) {
                 entries.push({ name: currentName, uri, line: currentNameLine, texturefile: currentTex });
                 currentTex = undefined; // clear for the new name
             }
-            currentName = nm[1]!;
+            currentName = (nm[1] ?? nm[2] ?? nm[3])!;
             currentNameLine = i;
         }
 
-        // Track brace depth AFTER extracting values for this line
-        for (const ch of line) {
+        // Track brace depth AFTER extracting values for this line (ignoring braces inside quotes)
+        let quote: '"' | "'" | null = null;
+        for (let ci = 0; ci < line.length; ci++) {
+            const ch = line[ci]!;
+            if ((ch === '"' || ch === "'") && line[ci - 1] !== '\\') {
+                quote = quote === ch ? null : (quote ?? ch);
+                continue;
+            }
+            if (quote) continue;
             if (ch === '{') depth++;
             else if (ch === '}') {
                 depth--;

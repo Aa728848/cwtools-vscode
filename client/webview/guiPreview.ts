@@ -4,7 +4,7 @@
  */
 import { svgIconNoMargin } from './svgIcons';
 import type { GuiElement } from '../shared/guiPreview';
-import { computeTopLeft, effectiveSize, isOffCanvasElement, normalizeOrientation, ORIENTATION_FRACS } from './guiLayout';
+import { computeGuiCanvasSize, computeGridSlotOffset, computeTopLeft, DEFAULT_GUI_TEXT_COLORS, effectiveSize, isOffCanvasElement, normalizeOrientation, ORIENTATION_FRACS } from './guiLayout';
 import { applyGuiImageStyles as applyImageStyles } from './guiVisuals';
 import { createGuiVisualEvidence } from './guiVisualCapture';
 import { isGuiVisualCapture } from '../shared/guiVisualVerification';
@@ -107,6 +107,10 @@ const COLORS: Record<string, { bg: string; border: string; tag: string }> = {
     listboxType:         { bg: 'rgba(140,90,170,0.15)', border: '#8c5aaa', tag: 'List' },
     scrollbarType:       { bg: 'rgba(110,110,110,0.15)', border: '#6e6e6e', tag: 'Scroll' },
     extendedScrollbarType: { bg: 'rgba(110,110,110,0.15)', border: '#6e6e6e', tag: 'ExtScroll' },
+    track:                 { bg: 'rgba(90,90,100,0.2)', border: '#70707a', tag: 'Track' },
+    slider:                { bg: 'rgba(130,130,150,0.35)', border: '#9090aa', tag: 'Slider' },
+    decreaseButton:        { bg: 'rgba(100,120,160,0.25)', border: '#6480aa', tag: 'Dec' },
+    increaseButton:        { bg: 'rgba(100,120,160,0.25)', border: '#6480aa', tag: 'Inc' },
     checkboxType:        { bg: 'rgba(40,170,170,0.18)', border: '#28aaaa', tag: 'Check' },
     background:          { bg: 'rgba(30,30,50,0.35)', border: '#2a2a40', tag: 'BG' },
     gridBoxType:         { bg: 'rgba(160,120,60,0.15)', border: '#a0783c', tag: 'Grid' },
@@ -222,20 +226,14 @@ function renderElement(el: GuiElement, parent: HTMLElement, parentW = 0, parentH
             const img = document.createElement('img');
             img.className = 'el-img';
             img.src = el.spriteTexture;
-            if (el.spriteDefType === 'corneredTileSpriteType') {
-                // corneredTileSpriteType: stretch to fill parent container
+            if (el.spriteDefType === 'corneredTileSpriteType' || (el.noOfFrames && el.noOfFrames > 1)) {
+                // 复用共享九宫格与多帧切分逻辑，避免 background 硬拉伸
+                applyImageStyles(img, div, el);
+            } else if (el.textureWidth && el.textureHeight) {
+                img.style.width = `${el.textureWidth}px`;
+                img.style.height = `${el.textureHeight}px`;
                 img.style.objectFit = 'fill';
-                img.style.maxWidth = 'none';
-                img.style.maxHeight = 'none';
-            } else {
-                // spriteType: display at original texture dimensions
-                if (el.textureWidth && el.textureHeight) {
-                    img.style.width = `${el.textureWidth}px`;
-                    img.style.height = `${el.textureHeight}px`;
-                    img.style.objectFit = 'fill';
-                }
             }
-            // Don't run applyImageStyles for background — simple fill is sufficient
             div.appendChild(img);
             div.style.backgroundColor = c.bg;
             div.style.borderColor = c.border;
@@ -262,13 +260,11 @@ function renderElement(el: GuiElement, parent: HTMLElement, parentW = 0, parentH
     const layoutW = (!isContainer && elScale !== 1) ? Math.round(w * elScale) : w;
     const layoutH = (!isContainer && elScale !== 1) ? Math.round(h * elScale) : h;
 
-    // Apply margin offset to position
-    const marginLeft = el.margin?.left ?? 0;
-    const marginTop = el.margin?.top ?? 0;
+    // margin 为容器内部内容区留白，不偏移控件自身锚点位置
     const tl = computeTopLeft(
         parentW, parentH, layoutW, layoutH,
         el.orientation ?? '', el.origo ?? '',
-        el.position.x + marginLeft, el.position.y + marginTop,
+        el.position.x, el.position.y,
         el.centerPosition ?? false,
         parentAnchorOverride,
     );
@@ -277,12 +273,15 @@ function renderElement(el: GuiElement, parent: HTMLElement, parentW = 0, parentH
     div.style.top = `${tl.y}px`;
     div.style.width = `${layoutW}px`;
     div.style.height = `${layoutH}px`;
-    // PDX rotation: radians, negative sign convention (negate for CSS)
+    // PDX rotation: radians, negative sign convention (negate for CSS); mirror = yes 水平镜像
     const transforms: string[] = [];
-    // Rotation pivot: center of widget rect (matching game engine behavior)
     if (el.rotation && el.rotation !== 0) {
         const degrees = -(el.rotation * 180 / Math.PI);
         transforms.push(`rotate(${degrees}deg)`);
+    }
+    const mirrorVal = el.properties['mirror'];
+    if (mirrorVal === 'yes' || mirrorVal === true) {
+        transforms.push('scaleX(-1)');
     }
     if (transforms.length > 0) {
         div.style.transform = transforms.join(' ');
@@ -314,13 +313,72 @@ function renderElement(el: GuiElement, parent: HTMLElement, parentW = 0, parentH
     tag.style.color = c.border;
     div.appendChild(tag);
 
-    if (el.text && ['instantTextBoxType', 'textboxType', 'editBoxType'].includes(el.type)) {
+    // 文本框（text）与按钮（buttonText）文字渲染，对齐大小写 format、vertical_alignment 与 text_color_code
+    const isTextWidget = ['instantTextBoxType', 'textboxType', 'editBoxType'].includes(el.type);
+    const isButtonWidget = ['buttonType', 'effectButtonType', 'guiButtonType'].includes(el.type);
+    const rawButtonText = typeof el.properties['buttonText'] === 'string'
+        ? el.properties['buttonText']
+        : typeof el.properties['buttontext'] === 'string'
+            ? el.properties['buttontext']
+            : undefined;
+    const displayText = isTextWidget ? el.text : (isButtonWidget ? (rawButtonText || el.text) : undefined);
+    if (displayText) {
         const td = document.createElement('div');
         td.className = 'el-text';
-        td.textContent = el.text;
-        if (el.format === 'center' || el.format === 'centre') td.style.textAlign = 'center';
-        else if (el.format === 'right') td.style.textAlign = 'right';
+        td.textContent = displayText;
+        const fmt = normalizeOrientation(el.format ?? (isButtonWidget ? 'CENTER' : 'LEFT'));
+        const vAlignRaw = String(el.properties['vertical_alignment'] ?? '').toLowerCase();
+        if (fmt.includes('CENTER') || fmt.includes('CENTRE')) td.style.textAlign = 'center';
+        else if (fmt.includes('RIGHT')) td.style.textAlign = 'right';
+        else td.style.textAlign = 'left';
+        td.style.display = 'flex';
+        td.style.flexDirection = 'column';
+        if (vAlignRaw === 'center' || vAlignRaw === 'centre' || isButtonWidget) td.style.justifyContent = 'center';
+        else if (vAlignRaw === 'bottom') td.style.justifyContent = 'flex-end';
+        else td.style.justifyContent = 'flex-start';
+        const colorCode = String(el.properties['text_color_code'] ?? '');
+        if (colorCode && DEFAULT_GUI_TEXT_COLORS[colorCode]) {
+            td.style.color = DEFAULT_GUI_TEXT_COLORS[colorCode];
+        }
         div.appendChild(td);
+    }
+
+    // progressbartype 双层进度条视觉预览（背景槽 + 60% 填充条）
+    if (el.spriteDefType === 'progressbartype') {
+        const barBg = document.createElement('div');
+        const isHorz = el.properties['horizontal'] !== false;
+        Object.assign(barBg.style, {
+            position: 'absolute',
+            inset: '1px',
+            background: 'rgba(20,28,36,0.6)',
+            pointerEvents: 'none',
+            overflow: 'hidden',
+        });
+        const barFill = document.createElement('div');
+        Object.assign(barFill.style, isHorz
+            ? { width: '60%', height: '100%', background: 'linear-gradient(90deg, rgba(60,170,110,0.85), rgba(110,220,150,0.85))' }
+            : { width: '100%', height: '60%', position: 'absolute', bottom: '0', background: 'linear-gradient(0deg, rgba(60,170,110,0.85), rgba(110,220,150,0.85))' });
+        barBg.appendChild(barFill);
+        div.appendChild(barBg);
+    } else if (el.spriteDefType === 'pieChartType') {
+        const pie = document.createElement('div');
+        const pieSize = typeof el.properties['pieSize'] === 'number' && el.properties['pieSize'] > 0
+            ? el.properties['pieSize']
+            : Math.min(layoutW, layoutH);
+        Object.assign(pie.style, {
+            position: 'absolute',
+            width: `${pieSize}px`,
+            height: `${pieSize}px`,
+            borderRadius: '50%',
+            left: '50%',
+            top: '50%',
+            transform: 'translate(-50%, -50%)',
+            background: 'conic-gradient(#4fc3f7 0% 38%, #ffb74d 38% 68%, #81c784 68% 88%, #e57373 88% 100%)',
+            border: '1px solid rgba(255,255,255,0.35)',
+            pointerEvents: 'none',
+            opacity: '0.85',
+        });
+        div.appendChild(pie);
     }
 
     if (el.spriteTexture) {
@@ -412,8 +470,42 @@ function renderElement(el: GuiElement, parent: HTMLElement, parentW = 0, parentH
     }
     // else: childAnchorOverride = undefined → children use normal parentW/2 layout
 
+    const isGridBox = el.type === 'gridBoxType' && el.slotSize && (el.slotSize.width > 0 || el.slotSize.height > 0);
+    const isOverlapBox = el.type === 'OverlappingElementsBoxType' || el.type === 'overlappingElementsBoxType';
+    let layoutChildIdx = 0;
+    let overlapCursor = 0;
+    const overlapDir = String(el.properties['direction'] ?? 'horizontal').toLowerCase();
+    const maxCols = Number(el.properties['max_slots_horizontal'] ?? 0) || 0;
+    const maxRows = Number(el.properties['max_slots_vertical'] ?? 0) || 0;
+    const addHorz = el.properties['add_horizontal'] !== 'no' && el.properties['add_horizontal'] !== false;
+    const childBaseOffsetX = el.margin?.left ?? 0;
+    const childBaseOffsetY = el.margin?.top ?? 0;
+    const childAnchorWithMargin = childAnchorOverride
+        ? { x: childAnchorOverride.x + childBaseOffsetX, y: childAnchorOverride.y + childBaseOffsetY }
+        : undefined;
+
     for (const child of el.children) {
-        renderElement(child, div, w, h, childAnchorOverride);
+        const isBg = child.type === 'background';
+        const mOffX = (!isBg && !childAnchorOverride) ? childBaseOffsetX : 0;
+        const mOffY = (!isBg && !childAnchorOverride) ? childBaseOffsetY : 0;
+        if (isGridBox && !isBg) {
+            const off = computeGridSlotOffset(layoutChildIdx++, el.slotSize!.width, el.slotSize!.height, maxCols, maxRows, addHorz);
+            const clone: GuiElement = { ...child, position: { x: child.position.x + off.x + mOffX, y: child.position.y + off.y + mOffY } };
+            renderElement(clone, div, w, h, childAnchorWithMargin);
+        } else if (isOverlapBox && !isBg) {
+            const spacing = el.spacing ?? 4;
+            const cSize = effectiveSize(child, w, h);
+            const clone: GuiElement = overlapDir === 'vertical'
+                ? { ...child, position: { x: child.position.x + mOffX, y: overlapCursor + mOffY } }
+                : { ...child, position: { x: overlapCursor + mOffX, y: child.position.y + mOffY } };
+            overlapCursor += (overlapDir === 'vertical' ? cSize.h : cSize.w) + spacing;
+            renderElement(clone, div, w, h, childAnchorWithMargin);
+        } else if (mOffX !== 0 || mOffY !== 0) {
+            const clone: GuiElement = { ...child, position: { x: child.position.x + mOffX, y: child.position.y + mOffY } };
+            renderElement(clone, div, w, h, childAnchorWithMargin);
+        } else {
+            renderElement(child, div, w, h, childAnchorWithMargin);
+        }
     }
 
     parent.appendChild(div);
@@ -470,45 +562,16 @@ function renderAll(elements: GuiElement[], fileName: string) {
     root.innerHTML = '';
     document.getElementById('title')!.textContent = `GUI Preview: ${fileName}`;
 
-    // Calculate canvas size
-    let maxR = 0, maxB = 0;
-    let hasAnchoredOrientation = false;
-    for (const el of elements) {
-        // Skip elements with extreme positions (hidden off-screen)
-        if (isOffCanvasElement(el)) continue;
-        
-        // Check if element uses a non-UPPER_LEFT orientation anchor.
-        // These elements position themselves relative to the canvas size (e.g. CENTER_UP → screenW*0.5),
-        // so they MUST NOT participate in the auto-size calculation (would create a feedback loop).
-        // Instead, when detected, we fall back to the standard game resolution.
-        const orient = normalizeOrientation(el.orientation ?? '');
-        const isAnchoredToEdges = orient !== '' && orient !== 'UPPER_LEFT' && orient !== 'TOP_LEFT' && orient !== 'LEFT_UP';
-
-        if (isAnchoredToEdges) {
-            hasAnchoredOrientation = true;
-        } else {
-            const { w, h } = effectiveSize(el);
-            const r = Math.max(0, el.position.x) + w;
-            const b = Math.max(0, el.position.y) + h;
-            if (r > maxR) maxR = r;
-            if (b > maxB) maxB = b;
-        }
-    }
-
-    // Resolution override
+    // 复用 guiLayout.computeGuiCanvasSize 计算画布大小，消除重复逻辑
     let screenW: number, screenH: number;
     if (currentResolution !== 'auto') {
         const [rw, rh] = currentResolution.split('x').map(Number);
         screenW = rw!;
         screenH = rh!;
-    } else if (hasAnchoredOrientation) {
-        // When orientation-anchored elements exist, use the standard Stellaris resolution
-        // so that CENTER/RIGHT/BOTTOM anchors resolve to the positions the modder designed for.
-        screenW = Math.max(1920, maxR + 50);
-        screenH = Math.max(1080, maxB + 50);
     } else {
-        screenW = Math.max(800, maxR + 50);
-        screenH = Math.max(600, maxB + 50);
+        const autoSize = computeGuiCanvasSize(elements);
+        screenW = autoSize.width;
+        screenH = autoSize.height;
     }
 
     const canvas = document.createElement('div');

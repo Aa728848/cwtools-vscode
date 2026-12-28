@@ -15,6 +15,7 @@ import type { GuiElement } from '../shared/guiPreview';
 import { decodeDds, decodeTga, type DdsResult } from './ddsDecoder';
 import { walkFiles } from './fileWalker';
 import { isPathInsideOrEqual } from './pathScope';
+import { resolveCaseInsensitivePath } from './fsCaseInsensitive';
 
 export interface LoadedGuiPreview {
     elements: GuiElement[];
@@ -82,13 +83,9 @@ export class GuiPreviewLoader {
         this.captureCacheBytes = 0;
     }
 
-    public invalidateGfx(uri: vscode.Uri): void {
-        if (!this.spriteIndexCache) return;
-        const directory = path.dirname(uri.fsPath);
-        const normalize = (value: string) => process.platform === 'win32' ? value.toLowerCase() : value;
-        for (const key of this.spriteIndexCache.keys()) {
-            if (normalize(key).startsWith(normalize(directory))) this.spriteIndexCache.delete(key);
-        }
+    public invalidateGfx(_uri: vscode.Uri): void {
+        // spriteIndexCache 的键是精灵名而非文件路径，按路径前缀过滤永远不会命中，改为直接清空索引触发重载
+        this.spriteIndexCache = null;
     }
 
     public dispose(): void {
@@ -115,7 +112,8 @@ export class GuiPreviewLoader {
                 contents.push(...found.map(file => ({ path: file.path, content: file.content })));
             }
         }
-        return buildSpriteIndex(contents);
+        // roots 顺序为 mod 优先于原版；buildSpriteIndex 采用后者覆盖前者语义，因此反转传入顺序保证 mod 精灵覆盖原版
+        return buildSpriteIndex(contents.reverse());
     }
 
     private async collectButtonEffects(roots: string[]): Promise<string[]> {
@@ -142,10 +140,10 @@ export class GuiPreviewLoader {
             if (element.spriteTexture) {
                 const relative = element.spriteTexture.replace(/\//g, path.sep);
                 for (const root of roots) {
-                    const fullDds = path.resolve(root, relative);
+                    const fullDds = resolveCaseInsensitivePath(path.resolve(root, relative)) ?? path.resolve(root, relative);
                     if (!isPathInsideOrEqual(fullDds, root)) continue;
-                    const fullPng = fullDds.replace(/\.dds$/i, '.png');
-                    const fullTga = fullDds.replace(/\.dds$/i, '.tga');
+                    const fullPng = resolveCaseInsensitivePath(fullDds.replace(/\.dds$/i, '.png')) ?? fullDds.replace(/\.dds$/i, '.png');
+                    const fullTga = resolveCaseInsensitivePath(fullDds.replace(/\.dds$/i, '.tga')) ?? fullDds.replace(/\.dds$/i, '.tga');
                     if (fs.existsSync(fullPng)) {
                         textureUri = webview.asWebviewUri(vscode.Uri.file(fullPng)).toString();
                         captureTexture = this.cachedPngCapture(fullPng);

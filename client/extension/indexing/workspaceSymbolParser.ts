@@ -674,7 +674,7 @@ function findScalarAssignment(line: string, fieldName: string): string | undefin
 }
 
 function toAssetPropertyReference(line: string, filePath: string, lineNumber: number): WorkspaceSymbolReference | undefined {
-    const match = /^\s*(texturefile|file|files?|mesh|animation|material|shader|entity|sound|effect|sprite|quadTextureSprite|noOfFrames)\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^\s{}#]+))/i.exec(line);
+    const match = /^\s*(texturefile[12]?|masking_texture|texture_diffuse|texture_normal|texture_specular|texture_wpo|file|files?|mesh|animation|material|shader|entity|sound|effect|sprite|quadTextureSprite|noOfFrames)\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^\s{}#]+))/i.exec(line);
     if (!match?.[1]) return undefined;
     return {
         file: filePath,
@@ -698,9 +698,15 @@ function inferScriptClassification(
 }
 
 function inferAssetKind(blockName: string): string {
-    switch (blockName) {
-        case 'spriteType':
-        case 'corneredTileSpriteType':
+    switch (blockName.toLowerCase()) {
+        case 'spritetype':
+        case 'corneredtilespritetype':
+        case 'frameanimatedspritetype':
+        case 'flagspritetype':
+        case 'textspritetype':
+        case 'progressbartype':
+        case 'portraittype':
+        case 'piecharttype':
             return 'sprite';
         case 'sound':
         case 'music':

@@ -150,56 +150,46 @@ const FRAGMENT_OUTPUT = /* glsl */ `
 }
 `;
 
-/**
- * Build the 1x1 grey placeholder used as the `StoneDiffuse` fall-back when
- * the host has not bound a procedural stone texture.
- */
-function makeStoneFallbackTexture(): THREE.DataTexture {
-    const data = new Uint8Array([
-        128, 128, 128, 255,
-    ]);
-    const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
-    tex.magFilter = THREE.LinearFilter;
-    tex.minFilter = THREE.LinearFilter;
-    tex.needsUpdate = true;
-    return tex;
+// 懒加载共享兜底贴图，避免每次材质编译重复创建导致显存泄漏
+let sharedStoneFallback: THREE.DataTexture | null = null;
+let sharedLavaNoiseFallback: THREE.CubeTexture | null = null;
+
+function getStoneFallbackTexture(): THREE.DataTexture {
+    if (!sharedStoneFallback) {
+        const data = new Uint8Array([128, 128, 128, 255]);
+        sharedStoneFallback = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+        sharedStoneFallback.magFilter = THREE.LinearFilter;
+        sharedStoneFallback.minFilter = THREE.LinearFilter;
+        sharedStoneFallback.needsUpdate = true;
+    }
+    return sharedStoneFallback;
+}
+
+function getLavaNoiseFallbackCubemap(): THREE.CubeTexture {
+    if (!sharedLavaNoiseFallback) {
+        const faces = Array.from({ length: 6 }, () => {
+            const tex = new THREE.DataTexture(
+                new Uint8ClampedArray([0, 0, 0, 255]), 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType,
+            );
+            tex.magFilter = THREE.LinearFilter;
+            tex.minFilter = THREE.LinearFilter;
+            tex.needsUpdate = true;
+            return tex;
+        });
+        sharedLavaNoiseFallback = new THREE.CubeTexture(faces);
+        sharedLavaNoiseFallback.needsUpdate = true;
+    }
+    return sharedLavaNoiseFallback;
 }
 
 /**
- * Build the 1x1 6-side cubemap placeholder used as the `LavaNoise` fall-back
- * when the host has not bound a procedural lava noise cubemap. All six faces
- * are zero, so the engine's three-octave sum lands at -1.5 -- the lava mask
- * then collapses to a constant "off" surface and the parallax goes to zero.
- *
- * A `samplerCube` cannot read a 2D `DataTexture`; bind a real `CubeTexture`
- * whose six 1x1 faces are black, so the GPU samples a valid cube and the
- * lava noise field collapses to a constant.
+ * Install the star surface program on a `MeshBasicMaterial`.
+ * 支持传入从 worldgfx 预设加载的真实 `stoneDiffuse` 贴图，缺省回退至共享兜底贴图。
  */
-function makeLavaNoiseFallbackCubemap(): THREE.CubeTexture {
-    const faces = Array.from({ length: 6 }, () => {
-        const tex = new THREE.DataTexture(
-            new Uint8ClampedArray([0, 0, 0, 255]), 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType,
-        );
-        tex.magFilter = THREE.LinearFilter;
-        tex.minFilter = THREE.LinearFilter;
-        tex.needsUpdate = true;
-        return tex;
-    });
-    const cube = new THREE.CubeTexture(faces);
-    cube.needsUpdate = true;
-    return cube;
-}
-
-/**
- * Install the star surface program on a `MeshBasicMaterial`. The host is
- * expected to set `map` to the host's `DiffuseMap`. All `Lava*Color` /
- * `StarAtmosphereColor` defaults are the warm *Game* defaults, so the
- * preview reads as a star rather than as a generic sphere.
- *
- * `bloomFactor` is registered with the global shader-time clock so play/pause
- * freezes the lava noise.
- */
-export function installStarMaterial(mat: THREE.MeshBasicMaterial): StarUniforms {
+export function installStarMaterial(
+    mat: THREE.MeshBasicMaterial,
+    extraTextures?: { stoneDiffuse?: THREE.Texture | null },
+): StarUniforms {
     const uniforms: StarUniforms = {
         lavaHotStoneColor: { value: new THREE.Vector4(1.6, 0.4, 0.1, 1.0) },
         lavaColdStoneColor: { value: new THREE.Vector4(0.2, 0.2, 0.2, 1.0) },
@@ -210,6 +200,8 @@ export function installStarMaterial(mat: THREE.MeshBasicMaterial): StarUniforms 
         time: { value: 0.0 },
         bloomFactor: { value: 1.0 },
     };
+
+    const stoneTexture = extraTextures?.stoneDiffuse ?? getStoneFallbackTexture();
 
     const previous = mat.onBeforeCompile;
     mat.onBeforeCompile = (shader, renderer) => {
@@ -223,8 +215,8 @@ export function installStarMaterial(mat: THREE.MeshBasicMaterial): StarUniforms 
         shader.uniforms.uStarAtmosphereIntensity = uniforms.starAtmosphereIntensity;
         shader.uniforms.uStarTime = uniforms.time;
         shader.uniforms.uStarBloomFactor = uniforms.bloomFactor;
-        shader.uniforms.uStoneDiffuseFallback = { value: makeStoneFallbackTexture() };
-        shader.uniforms.uLavaNoiseFallback = { value: makeLavaNoiseFallbackCubemap() };
+        shader.uniforms.uStoneDiffuseFallback = { value: stoneTexture };
+        shader.uniforms.uLavaNoiseFallback = { value: getLavaNoiseFallbackCubemap() };
 
         shader.vertexShader = PDX_BASIC_VIEW_VERTEX_PARS + shader.vertexShader;
         shader.vertexShader = shader.vertexShader.replace(
@@ -238,7 +230,9 @@ export function installStarMaterial(mat: THREE.MeshBasicMaterial): StarUniforms 
         );
     };
 
-    registerAnimatables({ time: uniforms.time });
+    const animatable = { time: uniforms.time };
+    registerAnimatables(animatable);
+    mat.userData.pdxAnimatable = animatable;
 
     return uniforms;
 }

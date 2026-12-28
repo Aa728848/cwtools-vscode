@@ -40,4 +40,19 @@ describe('PdxMeshExtraDimensionalShip material', () => {
         expect(webview).to.include('uniforms.uvAnimationDir.value.set');
         expect(webview).to.include('uniforms.bloomFactor.value = Math.min(textures.bloomFactor, 5.0)');
     });
+
+    it('separates additive vs alphaBlend shaders and guards WebGL2/fragment-hook regressions', () => {
+        expect(classifyShader('PdxMeshAlphaAdditive')).to.equal('additive');
+        expect(classifyShader('PdxMeshHologramWPO')).to.equal('additive');
+        expect(classifyShader('PdxMeshAlphaBlend')).to.equal('alphaBlend');
+        expect(classifyShader('PdxMeshSimple')).to.equal('alphaBlend');
+        expect(webview).to.include('upgradeAdditiveOrAlphaMaterial');
+
+        const updatedSrc = fs.readFileSync(path.join(root, 'client/webview/pdxShaderInjections/extraDimensionalUpdated.ts'), 'utf8');
+        expect(updatedSrc).not.to.include('textureCubeLodEXT(');
+
+        const reanimSrc = fs.readFileSync(path.join(root, 'client/webview/pdxShaderInjections/reanimatedLeviathan.ts'), 'utf8');
+        expect(reanimSrc).to.include("'#include <color_fragment>'");
+        expect(reanimSrc).not.to.include("'#include <opaque_fragment>'");
+    });
 });

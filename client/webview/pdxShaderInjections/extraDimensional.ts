@@ -80,28 +80,30 @@ interface ExtraDimensionalTextures {
 
 // ── Helper textures ─────────────────────────────────────────────────────────
 
+// 懒加载共享兜底贴图，避免重复创建泄漏显存
+let sharedFlatNormal: THREE.DataTexture | null = null;
+let sharedWhiteDissolve: THREE.DataTexture | null = null;
+
 function makeFlatNormalTexture(): THREE.DataTexture {
-    // (0.5, 0.5, 1.0, 1.0) = (0, 0, 1) after UnpackRRxGNormal. A 1x1 DataTexture
-    // is enough for a tangent-space basis that collapses to the vertex normal.
-    const data = new Uint8Array([
-        127, 127, 255, 255,
-    ]);
-    const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
-    tex.magFilter = THREE.LinearFilter;
-    tex.minFilter = THREE.LinearFilter;
-    tex.needsUpdate = true;
-    return tex;
+    if (!sharedFlatNormal) {
+        const data = new Uint8Array([127, 127, 255, 255]);
+        sharedFlatNormal = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+        sharedFlatNormal.magFilter = THREE.LinearFilter;
+        sharedFlatNormal.minFilter = THREE.LinearFilter;
+        sharedFlatNormal.needsUpdate = true;
+    }
+    return sharedFlatNormal;
 }
 
 function makeWhiteDissolveTexture(): THREE.DataTexture {
-    const data = new Uint8Array([
-        255, 255, 255, 255,
-    ]);
-    const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
-    tex.magFilter = THREE.LinearFilter;
-    tex.minFilter = THREE.LinearFilter;
-    tex.needsUpdate = true;
-    return tex;
+    if (!sharedWhiteDissolve) {
+        const data = new Uint8Array([255, 255, 255, 255]);
+        sharedWhiteDissolve = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+        sharedWhiteDissolve.magFilter = THREE.LinearFilter;
+        sharedWhiteDissolve.minFilter = THREE.LinearFilter;
+        sharedWhiteDissolve.needsUpdate = true;
+    }
+    return sharedWhiteDissolve;
 }
 
 // ── GLSL source ─────────────────────────────────────────────────────────────
@@ -122,12 +124,11 @@ vSphereLocal = position;
 vec4 vWorldPos4 = modelMatrix * vec4(position, 1.0);
 vEyeDirW = normalize(cameraPosition - vWorldPos4.xyz);
 vNormalW = normalize(mat3(modelMatrix) * normal);
-// 'tangent.w == 1.0' flips the bitangent for the engine's left-handed basis; materials
-    // without explicit tangents (BufferGeometry.computeTangents not called) get a tangent
-    // attribute of vec4(1, 0, 0, 1) which is harmless because the bitangent is
-    // renormalised against the world normal.
-    vTangentDir = normalize(mat3(modelMatrix) * tangent.xyz);
-vBitangentDir = cross(vNormalW, vTangentDir) * tangent.w;
+// 无显式切线属性时对零向量做回退保护，防止 normalize(0) 产生 NaN 导致模型变黑
+vec3 pdxRawTan = mat3(modelMatrix) * tangent.xyz;
+vTangentDir = length(pdxRawTan) > 1e-5 ? normalize(pdxRawTan) : normalize(abs(vNormalW.y) < 0.99 ? cross(vec3(0.0, 1.0, 0.0), vNormalW) : cross(vec3(1.0, 0.0, 0.0), vNormalW));
+float pdxTanSign = tangent.w != 0.0 ? tangent.w : 1.0;
+vBitangentDir = cross(vNormalW, vTangentDir) * pdxTanSign;
 `;
 
 const FRAGMENT_PREAMBLE = /* glsl */ `
@@ -316,7 +317,9 @@ export function installExtraDimensionalMaterial(
         );
     };
 
-    registerAnimatables({ time: uniforms.uvAnimationTime });
+    const animatable = { time: uniforms.uvAnimationTime };
+    registerAnimatables(animatable);
+    mat.userData.pdxAnimatable = animatable;
 
     return uniforms;
 }

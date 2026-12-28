@@ -21,12 +21,18 @@ function readDdsHeader(fs: typeof import('fs'), file: string) {
 }
 
 describe('skybox decode pipeline', () => {
-    it('YCoCg→RGB round-trips neutral gray', () => {
-        // neutral: Co=Cg=0.5 → achromatic
-        const [r, g, b] = ycocgToRgb(0.7, 0.5, 0.5);
+    it('YCoCg→RGB round-trips neutral gray and applies B-channel scale factor', () => {
+        // neutral: Co=Cg=0.5*256/255 → achromatic regardless of B scale
+        const bias = 0.5 * 256 / 255;
+        const [r, g, b] = ycocgToRgb(0.7, bias, bias, 24 / 255);
         expect(r).to.be.closeTo(0.7, 1e-6);
         expect(g).to.be.closeTo(0.7, 1e-6);
         expect(b).to.be.closeTo(0.7, 1e-6);
+
+        // 非中性色在 scale=4（B=24/255）下色度偏移应被缩小 4 倍
+        const [r1] = ycocgToRgb(0.5, bias + 0.2, bias, 0);
+        const [r4] = ycocgToRgb(0.5, bias + 0.2, bias, 24 / 255);
+        expect(r1 - 0.5).to.be.closeTo((r4 - 0.5) * 4, 1e-5);
     });
 
     it('hsvToRgb produces primaries', () => {
@@ -37,13 +43,18 @@ describe('skybox decode pipeline', () => {
         close([...hsvToRgb(0.5, 0, 0.5)], [0.5, 0.5, 0.5]);
     });
 
-    it('applyHsvShift wraps hue and clamps saturation/value', () => {
+    it('applyHsvShift wraps hue and scales saturation/value multiplicatively', () => {
         const [r, g, b] = applyHsvShift(1, 0, 0, 1 / 3, 0, 0); // red → green
         expect(r).to.be.closeTo(0, 1e-6);
         expect(g).to.be.closeTo(1, 1e-6);
         expect(b).to.be.closeTo(0, 1e-6);
         const [, gs] = applyHsvShift(0, 0.5, 0.5, 0, -1, 0);
         expect(gs).to.be.at.least(0);
+        // S/V 乘法缩放（对齐 sky.shader:125）：ds = -0.5 将饱和度减半而非直接减 0.5
+        const [sr, sg] = applyHsvShift(0.8, 0.4, 0.4, 0, -0.5, 0);
+        // 原饱和度 = (0.8 - 0.4) / 0.8 = 0.5 -> 缩放后 0.25 -> sg = 0.8 * (1 - 0.25) = 0.6
+        expect(sr).to.be.closeTo(0.8, 1e-6);
+        expect(sg).to.be.closeTo(0.6, 1e-6);
     });
 
     it('sampleColorLut is identity on the neutral LUT (real game file)', () => {

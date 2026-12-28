@@ -42,25 +42,28 @@ export interface ReanimatedLeviathanUniforms {
     shipVarsB: { value: number };
 }
 
+const VERTEX_PREAMBLE = /* glsl */ `
+varying vec3 vReanimNormalW;
+`;
+
+const VERTEX_BODY = /* glsl */ `
+vReanimNormalW = normalize(mat3(modelMatrix) * normal);
+`;
+
 const FRAGMENT_PREAMBLE = /* glsl */ `
 uniform float uReanimatedShipVarsB;
 uniform sampler2D uReanimatedCustomTexture2;
+varying vec3 vReanimNormalW;
 `;
 
-const FRAGMENT_OUTPUT = /* glsl */ `
+const FRAGMENT_COLOR_BLOCK = /* glsl */ `
 {
-    // Pdxmesh_reanimated.fxh:17-21 -- the engine's damage constants. Mirror them unchanged so
-    // the byte-level outcome matches the engine when ShipVars.b is 0.
+    // Pdxmesh_reanimated.fxh:17-21 -- 在 <color_fragment> 阶段执行，使伤害遮罩、边缘光与 discard 真正生效
     const float DMG_START = 0.5;
     const float DMG_END = 1.0;
     const float DMG_TILING = 3.5;
     const vec3 DMG_EDGE_COLOR = vec3(10.0, 6.6, 0.1);
 
-    // Damage map sample at line 45 -- tiled DMG_TILING times so the mask lines up with the
-    // diffuse UV regardless of how the host layered it. The host's custom_texture (the engine's
-    // CustomTexture2 slot 12) is the source; when it is unbound the sampler falls back to a
-    // 1x1 white pixel (alpha = 1) -- which the engine's damageTex.a <= 0.001 -> damageValue = 0
-    // collapses to "no damage" -- the engine's intact-ship default.
     vec4 damageTex = texture2D(uReanimatedCustomTexture2, vMapUv * DMG_TILING);
 
     float dmgTemp = uReanimatedShipVarsB;
@@ -71,15 +74,10 @@ const FRAGMENT_OUTPUT = /* glsl */ `
     }
     damageValue = clamp(damageValue, 0.0, 1.0);
 
-    // Lines 56-58 -- swap diffuse and properties toward the damage colour.
     vec4 damageDiffuse = damageTex;
     diffuseColor.rgb = mix(diffuseColor.rgb, damageDiffuse.rgb, damageValue);
     diffuseColor.a = mix(diffuseColor.a, 0.0, damageValue);
 
-    // Pdxmesh_ship.fxh:77-94 -- the ApplyDissolve helper. Lift here so the surface literally
-    // vanishes (clip(vD)) as ShipVars.b makes vD negative, and a primary-colour edge glow
-    // (DMG_EDGE_COLOR * NdotU * pow(saturate(1 - vD*3), 5)) lights the pixels near the discard
-    // threshold. Round 26 adds this on top of Round 24's damage-mask lerp.
     const float vTimeOffset = 1.3;
     float vDissolveTex = damageTex.r;
     float vTime = -uReanimatedShipVarsB;
@@ -89,15 +87,7 @@ const FRAGMENT_OUTPUT = /* glsl */ `
     const float EDGE_POW = 5.0;
     const float COLOR_INTENSITY = 10.0;
 
-    // The engine uses UnpackRRxGNormal on the NormalMap and dots the result with +Y. The standard
-    // three.js mesh decodes NormalMap.xyz to a view-space vector inside the PBR pipeline; the
-    // fragment shader sees the already-decoded normal as part of the standard PBR uniform set. We
-    // approximate it with vViewNormal (the vertex shader's normalized view-space normal) -- it
-    // does not match a real RRxG-decoded sample byte-for-byte, but the edge glow's magnitude
-    // (pow(saturate(1 - vD*3), 5)) is dominated by vD, not NdotU. A future round that
-    // threads the host's texture_normal through a separate uReanimatedNormalMap sampler
-    // (decoded via three.js's normal-map pipeline) closes the gap.
-    float NdotU = dot(normalize(normal), vec3(0.0, 1.0, 0.0)) * 0.5 + 0.5;
+    float NdotU = dot(normalize(vReanimNormalW), vec3(0.0, 1.0, 0.0)) * 0.5 + 0.5;
 
     vec3 AddColor = DMG_EDGE_COLOR * COLOR_INTENSITY;
     diffuseColor.rgb += AddColor * NdotU * pow(clamp(1.0 - vD * EDGE_SHARPNESS, 0.0, 1.0), EDGE_POW);
@@ -106,34 +96,20 @@ const FRAGMENT_OUTPUT = /* glsl */ `
 }
 `;
 
-/**
- * Build the 1x1 white placeholder used as the `CustomTexture2` fall-back when the host has not
- * bound a damage texture. The engine fragment's damageTex.a <= 0.001 -> damageValue = 0
- * collapses to "no damage" in that case -- the engine's intact-ship default.
- */
+// 懒加载共享兜底贴图，避免重复创建泄漏显存
+let sharedDamageFallback: THREE.DataTexture | null = null;
+
 function makeDamageFallbackTexture(): THREE.DataTexture {
-    const data = new Uint8ClampedArray([255, 255, 255, 255]);
-    const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
-    tex.magFilter = THREE.LinearFilter;
-    tex.minFilter = THREE.LinearFilter;
-    tex.needsUpdate = true;
-    return tex;
+    if (!sharedDamageFallback) {
+        const data = new Uint8ClampedArray([255, 255, 255, 255]);
+        sharedDamageFallback = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+        sharedDamageFallback.magFilter = THREE.LinearFilter;
+        sharedDamageFallback.minFilter = THREE.LinearFilter;
+        sharedDamageFallback.needsUpdate = true;
+    }
+    return sharedDamageFallback;
 }
 
-/**
- * Install the reanimated-leviathan damage + dissolve patch on a `MeshStandardMaterial`. The host
- * is expected to set `map` (DiffuseMap), `normalMap` (NormalMap) and `roughnessMap` /
- * `metalnessMap` (SpecularMap packed); the patch adds the damage mask pass + the ApplyDissolve
- * edge glow + the discard() on top of the standard PBR pipeline.
- *
- * `uReanimatedCustomTexture2` (Round 24 damage) falls back to a procedural 1x1 white placeholder when
- * the host has not bound a damage texture, matching the engine's intact-ship default (white damage
- * alpha).
- *
- * The `shipVarsB` holder is left at 0.0 -- the engine's intact-ship default. The host fetch path
- * for `dissolve_on_death` plugs into `upgradeReanimatedLeviathanMaterial` and pokes this holder
- * before each render.
- */
 export function installReanimatedLeviathanMaterial(mat: THREE.MeshStandardMaterial): ReanimatedLeviathanUniforms {
     const uniforms: ReanimatedLeviathanUniforms = {
         shipVarsB: { value: 0.0 },
@@ -146,10 +122,15 @@ export function installReanimatedLeviathanMaterial(mat: THREE.MeshStandardMateri
         shader.uniforms.uReanimatedShipVarsB = uniforms.shipVarsB;
         shader.uniforms.uReanimatedCustomTexture2 = { value: makeDamageFallbackTexture() };
 
+        shader.vertexShader = VERTEX_PREAMBLE + shader.vertexShader;
+        shader.vertexShader = shader.vertexShader.replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>\n${VERTEX_BODY}`,
+        );
         shader.fragmentShader = FRAGMENT_PREAMBLE + shader.fragmentShader;
         shader.fragmentShader = shader.fragmentShader.replace(
-            '#include <opaque_fragment>',
-            `#include <opaque_fragment>\n${FRAGMENT_OUTPUT}`,
+            '#include <color_fragment>',
+            `#include <color_fragment>\n${FRAGMENT_COLOR_BLOCK}`,
         );
     };
 

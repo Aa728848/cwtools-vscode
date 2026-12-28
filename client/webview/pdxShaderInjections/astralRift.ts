@@ -43,15 +43,18 @@ export interface AstralRiftUniforms {
     uvAnimationTime: { value: number };
 }
 
+// 懒加载共享兜底贴图，避免重复创建泄漏显存
+let sharedWhiteFallback: THREE.DataTexture | null = null;
+
 function makeWhiteTexture(): THREE.DataTexture {
-    const data = new Uint8Array([
-        255, 255, 255, 255,
-    ]);
-    const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
-    tex.magFilter = THREE.LinearFilter;
-    tex.minFilter = THREE.LinearFilter;
-    tex.needsUpdate = true;
-    return tex;
+    if (!sharedWhiteFallback) {
+        const data = new Uint8Array([255, 255, 255, 255]);
+        sharedWhiteFallback = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+        sharedWhiteFallback.magFilter = THREE.LinearFilter;
+        sharedWhiteFallback.minFilter = THREE.LinearFilter;
+        sharedWhiteFallback.needsUpdate = true;
+    }
+    return sharedWhiteFallback;
 }
 
 const FRAGMENT_PREAMBLE = /* glsl */ `
@@ -115,7 +118,9 @@ export function installAstralRiftMaterial(mat: THREE.MeshStandardMaterial): Astr
         );
     };
 
-    registerAnimatables({ time: uniforms.uvAnimationTime });
+    const animatable = { time: uniforms.uvAnimationTime };
+    registerAnimatables(animatable);
+    mat.userData.pdxAnimatable = animatable;
 
     return uniforms;
 }

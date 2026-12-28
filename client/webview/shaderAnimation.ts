@@ -15,6 +15,14 @@ export function registerAnimatables(animatable: ShaderAnimatable): void {
     animatables.add(animatable);
 }
 
+export function unregisterAnimatables(animatable: ShaderAnimatable | undefined): void {
+    if (animatable) animatables.delete(animatable);
+}
+
+export function hasAnimatables(): boolean {
+    return animatables.size > 0;
+}
+
 export function clearAnimatables(): void {
     animatables.clear();
 }

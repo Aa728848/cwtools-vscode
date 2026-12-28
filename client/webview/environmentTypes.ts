@@ -102,8 +102,8 @@ export function rgbToHsv(r: number, g: number, b: number): [number, number, numb
 }
 
 /**
- * Apply the game's galaxy_background_hsv_shift to an RGB pixel (0..1).
- * Hue wraps, saturation/value clamp.
+ * 对齐原版 `gfx/FX/sky.shader:121-125`：`galaxy_background_hsv_shift` 的 S/V 是乘法缩放 `*(1 + shift)`，
+ * 色相 H 按 [0, 1) 回绕，S/V 钳位至 [0, 1]。
  */
 export function applyHsvShift(
     r: number, g: number, b: number,
@@ -112,18 +112,21 @@ export function applyHsvShift(
     if (dh === 0 && ds === 0 && dv === 0) return [r, g, b];
     const [h, s, v] = rgbToHsv(r, g, b);
     const nh = ((h + dh) % 1 + 1) % 1;
-    const ns = Math.min(1, Math.max(0, s + ds));
-    const nv = Math.min(1, Math.max(0, v + dv));
+    const ns = Math.min(1, Math.max(0, s * (1 + ds)));
+    const nv = Math.min(1, Math.max(0, v * (1 + dv)));
     return hsvToRgb(nh, ns, nv);
 }
 
 /**
- * PDX YCoCg-DXT5 decode: Y is stored in the alpha channel, Co in red,
- * Cg in green (each chroma centered at 0.5). Inputs/outputs 0..1.
+ * 对齐原版 `gfx/FX/sky.shader:104-112` 的 YCoCg-DXT5 解码：
+ * Y 在 Alpha，Co 在 R，Cg 在 G，B 通道存储缩放因子 `scale = b * (255/8) + 1`。
+ * 缺省 `scaleChannel = 0`（`scale = 1`），兼容旧的三参数调用。
  */
-export function ycocgToRgb(y: number, co: number, cg: number): [number, number, number] {
-    const cO = co - 0.5;
-    const cG = cg - 0.5;
+export function ycocgToRgb(y: number, co: number, cg: number, scaleChannel = 0): [number, number, number] {
+    const scale = (scaleChannel * (255 / 8)) + 1;
+    const bias = 0.5 * 256 / 255;
+    const cO = (co - bias) / scale;
+    const cG = (cg - bias) / scale;
     const r = y + cO - cG;
     const g = y + cG;
     const b = y - cO - cG;

@@ -14,10 +14,12 @@ import {
     buildGeometry,
     createPlaceholderMaterial,
     decodeModelBase64,
+    disposeEntityMaterial,
     resolveSubmeshTextures,
     upgradeSubmeshMaterial,
     type ResolvedMeshSetting,
 } from './entityModelRuntime';
+import { advanceShaderTime, hasAnimatables } from './shaderAnimation';
 import { parsePdxMesh, type ParsedMeshFile } from './pdxMeshParser';
 import { SkyboxEnvironment } from './skyboxEnvironment';
 import type { EnvironmentPreset } from './environmentTypes';
@@ -425,6 +427,7 @@ export class SolarSystem3DView {
         const w = Math.max(1, rect.width);
         const h = Math.max(1, rect.height);
         this.renderer.setSize(w, h, false);
+        this.envController?.setSize(w, h);
         this.camera.aspect = w / h;
         this.camera.updateProjectionMatrix();
         this.needsRender = true;
@@ -471,14 +474,23 @@ export class SolarSystem3DView {
 
     private startLoop(): void {
         if (this.rafId || !this.active || this.disposed) return;
-        const tick = () => {
+        let lastTime = performance.now();
+        const tick = (now: number) => {
             if (!this.active || this.disposed) { this.rafId = 0; return; }
+            const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
+            lastTime = now;
+            if (!this.reducedMotion && hasAnimatables()) {
+                advanceShaderTime(dt);
+                this.needsRender = true;
+            }
             if (this.controls?.enableDamping) {
                 if (this.controls.update()) this.needsRender = true;
             }
             if (this.needsRender && this.renderer) {
                 this.needsRender = false;
-                this.renderer.render(this.scene, this.camera);
+                if (!this.envController?.renderFrame(dt)) {
+                    this.renderer.render(this.scene, this.camera);
+                }
                 this.updateLabels();
             }
             this.rafId = requestAnimationFrame(tick);
@@ -498,10 +510,10 @@ export class SolarSystem3DView {
             const mat = mesh.material;
             if (Array.isArray(mat)) {
                 for (const m of mat) {
-                    if (m && !disposedMats.has(m)) { m.dispose(); disposedMats.add(m); }
+                    if (m && !disposedMats.has(m)) { disposeEntityMaterial(m); disposedMats.add(m); }
                 }
             } else if (mat && !disposedMats.has(mat)) {
-                mat.dispose();
+                disposeEntityMaterial(mat);
                 disposedMats.add(mat);
             }
         });

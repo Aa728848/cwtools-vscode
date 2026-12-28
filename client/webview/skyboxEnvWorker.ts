@@ -100,7 +100,8 @@ function postProcessSkybox(face: Uint8Array, req: SkyboxDecodeRequest): void {
         let g = face[i + 1]! / 255;
         let b = face[i + 2]! / 255;
         if (req.ycocg) {
-            [r, g, b] = ycocgToRgb(face[i + 3]! / 255, r, g);
+            // 传入 B 通道作为 YCoCg 缩放因子（对齐 gfx/FX/sky.shader:106-111）
+            [r, g, b] = ycocgToRgb(face[i + 3]! / 255, r, g, face[i + 2]! / 255);
         }
         if (hasShift && shift) {
             [r, g, b] = applyHsvShift(r, g, b, shift[0], shift[1], shift[2]);

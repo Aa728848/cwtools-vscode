@@ -11,6 +11,7 @@ import { installAstralRiftMaterial } from './pdxShaderInjections/astralRift';
 import { installReanimatedLeviathanMaterial } from './pdxShaderInjections/reanimatedLeviathan';
 import { installPlanetRingsMaterial } from './pdxShaderInjections/planetRings';
 import { installStarMaterial } from './pdxShaderInjections/star';
+import { unregisterAnimatables, type ShaderAnimatable } from './shaderAnimation';
 
 interface StarSurfacePreset {
     lavaBrightColor?: [number, number, number] | null;
@@ -489,9 +490,33 @@ export function resolveMeshTextureUri(textureMap: Readonly<Record<string, string
 
 // ── Shader Classification ────────────────────────────────────────────────────
 
+/** 释放单个材质及其拥有的克隆贴图，并从全局着色器时钟解绑 */
+export function disposeEntityMaterial(material: THREE.Material): void {
+    const anim = material.userData?.pdxAnimatable as ShaderAnimatable | undefined;
+    if (anim) unregisterAnimatables(anim);
+    const std = material as THREE.MeshStandardMaterial;
+    const textures = new Set<THREE.Texture | null | undefined>([
+        std.map,
+        std.normalMap,
+        std.roughnessMap,
+        std.metalnessMap,
+    ]);
+    for (const tex of textures) {
+        if (tex && tex !== STAR_WHITE_MAP) tex.dispose();
+    }
+    material.dispose();
+}
+
+function disposeTextures(...textures: Array<THREE.Texture | null | undefined>): void {
+    const unique = new Set(textures);
+    for (const tex of unique) {
+        if (tex && tex !== STAR_WHITE_MAP) tex.dispose();
+    }
+}
+
 /** Shader categories determine how we render each submesh */
 type ShaderCategory =
-    | 'pbr' | 'additive' | 'invisible'
+    | 'pbr' | 'additive' | 'alphaBlend' | 'invisible'
     | 'extraDimensional' | 'extraDimensionalUpdated'
     | 'blackHole' | 'blackHoleBillboard'
     | 'astralRift' | 'reanimatedLeviathan' | 'planetRings'
@@ -521,9 +546,11 @@ export function classifyShader(shaderName: string): ShaderCategory {
     if (s.includes('pdxmeshstar') || s.includes('pdxmeshneutronstarshell')) return 'star';
     if (s.includes('pdxmeshatmosphere')) return 'atmosphere';
 
-    // Additive / alpha blend / flow additive / simple / hologram
-    if (s.includes('additive') || s.includes('alphablend') ||
-        s.includes('hologram') || s === 'pdxmeshsimple') return 'additive';
+    // 区分加色混合与普通半透明/无光照网格，避免全部隐身
+    if (s.includes('additive') || s.includes('hologram')) return 'additive';
+    if (s.includes('alphablend') || s.includes('flowalpha') || s === 'pdxmeshsimple' || s.includes('portraitanimateuv')) {
+        return 'alphaBlend';
+    }
 
     // PBR shaders: PdxMeshStandard, PdxMeshShipFlow, PdxMeshStandardSkinned, etc.
     return 'pbr';
@@ -623,14 +650,43 @@ async function installFamilyMaterial(
     mesh: THREE.Mesh,
     material: THREE.Material,
     options: MaterialUpgradeOptions,
+    ownedTextures: Array<THREE.Texture | null | undefined> = [],
 ): Promise<void> {
     if (!options.isCurrent()) {
+        disposeTextures(...ownedTextures);
         material.dispose();
+        const anim = material.userData?.pdxAnimatable as ShaderAnimatable | undefined;
+        if (anim) unregisterAnimatables(anim);
         return;
     }
     material.needsUpdate = true;
-    if (mesh.material instanceof THREE.Material) mesh.material.dispose();
+    if (mesh.material instanceof THREE.Material) disposeEntityMaterial(mesh.material);
     mesh.material = material;
+}
+
+async function upgradeAdditiveOrAlphaMaterial(
+    mesh: THREE.Mesh,
+    textures: ResolvedTextures,
+    options: MaterialUpgradeOptions,
+): Promise<void> {
+    if (!textures.diffuse || !options.isCurrent()) return;
+    const map = await options.textureCache.load(textures.diffuse);
+    if (!map) return;
+    if (!options.isCurrent()) {
+        map.dispose();
+        return;
+    }
+    map.colorSpace = THREE.SRGBColorSpace;
+    const isAdditive = textures.shaderCategory === 'additive';
+    const isSimple = textures.shader.toLowerCase() === 'pdxmeshsimple';
+    const material = new THREE.MeshBasicMaterial({
+        map,
+        transparent: !isSimple || isAdditive,
+        depthWrite: isSimple && !isAdditive,
+        blending: isAdditive ? THREE.AdditiveBlending : THREE.NormalBlending,
+        side: THREE.DoubleSide,
+    });
+    await installFamilyMaterial(mesh, material, options, [map]);
 }
 
 async function upgradeExtraDimensionalUpdatedMaterial(
@@ -638,11 +694,16 @@ async function upgradeExtraDimensionalUpdatedMaterial(
     textures: ResolvedTextures,
     options: MaterialUpgradeOptions,
 ): Promise<void> {
-    if (!textures.diffuse) return;
-    const map = await options.textureCache.load(textures.diffuse);
-    if (!map) return;
+    if (!textures.diffuse || !options.isCurrent()) return;
+    const [map, normal] = await Promise.all([
+        options.textureCache.load(textures.diffuse),
+        textures.normal ? options.textureCache.load(textures.normal) : Promise.resolve(null),
+    ]);
+    if (!options.isCurrent() || !map) {
+        disposeTextures(map, normal);
+        return;
+    }
     map.colorSpace = THREE.SRGBColorSpace;
-    const normal = textures.normal ? await options.textureCache.load(textures.normal) : null;
     if (normal) normal.colorSpace = THREE.LinearSRGBColorSpace;
     const material = new THREE.MeshBasicMaterial({
         map,
@@ -653,18 +714,18 @@ async function upgradeExtraDimensionalUpdatedMaterial(
     const uniforms = installExtraDimensionalUpdatedMaterial(material, {
         normalMap: normal ?? undefined,
     });
-    uniforms.dissolveAmount.value = typeof textures.dissolveOnDeath === 'number'
-        && Number.isFinite(textures.dissolveOnDeath) ? textures.dissolveOnDeath : 0;
+    // dissolve_on_death 是死亡动画秒数，不是 ShipVars.b 伤害进度；完好舰船默认保持 0
+    uniforms.dissolveAmount.value = 0;
     uniforms.flowSpeed.value = Array.isArray(textures.uvAnimationDirection)
         && Number.isFinite(textures.uvAnimationDirection[1])
         ? textures.uvAnimationDirection[1] : 0;
     material.userData.pdxExtraDimensionalUpdated = uniforms;
-    await installFamilyMaterial(mesh, material, options);
+    await installFamilyMaterial(mesh, material, options, [map, normal]);
 }
 
 async function upgradeBlackHoleMaterial(
     mesh: THREE.Mesh,
-    _textures: ResolvedTextures,
+    textures: ResolvedTextures,
     options: MaterialUpgradeOptions,
 ): Promise<void> {
     const material = new THREE.MeshBasicMaterial({
@@ -674,6 +735,18 @@ async function upgradeBlackHoleMaterial(
         opacity: 1,
     });
     const uniforms = installBlackHoleMaterial(material);
+    const atmosphere = options.atmosphere?.();
+    if (atmosphere?.color) {
+        uniforms.starAtmosphereColor.value.set(
+            atmosphere.color[0],
+            atmosphere.color[1],
+            atmosphere.color[2],
+            atmosphere.intensity ?? 1,
+        );
+    }
+    if (typeof textures.bloomFactor === 'number' && Number.isFinite(textures.bloomFactor)) {
+        uniforms.bloomFactor.value = Math.min(textures.bloomFactor, 5.0);
+    }
     mesh.onBeforeRender = (_renderer, _scene, camera) => updateBlackHoleCamera(uniforms, camera);
     material.userData.pdxBlackHole = uniforms;
     await installFamilyMaterial(mesh, material, options);
@@ -684,9 +757,12 @@ async function upgradeBlackHoleBillboardMaterial(
     textures: ResolvedTextures,
     options: MaterialUpgradeOptions,
 ): Promise<void> {
-    if (!textures.diffuse) return;
+    if (!textures.diffuse || !options.isCurrent()) return;
     const map = await options.textureCache.load(textures.diffuse);
-    if (!map) return;
+    if (!options.isCurrent() || !map) {
+        disposeTextures(map);
+        return;
+    }
     map.colorSpace = THREE.SRGBColorSpace;
     const material = new THREE.MeshBasicMaterial({
         map,
@@ -700,7 +776,7 @@ async function upgradeBlackHoleBillboardMaterial(
     const uniforms = installBlackHoleBillboardMaterial(material, bloom);
     mesh.onBeforeRender = (_renderer, _scene, camera) => updateBlackHoleBillboardCamera(uniforms, camera);
     material.userData.pdxBlackHoleBillboard = uniforms;
-    await installFamilyMaterial(mesh, material, options);
+    await installFamilyMaterial(mesh, material, options, [map]);
 }
 
 async function upgradeAstralRiftMaterial(
@@ -708,13 +784,16 @@ async function upgradeAstralRiftMaterial(
     textures: ResolvedTextures,
     options: MaterialUpgradeOptions,
 ): Promise<void> {
-    if (!textures.diffuse) return;
+    if (!textures.diffuse || !options.isCurrent()) return;
     const [map, normal, specular] = await Promise.all([
         options.textureCache.load(textures.diffuse),
         textures.normal ? options.textureCache.load(textures.normal) : Promise.resolve(null),
         textures.specular ? options.textureCache.load(textures.specular) : Promise.resolve(null),
     ]);
-    if (!map) return;
+    if (!options.isCurrent() || !map) {
+        disposeTextures(map, normal, specular);
+        return;
+    }
     map.colorSpace = THREE.SRGBColorSpace;
     const material = new THREE.MeshStandardMaterial({
         map,
@@ -726,7 +805,7 @@ async function upgradeAstralRiftMaterial(
     material.roughness = 1.0;
     material.metalness = 1.0;
     material.userData.pdxAstralRift = installAstralRiftMaterial(material);
-    await installFamilyMaterial(mesh, material, options);
+    await installFamilyMaterial(mesh, material, options, [map, normal, specular]);
 }
 
 async function upgradeReanimatedLeviathanMaterial(
@@ -734,13 +813,16 @@ async function upgradeReanimatedLeviathanMaterial(
     textures: ResolvedTextures,
     options: MaterialUpgradeOptions,
 ): Promise<void> {
-    if (!textures.diffuse) return;
+    if (!textures.diffuse || !options.isCurrent()) return;
     const [map, normal, specular] = await Promise.all([
         options.textureCache.load(textures.diffuse),
         textures.normal ? options.textureCache.load(textures.normal) : Promise.resolve(null),
         textures.specular ? options.textureCache.load(textures.specular) : Promise.resolve(null),
     ]);
-    if (!map) return;
+    if (!options.isCurrent() || !map) {
+        disposeTextures(map, normal, specular);
+        return;
+    }
     map.colorSpace = THREE.SRGBColorSpace;
     const alphaBlended = textures.shader.toLowerCase().includes('alpha');
     const material = new THREE.MeshStandardMaterial({
@@ -754,11 +836,10 @@ async function upgradeReanimatedLeviathanMaterial(
     material.roughness = 1.0;
     material.metalness = 1.0;
     const uniforms = installReanimatedLeviathanMaterial(material);
-    if (typeof textures.dissolveOnDeath === 'number') {
-        uniforms.shipVarsB.value = textures.dissolveOnDeath;
-    }
+    // dissolve_on_death 是死亡动画总时长，不能直接当当前伤害进度 ShipVars.b 赋值
+    uniforms.shipVarsB.value = 0;
     material.userData.pdxReanimatedLeviathan = uniforms;
-    await installFamilyMaterial(mesh, material, options);
+    await installFamilyMaterial(mesh, material, options, [map, normal, specular]);
 }
 
 async function upgradePlanetRingsMaterial(
@@ -766,7 +847,12 @@ async function upgradePlanetRingsMaterial(
     textures: ResolvedTextures,
     options: MaterialUpgradeOptions,
 ): Promise<void> {
+    if (!options.isCurrent()) return;
     const map = textures.diffuse ? await options.textureCache.load(textures.diffuse) : null;
+    if (!options.isCurrent()) {
+        disposeTextures(map);
+        return;
+    }
     const material = new THREE.MeshStandardMaterial({
         map: map ?? undefined,
         transparent: true,
@@ -774,7 +860,7 @@ async function upgradePlanetRingsMaterial(
         side: THREE.DoubleSide,
     });
     material.userData.pdxPlanetRings = installPlanetRingsMaterial(material);
-    await installFamilyMaterial(mesh, material, options);
+    await installFamilyMaterial(mesh, material, options, [map]);
 }
 
 async function upgradeExtraDimensionalMaterial(
@@ -783,14 +869,15 @@ async function upgradeExtraDimensionalMaterial(
     options: MaterialUpgradeOptions,
 ): Promise<void> {
     if (!textures.diffuse || !options.isCurrent()) return;
-    const diffuse = await options.textureCache.load(textures.diffuse);
-    if (!options.isCurrent()) {
-        diffuse?.dispose();
+    const [diffuse, normal] = await Promise.all([
+        options.textureCache.load(textures.diffuse),
+        textures.normal ? options.textureCache.load(textures.normal) : Promise.resolve(null),
+    ]);
+    if (!options.isCurrent() || !diffuse) {
+        disposeTextures(diffuse, normal);
         return;
     }
-    if (!diffuse) return;
     diffuse.colorSpace = THREE.SRGBColorSpace;
-    const normal = textures.normal ? await options.textureCache.load(textures.normal) : null;
     if (normal) normal.colorSpace = THREE.LinearSRGBColorSpace;
 
     const material = new THREE.MeshBasicMaterial({
@@ -812,9 +899,7 @@ async function upgradeExtraDimensionalMaterial(
         uniforms.bloomFactor.value = Math.min(textures.bloomFactor, 5.0);
     }
     material.userData.pdxExtraDimensional = uniforms;
-    material.needsUpdate = true;
-    if (mesh.material instanceof THREE.Material) mesh.material.dispose();
-    mesh.material = material;
+    await installFamilyMaterial(mesh, material, options, [diffuse, normal]);
 }
 
 async function upgradeStarMaterial(
@@ -824,8 +909,16 @@ async function upgradeStarMaterial(
 ): Promise<void> {
     const preset = options.starPreset?.() ?? null;
     const mapUri = textures.diffuse ?? preset?.lavaDiffuseUri ?? undefined;
-    const map = mapUri ? await options.textureCache.load(mapUri) : null;
+    const [map, stoneMap] = await Promise.all([
+        mapUri ? options.textureCache.load(mapUri) : Promise.resolve(null),
+        preset?.stoneDiffuseUri ? options.textureCache.load(preset.stoneDiffuseUri) : Promise.resolve(null),
+    ]);
+    if (!options.isCurrent()) {
+        disposeTextures(map, stoneMap);
+        return;
+    }
     if (map) map.colorSpace = THREE.SRGBColorSpace;
+    if (stoneMap) stoneMap.colorSpace = THREE.SRGBColorSpace;
     const neutron = textures.shader.toLowerCase().includes('neutronstar');
     const material = new THREE.MeshBasicMaterial({
         map: map ?? STAR_WHITE_MAP,
@@ -834,7 +927,7 @@ async function upgradeStarMaterial(
         blending: neutron ? THREE.AdditiveBlending : THREE.NormalBlending,
         side: THREE.FrontSide,
     });
-    const uniforms = installStarMaterial(material);
+    const uniforms = installStarMaterial(material, { stoneDiffuse: stoneMap });
     const intensity = (value: number | null | undefined, fallback: number) =>
         typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
     const color = (rgb: [number, number, number] | null | undefined, fallback: [number, number, number]) => {
@@ -918,6 +1011,14 @@ export async function upgradeSubmeshMaterial(
     if (familyUpgrade) {
         try {
             await familyUpgrade(mesh, textures, options);
+        } catch (error) {
+            if (options.isCurrent()) options.onError(error);
+        }
+        return;
+    }
+    if (textures.shaderCategory === 'additive' || textures.shaderCategory === 'alphaBlend') {
+        try {
+            await upgradeAdditiveOrAlphaMaterial(mesh, textures, options);
         } catch (error) {
             if (options.isCurrent()) options.onError(error);
         }

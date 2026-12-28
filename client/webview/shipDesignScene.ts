@@ -3,9 +3,10 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { shipDesignModelNodeKeys, type ShipDesignEntityAssetData, type ShipDesignViewData } from '../shared/shipDesignProtocol';
 import {
     EntityTextureCache, buildGeometry, buildSkeletonFromParsedBones, createPlaceholderMaterial,
-    decodeModelBase64, resolveMeshTextureUri, resolveSubmeshTextures, upgradeSubmeshMaterial,
+    decodeModelBase64, disposeEntityMaterial, resolveMeshTextureUri, resolveSubmeshTextures, upgradeSubmeshMaterial,
     type ResolvedMeshSetting, type ResolvedTextures,
 } from './entityModelRuntime';
+import { advanceShaderTime, hasAnimatables } from './shaderAnimation';
 import type { EnvironmentPreset } from './environmentTypes';
 import { parsePdxMesh } from './pdxMeshParser';
 import {
@@ -251,15 +252,25 @@ export function createShipDesignScene(container: HTMLElement, callbacks: ShipDes
         }
     }
 
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    let lastFrameTime = performance.now();
+
     function requestFrame(): void {
         if (disposed || contextLost || frame !== undefined) return;
-        frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame((now) => {
             frame = undefined;
+            const dt = Math.min(0.1, Math.max(0, (now - lastFrameTime) / 1000));
+            lastFrameTime = now;
+            if (!reducedMotion && hasAnimatables()) advanceShaderTime(dt);
             if (fitPending) {
                 fitPending = false;
                 if (autoFit) fitCamera();
             }
-            renderer.render(scene, camera);
+            if (!environment.renderFrame(dt)) {
+                renderer.render(scene, camera);
+            }
+            // 有动态着色器（如高维/星界裂隙特效）且用户未开启减弱动画时继续驱动帧
+            if (!reducedMotion && hasAnimatables()) requestFrame();
         });
     }
 
@@ -299,6 +310,7 @@ export function createShipDesignScene(container: HTMLElement, callbacks: ShipDes
         camera.aspect = width / height;
         camera.updateProjectionMatrix();
         renderer.setSize(width, height, false);
+        environment.setSize(width, height);
         fitPending = true;
         requestFrame();
     }
@@ -346,7 +358,9 @@ export function createShipDesignScene(container: HTMLElement, callbacks: ShipDes
                 onError: error => warn(text('Model material failed to load.', '模型材质加载失败。') + ' ' + messageOf(error)),
             }).then(() => {
                 if (isCurrent()) {
-                    job.mesh.material.envMapIntensity = environment.envMapIntensity;
+                    if ('envMapIntensity' in job.mesh.material) {
+                        job.mesh.material.envMapIntensity = environment.envMapIntensity;
+                    }
                     highlight(job.mesh);
                     requestFrame();
                 }
@@ -403,7 +417,8 @@ export function createShipDesignScene(container: HTMLElement, callbacks: ShipDes
         for (const shape of parsed?.shapes ?? []) {
             for (const [index, subMesh] of shape.meshes.entries()) {
                 const textures = resolveSubmeshTextures(meshIndex++, subMesh.name, subMesh.material, materialData, index);
-                if (textures.shaderCategory !== 'pbr' || subMesh.positions.length === 0) continue;
+                // 仅跳过不可见/阴影/碰撞几何体，完整保留加色、半透明及特效族子网格
+                if (textures.shaderCategory === 'invisible' || subMesh.positions.length === 0) continue;
                 const mesh = new THREE.Mesh(buildGeometry(subMesh), createPlaceholderMaterial(textures, false));
                 mesh.name = subMesh.name;
                 mesh.userData.sectionId = owner.sectionId;
@@ -412,7 +427,9 @@ export function createShipDesignScene(container: HTMLElement, callbacks: ShipDes
                 meshes.push(mesh);
                 sink.meshes.push(mesh);
                 highlight(mesh);
-                if (textures.diffuse || textures.normal || textures.specular) materialJobs.push({ mesh, textures });
+                if (textures.shaderCategory !== 'pbr' || textures.diffuse || textures.normal || textures.specular) {
+                    materialJobs.push({ mesh, textures });
+                }
             }
         }
         const anchors = buildShipLocatorAnchors(entity, parsed?.locators ?? [], asset.locators, joints, (locator, joint) => {
@@ -479,11 +496,7 @@ export function createShipDesignScene(container: HTMLElement, callbacks: ShipDes
 
     function disposeMesh(mesh: ShipMesh): void {
         mesh.geometry.dispose();
-        const material = mesh.material;
-        // Materials own borrowed texture clones; the shared cache keeps the base textures.
-        const textures = new Set([material.map, material.normalMap, material.roughnessMap, material.metalnessMap]);
-        for (const texture of textures) texture?.dispose();
-        material.dispose();
+        disposeEntityMaterial(mesh.material);
     }
 
     function clearDesign(): void {

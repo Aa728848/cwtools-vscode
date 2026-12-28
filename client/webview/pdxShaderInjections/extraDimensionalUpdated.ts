@@ -39,12 +39,18 @@ interface ExtraDimensionalUpdatedTextures {
     dissolveMask?: THREE.Texture;
 }
 
+// 懒加载共享兜底贴图，避免重复创建泄漏显存
+const sharedFlatTextures = new Map<number, THREE.DataTexture>();
+
 function makeFlatTexture(value: number): THREE.DataTexture {
+    const existing = sharedFlatTextures.get(value);
+    if (existing) return existing;
     const data = new Uint8Array([value, value, value, 255]);
     const texture = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
     texture.magFilter = THREE.LinearFilter;
     texture.minFilter = THREE.LinearFilter;
     texture.needsUpdate = true;
+    sharedFlatTextures.set(value, texture);
     return texture;
 }
 
@@ -114,11 +120,10 @@ const FRAGMENT_OUTPUT = /* glsl */ `
     vec2 flowmap = -1.0 * ((vNormalMap.xy * 2.0 - 1.0) / 10.0);
     vec2 flowmapCorrection = vWorldSpaceUvs - flowmap * 0.5;
 
-    // pdxmesh_ship.fxh:349-354: the cubemap panning noise drives the three phases.
-    vec3 panningNoise = textureCubeLodEXT(
+    // pdxmesh_ship.fxh:349-354: 改为标准 textureCube 兼容 WebGL1 与 WebGL2（three r184 不再启用 textureCubeLodEXT）
+    vec3 panningNoise = textureCube(
         uEnvironmentMap,
-        sin(vSphereLocal.xyz * 0.1 + vec3(uTime) * 0.125) + vInNormal,
-        0.0
+        sin(vSphereLocal.xyz * 0.1 + vec3(uTime) * 0.125) + vInNormal
     ).rgb;
     float timeDistortion1 = fract((panningNoise.x + panningNoise.y) * 0.75 + uTime * uFlowSpeed);
 
@@ -142,7 +147,7 @@ const FRAGMENT_OUTPUT = /* glsl */ `
     vec3 vEyeDir = normalize(vWorldPos - cameraPosition);
     vec3 reflection = reflect(vEyeDir, vInNormal);
     float pulse = 0.9 + 0.1 * sin(
-        3.141 * length(textureCubeLodEXT(uEnvironmentMap, reflection, 0.0).rgb)
+        3.141 * length(textureCube(uEnvironmentMap, reflection).rgb)
         + uTime - vSphereLocal.x * vSphereLocal.y * 0.01
     );
     vColor.rgb *= 1.0 + pow(pulse, 40.0) * 1.5 / max(vDiffuse.a, 0.001);

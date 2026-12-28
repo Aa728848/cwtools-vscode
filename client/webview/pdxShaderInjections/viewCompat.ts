@@ -24,7 +24,8 @@ attribute vec4 tangent;
 
 export const PDX_BASIC_VIEW_VERTEX_BODY = /* glsl */ `
 vPdxViewPosition = (modelViewMatrix * vec4(position, 1.0)).xyz;
-vPdxViewNormal = normalize(normalMatrix * normal);
+vec3 pdxNormalView = normalMatrix * normal;
+vPdxViewNormal = length(pdxNormalView) > 1e-6 ? normalize(pdxNormalView) : vec3(0.0, 0.0, 1.0);
 vec3 pdxTangentView = mat3(modelViewMatrix) * tangent.xyz;
 vPdxViewTangent = length(pdxTangentView) > 1e-6 ? normalize(pdxTangentView) : vPdxViewNormal;
 `;

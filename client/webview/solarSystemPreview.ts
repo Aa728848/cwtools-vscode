@@ -2705,7 +2705,13 @@ function updatePropertiesPanel() {
         html += propRow(tr('Coords (X, Y)', '坐标 (X, Y)'), `<span class="prop-value">${selectedMega.resolvedX.toFixed(1)}, ${selectedMega.resolvedY.toFixed(1)}</span>`);
         if (def) {
             html += propRow(tr('Entity offset', '实体偏移'), `<span class="prop-value">${def.entityOffset.join(', ')}</span>`);
+            if (def.planeOffset !== 0) html += propRow(tr('Plane offset', '平面高度偏移'), `<span class="prop-value">${def.planeOffset}</span>`);
             html += propRow(tr('Planet plane', '贴合行星平面'), `<span class="prop-value">${def.placeOnPlanetPlane ? tr('Yes', '是') : tr('No', '否')}</span>`);
+            if (def.scaleOffset) html += propRow(tr('Scale offset', '偏移随行星缩放'), `<span class="prop-value">${tr('Yes', '是')}</span>`);
+            if (def.scalesWithPlanet) html += propRow(tr('Scales with planet', '随行星缩放'), `<span class="prop-value">${tr('Yes', '是')}</span>`);
+            if (def.rotateToCenter) html += propRow(tr('Rotate to center', '朝向轨道中心'), `<span class="prop-value">${tr('Yes', '是')}</span>`);
+            if (def.constructionScale !== 1) html += propRow(tr('Construction scale', '施工缩放'), `<span class="prop-value">${def.constructionScale}</span>`);
+            if (def.buildType !== 'around_planet') html += propRow(tr('Build type', '建造类型'), `<span class="prop-value">${escapeHtml(def.buildType)}</span>`);
         }
         html += `<div class="prop-row"><button class="prop-input btn-jump-to-line" data-jump-line="${selectedMega.line}" style="width:100%;text-align:center;cursor:pointer;padding:4px 8px">${tr(`Jump to source (line ${selectedMega.line})`, `跳转到源码 (行 ${selectedMega.line})`)}</button></div></div>`;
         panel.innerHTML = html;
@@ -2726,8 +2732,8 @@ function updatePropertiesPanel() {
         html += propRow(tr('Source', '定位来源'), `<span class="prop-value">${escapeHtml(selectedAmbient.positionSource)}</span>`);
         html += propRow(tr('Instances', '实例数'), `<span class="prop-value">${selectedAmbient.instances.length}</span>`);
         html += propRow(tr('Coords (X, Y, Z)', '坐标 (X, Y, Z)'), `<span class="prop-value">${selectedAmbient.resolvedX.toFixed(1)}, ${selectedAmbient.resolvedY.toFixed(1)}, ${selectedAmbient.resolvedZ.toFixed(1)}</span>`);
-        if (selectedAmbient.scale !== undefined || def?.scale !== undefined) {
-            html += propRow(tr('Scale', '缩放'), `<span class="prop-value">${selectedAmbient.scale ?? def?.scale}</span>`);
+        if (selectedAmbient.scale !== undefined) {
+            html += propRow(tr('Scale', '缩放'), `<span class="prop-value">${selectedAmbient.scale}</span>`);
         }
         if (selectedAmbient.scriptedScale) {
             html += propRow(tr('Scripted scale', '脚本缩放'), `<span class="prop-value">${escapeHtml(selectedAmbient.scriptedScale)}</span>`);

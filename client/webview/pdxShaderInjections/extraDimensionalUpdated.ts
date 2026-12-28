@@ -150,7 +150,7 @@ const FRAGMENT_OUTPUT = /* glsl */ `
         3.141 * length(textureCube(uEnvironmentMap, reflection).rgb)
         + uTime - vSphereLocal.x * vSphereLocal.y * 0.01
     );
-    vColor.rgb *= 1.0 + pow(pulse, 40.0) * 1.5 / max(vDiffuse.a, 0.001);
+    vColor.rgb *= 1.0 + pow(max(pulse, 1e-6), 40.0) * 1.5 / max(vDiffuse.a, 0.001);
 
     // pdxmesh_ship.fxh:384-391: darken by view angle, then rim hue keyed by ShipVars.r.
     vec3 pdxCamBackward = normalize(vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]));
@@ -174,7 +174,7 @@ const FRAGMENT_OUTPUT = /* glsl */ `
 
     float NdotU = pdxUnpackRRxGNormal(texture2D(uNormalMap, vPdxUv)).y * 0.5 + 0.5;
     vColor.rgb += uPrimaryColor.rgb * 10.0 * NdotU
-        * pow(clamp(1.0 - vD * 3.0, 0.0, 1.0), 5.0);
+        * pow(max(clamp(1.0 - vD * 3.0, 0.0, 1.0), 1e-6), 5.0);
 
     gl_FragColor = vColor;
 }

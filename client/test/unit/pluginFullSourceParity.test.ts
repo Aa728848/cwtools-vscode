@@ -144,21 +144,24 @@ static_galaxy_scenario = {
 @scale_final = @[ @scale_base * 2 ]
 demo_mega = {
     entity = "demo_mega_entity"
-    entity_offset = { x = @[ @scale_base * 10 ] y = -5 z = 0 }
-    scale = @scale_final
+    entity_offset = { x = @[ @scale_base * 10 ] y = -5 }
+    plane_offset = @[ @scale_base * 4 ]
+    construction_scale = @scale_final
 }
 `);
-        expect(megas[0]!.entityOffset).to.deep.equal([15, -5, 0]);
-        expect(megas[0]!.scale).to.equal(3);
+        expect(megas[0]!.entityOffset).to.deep.equal([15, -5]);
+        expect(megas[0]!.planeOffset).to.equal(6);
+        expect(megas[0]!.constructionScale).to.equal(3);
 
         const ambients = parseAmbientObjectFile(`
-@s = @[ 2 + 0.5 ]
 demo_amb = {
     entity = "amb_entity"
-    scale = @s
+    selectable = yes
+    show_name = no
 }
 `);
-        expect(ambients[0]!.scale).to.equal(2.5);
+        expect(ambients[0]!.selectable).to.equal(true);
+        expect(ambients[0]!.showName).to.equal(false);
 
         const vars = parseScriptedVariables(`
 @a = 4 # comment

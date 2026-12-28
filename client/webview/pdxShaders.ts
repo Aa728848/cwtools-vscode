@@ -70,9 +70,9 @@ export const pdxFlagColorLightingFragment = `
 #ifdef USE_ROUGHNESSMAP
     // Stellaris 使用 SpecularMap.R 作为帝国/旗色遮罩：黑色区域保持原色，灰度区域向目标旗色过渡。
     float pdxFlagMask = texture2D(roughnessMap, vRoughnessMapUv).r;
-    vec3 pdxGammaColor = pow(max(diffuseColor.rgb, vec3(0.0)), vec3(1.0 / 2.2));
+    vec3 pdxGammaColor = pow(max(diffuseColor.rgb, vec3(1e-6)), vec3(1.0 / 2.2));
     vec3 pdxTintedGamma = mix(pdxGammaColor, pdxGammaColor * (pdxFlagMask * pdxFlagColor), pdxFlagMask);
-    diffuseColor.rgb = pow(max(pdxTintedGamma, vec3(0.0)), vec3(2.2));
+    diffuseColor.rgb = pow(max(pdxTintedGamma, vec3(1e-6)), vec3(2.2));
 #endif
 `;
 

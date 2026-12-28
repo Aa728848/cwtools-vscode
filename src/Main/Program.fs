@@ -1563,7 +1563,7 @@ let private auraLocalisationCommand
     | uriArg :: rest ->
         let filePath =
             let raw = uriArg.AsString()
-            getPathFromDoc (Uri(raw))
+            getPathFromDoc (Uri(LSP.Json.Ser.normalizeFileUriText raw))
 
         let scope =
             match rest with
@@ -1619,7 +1619,7 @@ let private inlineScriptPreviewCommand
     : JsonValue option =
     match p.arguments with
     | uriArg :: _ ->
-        let filePath = getPathFromDoc (Uri(uriArg.AsString()))
+        let filePath = getPathFromDoc (Uri(LSP.Json.Ser.normalizeFileUriText (uriArg.AsString())))
         let result = InlineExpansion.expandFile filePath (readText filePath) readTemplate
         show result.Text
         Some(
@@ -10760,7 +10760,7 @@ type Server(client: ILanguageClient) =
                         let shaderPathFromUri (operation: string) (uriText: string) : Choice<string, JsonValue> =
                             let filePath =
                                 try
-                                    getPathFromDoc (Uri uriText)
+                                    getPathFromDoc (Uri(LSP.Json.Ser.normalizeFileUriText uriText))
                                 with _ ->
                                     ""
 
@@ -11827,7 +11827,7 @@ type Server(client: ILanguageClient) =
                             // Returns structured scope JSON without Markdown parsing
                             let filePath =
                                 let raw = uriArg.AsString()
-                                let uri = Uri(raw)
+                                let uri = Uri(LSP.Json.Ser.normalizeFileUriText raw)
                                 getPathFromDoc uri
                             let line = lineArg.AsInteger()
                             let col  = colArg.AsInteger()
@@ -11959,7 +11959,7 @@ type Server(client: ILanguageClient) =
                             arguments = uriArg :: lineArg :: colArg :: _ } ->
                             let filePath =
                                 let raw = uriArg.AsString()
-                                getPathFromDoc (Uri(raw))
+                                getPathFromDoc (Uri(LSP.Json.Ser.normalizeFileUriText raw))
                             let line = lineArg.AsInteger()
                             let col = colArg.AsInteger()
                             let position = PosHelper.fromZ line col
@@ -12081,7 +12081,7 @@ type Server(client: ILanguageClient) =
                             arguments = uriArg :: lineArg :: colArg :: _ } ->
                             let filePath =
                                 let raw = uriArg.AsString()
-                                getPathFromDoc (Uri(raw))
+                                getPathFromDoc (Uri(LSP.Json.Ser.normalizeFileUriText raw))
                             let line = lineArg.AsInteger()
                             let col  = colArg.AsInteger()
                             let position = PosHelper.fromZ line col
@@ -12243,7 +12243,7 @@ type Server(client: ILanguageClient) =
                                 stringArg 1
                                 |> Option.map (fun value ->
                                     if value.StartsWith("file:", StringComparison.OrdinalIgnoreCase) then
-                                        try getPathFromDoc (Uri(value))
+                                        try getPathFromDoc (Uri(LSP.Json.Ser.normalizeFileUriText value))
                                         with _ -> value
                                     else value)
                             let typeName = stringArg 2
@@ -13015,7 +13015,7 @@ type Server(client: ILanguageClient) =
                             arguments = uriArg :: _ } ->
                             let filePath =
                                 let raw = uriArg.AsString()
-                                getPathFromDoc (Uri(raw))
+                                getPathFromDoc (Uri(LSP.Json.Ser.normalizeFileUriText raw))
                             let result =
                                 // Find the matching entity via IGame<T>.AllEntities() and extract its pre-computed data
                                 let tryEntityFromGame (g: IGame<'T>) =
@@ -13142,7 +13142,7 @@ type Server(client: ILanguageClient) =
                                         match tryProperty "uri" fields, tryProperty "content" fields with
                                         | Some(JsonValue.String uriText), Some(JsonValue.String content) ->
                                             try
-                                                let uri = Uri(uriText)
+                                                let uri = Uri(LSP.Json.Ser.normalizeFileUriText uriText)
                                                 if uri.Scheme = Uri.UriSchemeFile then
                                                     Path.GetFullPath(getPathFromDoc uri), content.Length
                                                 else
@@ -13204,7 +13204,7 @@ type Server(client: ILanguageClient) =
                                             match tryProperty "uri" fields, tryProperty "content" fields with
                                             | Some(JsonValue.String uriText), Some(JsonValue.String content) ->
                                                 try
-                                                    let uri = Uri(uriText)
+                                                    let uri = Uri(LSP.Json.Ser.normalizeFileUriText uriText)
                                                     if uri.Scheme <> Uri.UriSchemeFile then
                                                         allAccepted <- false
                                                         JsonValue.Record [| "ok", JsonValue.Boolean false; "uri", JsonValue.String uriText; "error", JsonValue.String "Only file: URIs are supported." |]
@@ -13327,7 +13327,8 @@ type Server(client: ILanguageClient) =
                                 cmd = "cwtools.ai.getDiagnosticsFresh"
                                 || cmd = "cwtools.ai.waitDiagnosticsFresh" ->
                             let rawUri = uriArg.AsString()
-                            let filePath = getPathFromDoc (Uri(rawUri))
+                            let normalizedUri = LSP.Json.Ser.normalizeFileUriText rawUri
+                            let filePath = getPathFromDoc (Uri(normalizedUri))
                             let tryTriggerMcpRevalidate () =
                                 if not (loadingRuntimeSnapshot().inProgress)
                                    && not (validationRuntimeSnapshot().inProgress)
@@ -13342,7 +13343,7 @@ type Server(client: ILanguageClient) =
                                             true
                                     if shouldPost then
                                         // Queue a read-lock cached revalidation so stale files probed by MCP recover to fresh.
-                                        lintAgent.Post(OpenRequest({ uri = Uri(rawUri); version = 0 }))
+                                        lintAgent.Post(OpenRequest({ uri = Uri(normalizedUri); version = 0 }))
                             let result =
                                 match fileDiagnosticStates.TryGetValue(filePath) with
                                 | true, state ->
@@ -13494,7 +13495,7 @@ type Server(client: ILanguageClient) =
                             let files =
                                 capped
                                 |> List.map (fun raw ->
-                                    let uri = Uri(raw)
+                                    let uri = Uri(LSP.Json.Ser.normalizeFileUriText raw)
                                     let filePath = getPathFromDoc uri
                                     advanceLintGeneration filePath |> ignore
                                     let priorEpoch =

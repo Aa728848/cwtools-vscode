@@ -83,7 +83,7 @@ uniform float uBloomFactor;
 const FRAGMENT_BODY = /* glsl */ `
 diffuseColor.rgb *= diffuseColor.a;
 diffuseColor.a *= uBloomFactor;
-diffuseColor.rgb *= pow(abs(1.0 - abs(dot(uCamLookDir, vec3(0.0, 1.0, 0.0)))), 1.5);
+diffuseColor.rgb *= pow(max(abs(1.0 - abs(dot(uCamLookDir, vec3(0.0, 1.0, 0.0)))), 1e-6), 1.5);
 `;
 
 /**

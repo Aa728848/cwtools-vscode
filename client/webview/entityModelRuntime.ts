@@ -502,11 +502,15 @@ export function disposeEntityMaterial(material: THREE.Material): void {
     const anim = material.userData?.pdxAnimatable as ShaderAnimatable | undefined;
     if (anim) unregisterAnimatables(anim);
     const std = material as THREE.MeshStandardMaterial;
+    const extraTextures = Array.isArray(material.userData?.pdxExtraTextures)
+        ? (material.userData.pdxExtraTextures as Array<THREE.Texture | null | undefined>)
+        : [];
     const textures = new Set<THREE.Texture | null | undefined>([
         std.map,
         std.normalMap,
         std.roughnessMap,
         std.metalnessMap,
+        ...extraTextures,
     ]);
     for (const tex of textures) {
         if (tex && tex !== STAR_WHITE_MAP) tex.dispose();
@@ -1063,7 +1067,7 @@ async function upgradePlanetFxMaterial(
     const atmo = options.atmosphere?.();
     const uniforms = installPlanetMaterial(mat, variant, {
         atmosphereColor: atmo?.color,
-        atmosphereIntensity: atmo?.intensity,
+        atmosphereIntensity: atmo?.intensity ?? 0.0,
         atmosphereWidth: atmo?.width,
         bloomFactor: textures.bloomFactor,
     });
@@ -1143,31 +1147,38 @@ async function upgradeStarMaterial(
         side: THREE.FrontSide,
     });
     const uniforms = installStarMaterial(material, { stoneDiffuse: stoneMap });
-    const intensity = (value: number | null | undefined, fallback: number) =>
-        typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
-    const color = (rgb: [number, number, number] | null | undefined, fallback: [number, number, number]) => {
-        const source = rgb ?? fallback;
-        uniforms.lavaBrightColor.value.set(
-            Math.max(0, source[0]) * intensity(preset?.lavaBrightIntensity, 10),
-            Math.max(0, source[1]) * intensity(preset?.lavaBrightIntensity, 10),
-            Math.max(0, source[2]) * intensity(preset?.lavaBrightIntensity, 10), 1);
+    const safeFinite = (v: number | null | undefined, fallback: number) =>
+        typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+    const safeRgb = (rgb: [number, number, number] | null | undefined, fallback: [number, number, number]): [number, number, number] => {
+        const src = rgb ?? fallback;
+        return [
+            Math.max(0, safeFinite(src[0], fallback[0])),
+            Math.max(0, safeFinite(src[1], fallback[1])),
+            Math.max(0, safeFinite(src[2], fallback[2])),
+        ];
     };
-    color(preset?.lavaBrightColor, [0.9, 0.35, 0.1]);
-    const hot = preset?.lavaHotStoneColor ?? [0.9, 0.55, 0.2];
-    const hotI = intensity(preset?.lavaHotStoneIntensity, 5);
+    const intensity = (value: number | null | undefined, fallback: number, maxCap: number) =>
+        Math.min(maxCap, typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback);
+    const brightI = intensity(preset?.lavaBrightIntensity, 1.5, 2.2);
+    const bright = safeRgb(preset?.lavaBrightColor, [0.9, 0.35, 0.1]);
+    uniforms.lavaBrightColor.value.set(bright[0] * brightI, bright[1] * brightI, bright[2] * brightI, 1);
+    const hot = safeRgb(preset?.lavaHotStoneColor, [0.9, 0.55, 0.2]);
+    const hotI = intensity(preset?.lavaHotStoneIntensity, 1.1, 1.6);
     uniforms.lavaHotStoneColor.value.set(hot[0] * hotI, hot[1] * hotI, hot[2] * hotI, 1);
-    const cold = preset?.lavaColdStoneColor ?? [0.5, 0.3, 0.2];
-    const coldI = intensity(preset?.lavaColdStoneIntensity, 10);
+    const cold = safeRgb(preset?.lavaColdStoneColor, [0.5, 0.3, 0.2]);
+    const coldI = intensity(preset?.lavaColdStoneIntensity, 0.9, 1.2);
     uniforms.lavaColdStoneColor.value.set(cold[0] * coldI, cold[1] * coldI, cold[2] * coldI, 1);
     const atmosphere = options.atmosphere?.();
     if (atmosphere?.color) {
+        const ac = safeRgb(atmosphere.color, [1.0, 0.6, 0.3]);
         uniforms.starAtmosphereColor.value.set(
-            atmosphere.color[0], atmosphere.color[1], atmosphere.color[2],
-            atmosphere.intensity ?? 1,
+            ac[0], ac[1], ac[2],
+            Math.max(0, Math.min(2, safeFinite(atmosphere.intensity, 1))),
         );
     }
+    if (stoneMap) material.userData.pdxExtraTextures = [stoneMap];
     material.userData.pdxStar = uniforms;
-    if (mesh.material instanceof THREE.Material) mesh.material.dispose();
+    if (mesh.material instanceof THREE.Material) disposeEntityMaterial(mesh.material);
     mesh.material = material;
 }
 
@@ -1177,16 +1188,18 @@ async function upgradeAtmosphereMaterial(
     options: MaterialUpgradeOptions,
 ): Promise<void> {
     const atmosphere = options.atmosphere?.();
-    const color = atmosphere?.color ?? [0.35, 0.55, 0.9];
+    const raw = atmosphere?.color ?? [0.35, 0.55, 0.9];
+    const safeC = (v: number | undefined, fb: number) => typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(2, v)) : fb;
+    const rawIntensity = typeof atmosphere?.intensity === 'number' && Number.isFinite(atmosphere.intensity) ? atmosphere.intensity : 1;
     const material = new THREE.MeshBasicMaterial({
-        color: new THREE.Color().setRGB(color[0], color[1], color[2], THREE.SRGBColorSpace),
+        color: new THREE.Color().setRGB(safeC(raw[0], 0.35), safeC(raw[1], 0.55), safeC(raw[2], 0.9), THREE.SRGBColorSpace),
         transparent: true,
-        opacity: Math.max(0, Math.min(1, atmosphere?.intensity ?? 1)),
+        opacity: Math.max(0, Math.min(1, rawIntensity)),
         depthWrite: false,
         side: THREE.DoubleSide,
         blending: THREE.AdditiveBlending,
     });
-    if (mesh.material instanceof THREE.Material) mesh.material.dispose();
+    if (mesh.material instanceof THREE.Material) disposeEntityMaterial(mesh.material);
     mesh.material = material;
 }
 

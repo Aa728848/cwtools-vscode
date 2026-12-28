@@ -101,6 +101,39 @@ describe('3D shaders, bloom, particles, and solar parity extensions', () => {
         expect(skyboxSrc).to.include('new UnrealBloomPass(');
         expect(skyboxSrc).to.include('new RenderPass(');
         expect(skyboxSrc).to.include('new OutputPass()');
+        // LutGradeShader 必须兼容 ShaderPass 默认 GLSL 1.00，禁止使用 GLSL 3.00 sampler3D/texture()
+        const lutBlock = skyboxSrc.slice(skyboxSrc.indexOf('const LutGradeShader'), skyboxSrc.indexOf('function lruSet'));
+        expect(lutBlock).to.include('uniform sampler2D lutMap;');
+        expect(lutBlock).not.to.include('sampler3D');
+        expect(lutBlock).not.to.match(/\btexture\s*\(/);
+
+        // 粒子顶点着色器 attribute 数（含 Three.js 内建 position / uv）不得超过 WebGL 下限 MAX_VERTEX_ATTRIBS=16
+        const particleSrc = fs.readFileSync(path.join(root, 'client/webview/particleRenderer.ts'), 'utf8');
+        for (const shaderName of ['QUAD_VERTEX_SHADER', 'TRAIL_VERTEX_SHADER']) {
+            const match = particleSrc.match(new RegExp(`const ${shaderName} = \`([\\s\\S]*?)\`;`));
+            expect(match, `${shaderName} should exist`).to.not.equal(null);
+            const declaredAttrs = (match![1]!.match(/^\s*attribute\s+/gm) ?? []).length;
+            expect(declaredAttrs + 2, `${shaderName} total attributes must fit MAX_VERTEX_ATTRIBS=16`).to.be.at.most(16);
+        }
+
+        // 星系 3D 视图必须保留无自身网格但含 attach 子实体或默认粒子的空根实体
+        const solar3DSrc = fs.readFileSync(path.join(root, 'client/webview/solarSystem3D.ts'), 'utf8');
+        expect(solar3DSrc).to.include('if (!hasMesh && !hasAttach && !hasParticles) return null;');
+        expect(solar3DSrc).to.include('if (!hasRenderedMesh && addedParticles === 0)');
+
+        // 行星与恒星着色器不得出现裸 pow(0.0, ...) NaN 炸弹或在 USE_ROUGHNESSMAP 中裸引用 vMapUv
+        const starSrc = fs.readFileSync(path.join(root, 'client/webview/pdxShaderInjections/star.ts'), 'utf8');
+        expect(starSrc).to.include('pow(max(lavaMask, 1e-6), 0.7)');
+        expect(starSrc).to.include('pow(max(invertedAnimatedNoiseRescaled2, 1e-6), 0.5)');
+        const planetSrc = fs.readFileSync(path.join(root, 'client/webview/pdxShaderInjections/planetEffects.ts'), 'utf8');
+        expect(planetSrc).to.include('pow(max(1.0 - ndotv, 1e-6), 2.2)');
+        expect(planetSrc).not.to.include('floor(vMapUv * 128.0)');
+        expect(particleSrc).to.include('pow(max(instanceColor.rgb, vec3(1e-6)), vec3(2.2))');
+        const panelSrc = fs.readFileSync(path.join(root, 'client/extension/solarSystemPanel.ts'), 'utf8');
+        expect(panelSrc).to.include('if (body.ringGroup)');
+        // 原版环世界分段网格以 R=450 局部中心导出，必须按 ringR / 450 缩放并置于 segOff
+        expect(solar3DSrc).to.include('const scaleFit = ringR / 450;');
+        expect(solar3DSrc).not.to.include('if (center.length() > 1.0)');
     });
 
     it('evaluates particle curve suffixes sequentially, samples Range extras, and fills trail history', () => {
@@ -220,5 +253,24 @@ describe('3D shaders, bloom, particles, and solar parity extensions', () => {
         expect(sys.fleets![0]!.shipCount).to.equal(3);
         expect(sys.fleets![0]!.shipDesigns).to.deep.equal(['Corvette A', 'Corvette B']);
         expect(sys.effectHints?.map(h => h.kind)).to.include.members(['every_system_planet', 'if', 'random_list']);
+    });
+
+    it('后处理管线包含 HDR NaN/Inf 消毒、强制 alpha=1.0 与零法线/dt=0 防护', () => {
+        const skybox = fs.readFileSync(path.join(root, 'client', 'webview', 'skyboxEnvironment.ts'), 'utf8');
+        expect(skybox).to.include('export const SanitizeHdrShader');
+        expect(skybox).to.include('if (!(x >= 0.0)) return 0.0;');
+        expect(skybox).to.include('if (!(x <= 16.0)) return 16.0;');
+        expect(skybox).to.include('sanitizeUnitChannel');
+        expect(skybox).to.include('gl_FragColor = vec4(mix(c0, c1, bFrac), 1.0);');
+        expect(skybox).to.include('composer.addPass(sanitize);');
+
+        const viewCompat = fs.readFileSync(path.join(root, 'client', 'webview', 'pdxShaderInjections', 'viewCompat.ts'), 'utf8');
+        expect(viewCompat).to.include('length(pdxNormalView) > 1e-6');
+
+        const particleSim = fs.readFileSync(path.join(root, 'client', 'webview', 'particleSimulation.ts'), 'utf8');
+        expect(particleSim).to.include('drag > 0.000001 && dt > 1e-6');
+
+        const particleRenderer = fs.readFileSync(path.join(root, 'client', 'webview', 'particleRenderer.ts'), 'utf8');
+        expect(particleRenderer).to.include('if (blendCfg.blendSrc !== undefined) materialParams.blendSrc = blendCfg.blendSrc;');
     });
 });

@@ -75,25 +75,35 @@ export interface SolarEntityAssetPayload {
     planetClass?: {
         key: string;
         entityScale: number;
+        fixedEntityScale?: boolean;
+        isAsteroid?: boolean;
+        isStar?: boolean;
+        isRingWorld?: boolean;
         atmosphereColor?: [number, number, number];
         atmosphereIntensity?: number;
         atmosphereWidth?: number;
     };
 }
 
+export type SolarMegastructureBuildType = 'around_planet' | 'inside_gravity_well' | 'outside_gravity_well';
+
 export interface SolarMegastructureMeta {
     key: string;
     entity?: string;
     constructionEntity?: string;
     placeOnPlanetPlane: boolean;
-    entityOffset: [number, number, number];
-    scale?: number;
+    entityOffset: [number, number];
+    planeOffset: number;
+    scaleOffset: boolean;
+    scalesWithPlanet: boolean;
+    rotateToCenter: boolean;
+    constructionScale: number;
+    buildType: SolarMegastructureBuildType;
 }
 
 export interface SolarAmbientObjectMeta {
     key: string;
     entity?: string;
-    scale?: number;
     selectable: boolean;
     showName: boolean;
 }
@@ -107,6 +117,10 @@ export interface SolarSystemObjectDefsPayload {
     planetClassEntities: Record<string, {
         entity?: string;
         entityScale: number;
+        fixedEntityScale?: boolean;
+        isAsteroid?: boolean;
+        isStar?: boolean;
+        isRingWorld?: boolean;
         atmosphereColor?: [number, number, number];
         atmosphereIntensity?: number;
         atmosphereWidth?: number;

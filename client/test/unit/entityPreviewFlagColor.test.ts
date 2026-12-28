@@ -19,7 +19,7 @@ describe('entity preview flag color', () => {
         expect(pdxFlagColorLightingFragment).to.include('texture2D(roughnessMap, vRoughnessMapUv).r');
         expect(pdxFlagColorLightingFragment).to.include('#include <metalnessmap_fragment>');
         expect(pdxFlagColorLightingFragment).to.include('mix(pdxGammaColor, pdxGammaColor * (pdxFlagMask * pdxFlagColor), pdxFlagMask)');
-        expect(pdxFlagColorLightingFragment).to.include('diffuseColor.rgb = pow(max(pdxTintedGamma, vec3(0.0)), vec3(2.2))');
+        expect(pdxFlagColorLightingFragment).to.include('diffuseColor.rgb = pow(max(pdxTintedGamma, vec3(1e-6)), vec3(2.2))');
         expect(pdxFlagColorLightingFragment).to.not.include('reflectedLight.directSpecular *=');
     });
 

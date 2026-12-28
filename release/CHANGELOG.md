@@ -1,5 +1,35 @@
 # Changelog
 
+## [3.14.6] - 2026-12-29
+
+### 3D 星系、粒子与着色器修复 / 3D Solar System, Particle & Shader Fixes
+
+- **[修复] 修复 3D 星系预览灰屏、粒子渲染崩溃与着色器数值异常（Fix 3D solar system grey-screen, particle rendering crash, and shader numerical guards）**：
+  - 在后处理管线 `RenderPass` 与 `UnrealBloomPass` 之间新增 `SanitizeHdrShader` 消毒 NaN/负数/Inf/超限像素并强制 `alpha = 1.0`；`LutGradeShader` 同步改为 GLSL 1.00 兼容的 2D 条带 LUT、通道消毒并强制输出不透明 alpha，避免 D3D11 合成器因 NaN/透明像素透出底色灰屏。
+  - 为 `star`、`planetEffects`、`blackHole`、`extraDimensional` 等着色器补齐 `pow(max(..., 1e-6))`、零法线保护与 `customProgramCacheKey`；`entityModelRuntime` 补充有限值校验与非共享贴图释放；`skyboxEnvironment` 在加载天空盒期间保留深空底色。
+  - 拆分 `particleRenderer` 的 QUAD（10 属性）与 TRAIL（14 属性）顶点布局，消除粒子无法运行问题，并对 `blendSrc`/`blendDst`/`blendEquation` 做非空守卫；修复 `particleSimulation` 在 `dt = 0` 时的阻尼除零问题；`solarSystem3D` 改用 `THREE.PCFShadowMap` 并为后处理帧渲染补充直出回退保护。
+  - English: [Fix] Added `SanitizeHdrShader` between `RenderPass` and `UnrealBloomPass` to sanitize NaN/negative/Inf values and force `alpha = 1.0`, updated `LutGradeShader` to a GLSL 1.00-compatible 2D strip LUT with channel sanitization and opaque alpha, and prevented D3D11 grey-screen compositing. Guarded `pow(max(..., 1e-6))`, zero-length view normals, `star` program cache keys, non-finite material uniforms, and `dt = 0` drag division. Split `particleRenderer` QUAD/TRAIL vertex attributes, guarded undefined blend fields, switched to `THREE.PCFShadowMap`, and added direct-render fallback around post-processing.
+
+- **[修复] 对齐 4.6 源码修复模型尺寸、环世界、巨构与环境物体解析渲染（Align model scaling, ring worlds, megastructures, and ambient objects with Stellaris 4.6）**：
+  - 补解析行星类 `fixed_entity_scale`、`asteroid`、`star`、`ringworld` 字段；天体缩放严格按 4.6 三分支公式（固定缩放 / 小行星 / 普通星体及卫星 `0.7` 系数）计算。
+  - 关闭「可读比例」时，将恒星、行星、卫星、环世界、巨构与环境物体统一按原版 `1 / 10`（`1 / SYSTEM_SPACE_SCALE_MULT`）缩放放入星系坐标并还原小行星平面高度差；开启「可读比例」时在正确基准上做温和封顶。
+  - 修复环世界在负角度（如堕落帝国首段 `-30`）与大跨度缺口段（如 `130`）下的塌陷/重叠，改为按真实 `30°` 弧宽居中排布并增加半径浮点容差；环世界识别统一改用词法解析结果并剥离 `#` 注释，防止注释误判；补充环世界分段实体打包与空根实体保留逻辑。
+  - 巨构解析移除不存在的顶层 `scale`、`entity_offset` 仅读 `{ x y }`，补齐 `plane_offset`、`scale_offset`、`scales_with_planet`、`rotate_to_center`、`construction_scale`、`build_type`（兼容旧 `build_outside_gravity_well`）与 `random_pos` 按 `build_type` 的三段确定性分布，并修正 `entity_offset` 不再错误旋转、检视器同步展示新字段。
+  - 修正环境物体 `entity_face_object` / `base_angle_towards` 漏减 `90°` 导致的偏移方向错误，兼容原版 `ambient_object = { name = "..." }` 包裹语法，移除定义中不存在的 `scale` 字段，并接入 `use_3d_location`、`entity_scale_to_size` 与未指定目标时的随机水平旋转。
+  - English: [Fix] Added `fixed_entity_scale`, `asteroid`, `star`, and `ringworld` parsing to `planetClasses` and implemented the three-branch Stellaris 4.6 entity-scale formula (including `MOON_SCALE = 0.7`). Strict scale mode (`readableScale = false`) now scales all real models by `1 / SYSTEM_SPACE_SCALE_MULT` (`0.1`) and reflects the asteroid plane offset. Fixed negative/gapped ring-world segment angles, stripped comments before ring-world detection, and retained empty root entities with attachments/particles. Removed non-existent definition `scale` fields, parsed megastructure `entity_offset { x y }`, `plane_offset`, `scale_offset`, `scales_with_planet`, `rotate_to_center`, `construction_scale`, `build_type`, and `random_pos` distributions, stopped rotating `entity_offset`, and implemented ambient object `ambient_object = { name = ... }`, `entity_face_object` (`-90°`), `use_3d_location`, `entity_scale_to_size`, and default random yaw.
+
+### 语言服务与编码 / LSP & Encoding
+
+- **[修复] 修复 Windows 百分号编码盘符 URI 解析错误（Fix Windows percent-encoded drive-letter URI handling in LSP）**：
+  - 在 `Ser.fs` 新增 `normalizeFileUriText` 并在 `Program.fs` 全部入口统一调用，仅将 Windows `file:///` / `file://localhost/` 盘符后的 `%3A`/`%3a` 还原为 `:`，同时保留路径中 `%23`、`%25`、`%3F` 等合法编码，避免被误解析为双盘符或截断；补充 `JsonRpcProtocol.Tests.fsx` 回归用例。
+  - English: [Fix] Added `normalizeFileUriText` in `Ser.fs` and applied it across `Program.fs` URI entry points so Windows encoded drive colons (`%3A`/`%3a`) normalize to `:` while preserving `%23`, `%25`, and `%3F` in file paths, with regression tests in `JsonRpcProtocol.Tests.fsx`.
+
+### 配套包版本 / Companion Packages
+
+- **[维护] 独立发布修复版配套 npm 包（Release companion npm patch versions）**：
+  - 按依赖顺序发布 `cwtools-shared 0.9.4`、`cwtools-node 0.4.8` 与 `cwtools-mcp 0.6.9`（包含 4.6 环世界角度、巨构 `random_pos` 分布及环境物体朝向 `-90°` 修复）；扩展 `release/package.json` 与 `release/package-lock.json` 锁定 `cwtools-shared 0.9.4` 与 `cwtools-node 0.4.8`。
+  - English: [Maintenance] Released `cwtools-shared 0.9.4`, `cwtools-node 0.4.8`, and `cwtools-mcp 0.6.9` in dependency order; extension runtime dependencies now pin `cwtools-shared 0.9.4` and `cwtools-node 0.4.8`.
+
 ## [3.14.0] - 2026-12-29
 
 ### 3D、粒子与星系预览 / 3D, Particle & Solar System Previews

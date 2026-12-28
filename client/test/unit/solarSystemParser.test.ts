@@ -251,4 +251,98 @@ effects_test = {
         expect(swarm.repeatCount).to.equal(5);
         expect(swarm.instances).to.have.length(5);
     });
+
+    it('handles negative and gapped ring-world angles without overlapping or stretching arcs', () => {
+        const [system] = parseSolarSystemFile(`
+ring_irregular_test = {
+    class = sc_g
+    planet = { class = star orbit_distance = 0 orbit_angle = 0 }
+    change_orbit = 45
+    planet = { class = pc_ringworld_tech orbit_angle = -30 orbit_distance = 0 }
+    planet = { class = pc_ringworld_seam orbit_angle = 30 orbit_distance = 0 }
+    planet = { class = pc_ringworld_habitable orbit_angle = 130 orbit_distance = 0 }
+}
+`);
+        const ringAnchor = system!.bodies[1]!;
+        expect(ringAnchor.ringGroup?.segments.map(s => [s.startAngle, s.endAngle]))
+            .to.deep.equal([[-45, -15], [-15, 15], [115, 145]]);
+        expect(ringAnchor.ringGroup?.totalAngle).to.equal(90);
+    });
+
+    it('points entity_face_object offset toward target (minus 90 deg) and supports use_3d_location', () => {
+        const [system] = parseSolarSystemFile(`
+face_target_test = {
+    class = sc_g
+    planet = { class = star orbit_distance = 0 orbit_angle = 0 }
+    planet = {
+        class = pc_continental
+        orbit_distance = 100
+        orbit_angle = 0
+        init_effect = { save_event_target_as = anchor_planet }
+    }
+    init_effect = {
+        create_ambient_object = {
+            type = facing_vfx
+            location = event_target:anchor_planet
+            entity_face_object = system_star
+            entity_offset = 10
+            use_3d_location = yes
+            entity_scale_to_size = yes
+        }
+    }
+}
+`);
+        // anchor_planet 在 (-100, 0)，use_3d_location = yes 时不再叠加 (7, 0) 偏移；
+        // 朝向 system_star (0, 0) 的方向为 +X，偏移 10 后应落在 (-90, 0)
+        const vfx = system!.ambientObjects[0]!;
+        expect(vfx.resolvedX).to.be.closeTo(-90, 1e-6);
+        expect(vfx.resolvedY).to.be.closeTo(0, 1e-6);
+        expect(vfx.hasFaceTarget).to.equal(true);
+        expect(vfx.use3dLocation).to.equal(true);
+        expect(vfx.entityScaleToSize).to.equal(true);
+        expect(vfx.locationBodyLine).to.equal(system!.bodies[1]!.line);
+    });
+
+    it('places random_pos megastructures deterministically according to build_type', () => {
+        const buildTypes = new Map([
+            ['mega_around', 'around_planet' as const],
+            ['mega_inside', 'inside_gravity_well' as const],
+            ['mega_outside', 'outside_gravity_well' as const],
+        ]);
+        const [system] = parseSolarSystemFile(`
+random_mega_test = {
+    class = sc_g
+    planet = { class = star orbit_distance = 0 orbit_angle = 0 }
+    init_effect = {
+        spawn_megastructure = {
+            type = mega_around
+            planet = system_star
+            orbit_distance = 100
+            orbit_angle = 360
+            random_pos = yes
+        }
+        spawn_megastructure = {
+            type = mega_inside
+            random_pos = yes
+            orbit_angle = 360
+        }
+        spawn_megastructure = {
+            type = mega_outside
+            random_pos = yes
+            orbit_angle = 360
+        }
+    }
+}
+`, undefined, buildTypes);
+
+        const around = system!.megastructures.find(m => m.type === 'mega_around')!;
+        const inside = system!.megastructures.find(m => m.type === 'mega_inside')!;
+        const outside = system!.megastructures.find(m => m.type === 'mega_outside')!;
+        const dist = (m: { resolvedX: number; resolvedY: number }) => Math.hypot(m.resolvedX, m.resolvedY);
+
+        expect(dist(around)).to.be.within(50, 150);
+        expect(dist(inside)).to.be.within(system!.innerRadius * 0.25, system!.innerRadius);
+        expect(dist(outside)).to.be.within(system!.innerRadius, system!.outerRadius);
+        expect(around.hostBodyLine).to.equal(system!.bodies[0]!.line);
+    });
 });

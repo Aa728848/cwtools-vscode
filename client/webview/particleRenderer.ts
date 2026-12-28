@@ -6,19 +6,20 @@ const TRAIL_SEGMENTS = TRAIL_HISTORY_POINTS - 1;
 
 interface Batch {
     system: ParticleSystemSim;
+    isTrail: boolean;
     geometry: THREE.InstancedBufferGeometry;
     material: THREE.ShaderMaterial;
     mesh: THREE.Mesh;
-    posAttr: THREE.InstancedBufferAttribute;
-    tailAttr: THREE.InstancedBufferAttribute;
+    posAttr?: THREE.InstancedBufferAttribute;
+    tailAttr?: THREE.InstancedBufferAttribute;
     trailAttrs: THREE.InstancedBufferAttribute[];
     sizeAttr: THREE.InstancedBufferAttribute;
-    rotAttr: THREE.InstancedBufferAttribute;
+    rotAttr?: THREE.InstancedBufferAttribute;
     colorAttr: THREE.InstancedBufferAttribute;
     frameAttr: THREE.InstancedBufferAttribute;
-    frameBlendAttr: THREE.InstancedBufferAttribute;
-    rightAttr: THREE.InstancedBufferAttribute;
-    upAttr: THREE.InstancedBufferAttribute;
+    frameBlendAttr?: THREE.InstancedBufferAttribute;
+    rightAttr?: THREE.InstancedBufferAttribute;
+    upAttr?: THREE.InstancedBufferAttribute;
     sortOrder: number[];
     sortDepths: number[];
     sortMode: 'depth' | 'distance' | 'age' | null;
@@ -27,17 +28,10 @@ interface Batch {
     texture?: THREE.Texture;
 }
 
-const VERTEX_SHADER = `
+// 拆分为普通粒子（10 个顶点属性）与丝带拖尾（14 个顶点属性）两套着色器，
+// 避免合并声明后达到 19 个 attribute 突破 WebGL MAX_VERTEX_ATTRIBS=16 硬上限导致全部粒子无法渲染。
+const QUAD_VERTEX_SHADER = `
 attribute vec3 instancePos;
-attribute vec3 instanceTail;
-attribute vec3 instanceTrail0;
-attribute vec3 instanceTrail1;
-attribute vec3 instanceTrail2;
-attribute vec3 instanceTrail3;
-attribute vec3 instanceTrail4;
-attribute vec3 instanceTrail5;
-attribute vec3 instanceTrail6;
-attribute vec3 instanceTrail7;
 attribute float instanceSize;
 attribute float instanceRot;
 attribute vec4 instanceColor;
@@ -47,9 +41,7 @@ attribute vec3 instanceRight;
 attribute vec3 instanceUp;
 uniform vec3 uCameraRight;
 uniform vec3 uCameraUp;
-uniform vec3 uCameraForward;
 uniform float uBillboard;
-uniform float uTrail;
 uniform float uCols;
 uniform float uRows;
 uniform vec2 uTexel;
@@ -64,51 +56,7 @@ void main() {
     vec2 rotated = vec2(local.x * c - local.y * s, local.x * s + local.y * c);
     vec3 right = mix(instanceRight, uCameraRight, uBillboard);
     vec3 up = mix(instanceUp, uCameraUp, uBillboard);
-    vec3 quadPos = instancePos + (right * rotated.x + up * rotated.y) * instanceSize;
-    // 多段历史轨迹丝带拖尾（TRAIL_HISTORY_POINTS = 8）：local.y 在 [0, 1] 映射到 0(头)..7(尾)
-    vec3 trailPos;
-    if (uTrail > 0.5) {
-        int segIdx = int(clamp(floor(uv.y * 7.0 + 0.5), 0.0, 7.0));
-        vec3 nodeP = instanceTrail0;
-        vec3 prevP = instanceTrail0;
-        vec3 nextP = instanceTrail1;
-        if (segIdx == 1) { nodeP = instanceTrail1; prevP = instanceTrail0; nextP = instanceTrail2; }
-        else if (segIdx == 2) { nodeP = instanceTrail2; prevP = instanceTrail1; nextP = instanceTrail3; }
-        else if (segIdx == 3) { nodeP = instanceTrail3; prevP = instanceTrail2; nextP = instanceTrail4; }
-        else if (segIdx == 4) { nodeP = instanceTrail4; prevP = instanceTrail3; nextP = instanceTrail5; }
-        else if (segIdx == 5) { nodeP = instanceTrail5; prevP = instanceTrail4; nextP = instanceTrail6; }
-        else if (segIdx == 6) { nodeP = instanceTrail6; prevP = instanceTrail5; nextP = instanceTrail7; }
-        else if (segIdx == 7) { nodeP = instanceTrail7; prevP = instanceTrail6; nextP = instanceTrail7; }
-        vec3 segDir = prevP - nextP;
-        float segLen = length(segDir);
-        vec3 trailAlong = segLen > 0.0001 ? segDir / segLen : up;
-        vec3 trailSide = mix(
-            normalize(vec3(-trailAlong.z, 0.0, trailAlong.x) + vec3(0.0001, 0.0, 0.0)),
-            cross(trailAlong, uCameraForward),
-            uBillboard
-        );
-        trailSide = length(trailSide) > 0.0001 ? normalize(trailSide) : right;
-        float widthTaper = mix(1.0, 0.15, float(segIdx) / 7.0);
-        // 若多段历史尚未拉开（刚出生粒子），退化为头尾段保证短拖尾可见
-        float totalSpan = length(instanceTrail0 - instanceTrail7);
-        if (totalSpan < 0.0001) {
-            vec3 fallbackAxis = instancePos - instanceTail;
-            float fbLen = length(fallbackAxis);
-            vec3 fbAlong = fbLen > 0.0001 ? fallbackAxis / fbLen : up;
-            vec3 fbSide = mix(
-                normalize(vec3(-fbAlong.z, 0.0, fbAlong.x) + vec3(0.0001, 0.0, 0.0)),
-                cross(fbAlong, uCameraForward),
-                uBillboard
-            );
-            fbSide = length(fbSide) > 0.0001 ? normalize(fbSide) : right;
-            trailPos = mix(instancePos, instanceTail, uv.y) + fbSide * local.x * instanceSize;
-        } else {
-            trailPos = nodeP + trailSide * local.x * instanceSize * widthTaper;
-        }
-    } else {
-        trailPos = instancePos;
-    }
-    vec3 worldPos = mix(quadPos, trailPos, uTrail);
+    vec3 worldPos = instancePos + (right * rotated.x + up * rotated.y) * instanceSize;
     float frames = max(1.0, uCols * uRows);
     float frame = mod(max(0.0, instanceFrame), frames);
     float next = mod(frame + 1.0, frames);
@@ -123,11 +71,91 @@ void main() {
     vec2 tileUv = max(vec2(0.0), tile - 2.0 * uTexel);
     vUv = origin0 + uTexel + uv * tileUv;
     vUvNext = origin1 + uTexel + uv * tileUv;
-    // 原版 VertexParticleTrail 不做精灵表交叉淡化
-    vFrameBlend = mix(clamp(instanceFrameBlend, 0.0, 1.0), 0.0, uTrail);
+    vFrameBlend = clamp(instanceFrameBlend, 0.0, 1.0);
     // gfx/FX/particle.shader:158/182: the asset's vertex colour is gamma-space, converted with
     // ToLinear before the fragment multiplies it by the (sRGB-decoded) texture.
-    vColor = vec4(pow(max(instanceColor.rgb, vec3(0.0)), vec3(2.2)), instanceColor.a);
+    vColor = vec4(pow(max(instanceColor.rgb, vec3(1e-6)), vec3(2.2)), instanceColor.a);
+    gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
+}`;
+
+const TRAIL_VERTEX_SHADER = `
+attribute vec3 instanceTail;
+attribute vec3 instanceTrail0;
+attribute vec3 instanceTrail1;
+attribute vec3 instanceTrail2;
+attribute vec3 instanceTrail3;
+attribute vec3 instanceTrail4;
+attribute vec3 instanceTrail5;
+attribute vec3 instanceTrail6;
+attribute vec3 instanceTrail7;
+attribute float instanceSize;
+attribute vec4 instanceColor;
+attribute float instanceFrame;
+uniform vec3 uCameraRight;
+uniform vec3 uCameraUp;
+uniform vec3 uCameraForward;
+uniform float uBillboard;
+uniform float uCols;
+uniform float uRows;
+uniform vec2 uTexel;
+varying vec2 vUv;
+varying vec2 vUvNext;
+varying float vFrameBlend;
+varying vec4 vColor;
+void main() {
+    vec2 local = position.xy;
+    // 多段历史轨迹丝带拖尾（TRAIL_HISTORY_POINTS = 8）：uv.y 在 [0, 1] 映射到 0(头)..7(尾)
+    int segIdx = int(clamp(floor(uv.y * 7.0 + 0.5), 0.0, 7.0));
+    vec3 nodeP = instanceTrail0;
+    vec3 prevP = instanceTrail0;
+    vec3 nextP = instanceTrail1;
+    if (segIdx == 1) { nodeP = instanceTrail1; prevP = instanceTrail0; nextP = instanceTrail2; }
+    else if (segIdx == 2) { nodeP = instanceTrail2; prevP = instanceTrail1; nextP = instanceTrail3; }
+    else if (segIdx == 3) { nodeP = instanceTrail3; prevP = instanceTrail2; nextP = instanceTrail4; }
+    else if (segIdx == 4) { nodeP = instanceTrail4; prevP = instanceTrail3; nextP = instanceTrail5; }
+    else if (segIdx == 5) { nodeP = instanceTrail5; prevP = instanceTrail4; nextP = instanceTrail6; }
+    else if (segIdx == 6) { nodeP = instanceTrail6; prevP = instanceTrail5; nextP = instanceTrail7; }
+    else if (segIdx == 7) { nodeP = instanceTrail7; prevP = instanceTrail6; nextP = instanceTrail7; }
+    vec3 fallbackRight = mix(vec3(1.0, 0.0, 0.0), uCameraRight, uBillboard);
+    vec3 fallbackUp = mix(vec3(0.0, 1.0, 0.0), uCameraUp, uBillboard);
+    vec3 segDir = prevP - nextP;
+    float segLen = length(segDir);
+    vec3 trailAlong = segLen > 0.0001 ? segDir / segLen : fallbackUp;
+    vec3 trailSide = mix(
+        normalize(vec3(-trailAlong.z, 0.0, trailAlong.x) + vec3(0.0001, 0.0, 0.0)),
+        cross(trailAlong, uCameraForward),
+        uBillboard
+    );
+    trailSide = length(trailSide) > 0.0001 ? normalize(trailSide) : fallbackRight;
+    float widthTaper = mix(1.0, 0.15, float(segIdx) / 7.0);
+    // 若多段历史尚未拉开（刚出生粒子），退化为头尾段保证短拖尾可见
+    vec3 worldPos;
+    float totalSpan = length(instanceTrail0 - instanceTrail7);
+    if (totalSpan < 0.0001) {
+        vec3 fallbackAxis = instanceTrail0 - instanceTail;
+        float fbLen = length(fallbackAxis);
+        vec3 fbAlong = fbLen > 0.0001 ? fallbackAxis / fbLen : fallbackUp;
+        vec3 fbSide = mix(
+            normalize(vec3(-fbAlong.z, 0.0, fbAlong.x) + vec3(0.0001, 0.0, 0.0)),
+            cross(fbAlong, uCameraForward),
+            uBillboard
+        );
+        fbSide = length(fbSide) > 0.0001 ? normalize(fbSide) : fallbackRight;
+        worldPos = mix(instanceTrail0, instanceTail, uv.y) + fbSide * local.x * instanceSize;
+    } else {
+        worldPos = nodeP + trailSide * local.x * instanceSize * widthTaper;
+    }
+    float frames = max(1.0, uCols * uRows);
+    float frame = mod(max(0.0, instanceFrame), frames);
+    vec2 tile = vec2(1.0 / uCols, 1.0 / uRows);
+    vec2 origin0 = vec2(mod(frame, uCols),
+                        max(0.0, uRows - 1.0 - floor(frame / uCols))) * tile;
+    vec2 tileUv = max(vec2(0.0), tile - 2.0 * uTexel);
+    vUv = origin0 + uTexel + uv * tileUv;
+    vUvNext = vUv;
+    // 原版 VertexParticleTrail 不做精灵表交叉淡化
+    vFrameBlend = 0.0;
+    vColor = vec4(pow(max(instanceColor.rgb, vec3(1e-6)), vec3(2.2)), instanceColor.a);
     gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
 }`;
 
@@ -322,41 +350,39 @@ export class ParticleRenderer {
             const buffer = batch.system.buffer;
             batch.geometry.instanceCount = buffer.count;
             this.copyInstanceData(batch, localToWorld, !batch.system.bakedIntoWorld);
-            batch.posAttr.needsUpdate = true;
-            batch.tailAttr.needsUpdate = true;
-            if (batch.system.subsystem.trail) {
+            if (batch.isTrail) {
+                if (batch.tailAttr) batch.tailAttr.needsUpdate = true;
                 for (const attr of batch.trailAttrs) attr.needsUpdate = true;
+            } else {
+                if (batch.posAttr) batch.posAttr.needsUpdate = true;
+                if (batch.rotAttr) batch.rotAttr.needsUpdate = true;
+                if (batch.frameBlendAttr) batch.frameBlendAttr.needsUpdate = true;
+                if (batch.rightAttr) batch.rightAttr.needsUpdate = true;
+                if (batch.upAttr) batch.upAttr.needsUpdate = true;
             }
             batch.sizeAttr.needsUpdate = true;
-            batch.rotAttr.needsUpdate = true;
             batch.colorAttr.needsUpdate = true;
             batch.frameAttr.needsUpdate = true;
-            batch.frameBlendAttr.needsUpdate = true;
-            batch.rightAttr.needsUpdate = true;
-            batch.upAttr.needsUpdate = true;
             batch.material.uniforms.uCameraRight!.value.copy(right);
             batch.material.uniforms.uCameraUp!.value.copy(up);
-            batch.material.uniforms.uCameraForward!.value.copy(forward);
+            if (batch.material.uniforms.uCameraForward) {
+                batch.material.uniforms.uCameraForward.value.copy(forward);
+            }
         }
     }
 
     private copyInstanceData(batch: Batch, localToWorld?: THREE.Matrix4, applyPositions = true): void {
         const buffer = batch.system.buffer;
         const count = buffer.count;
-        const posArray = batch.posAttr.array as Float32Array;
-        const tailArray = batch.tailAttr.array as Float32Array;
         const sizeArray = batch.sizeAttr.array as Float32Array;
-        const rotArray = batch.rotAttr.array as Float32Array;
         const colorArray = batch.colorAttr.array as Float32Array;
         const frameArray = batch.frameAttr.array as Float32Array;
-        const frameBlendArray = batch.frameBlendAttr.array as Float32Array;
-        const rightArray = batch.rightAttr.array as Float32Array;
-        const upArray = batch.upAttr.array as Float32Array;
 
         if (!localToWorld && (!batch.sortMode || count <= 1)) {
-            posArray.set(buffer.positions.subarray(0, count * 3));
-            tailArray.set(buffer.trailTails.subarray(0, count * 3));
-            if (batch.system.subsystem.trail) {
+            if (batch.isTrail) {
+                if (batch.tailAttr) {
+                    (batch.tailAttr.array as Float32Array).set(buffer.trailTails.subarray(0, count * 3));
+                }
                 for (let i = 0; i < count; i++) {
                     const hBase = i * TRAIL_HISTORY_POINTS * 3;
                     const o3 = i * 3;
@@ -367,14 +393,16 @@ export class ParticleRenderer {
                         arr[o3 + 2] = buffer.trailHistory[hBase + k * 3 + 2]!;
                     }
                 }
+            } else {
+                if (batch.posAttr) (batch.posAttr.array as Float32Array).set(buffer.positions.subarray(0, count * 3));
+                if (batch.rotAttr) (batch.rotAttr.array as Float32Array).set(buffer.rotations.subarray(0, count));
+                if (batch.frameBlendAttr) (batch.frameBlendAttr.array as Float32Array).set(buffer.frameBlends.subarray(0, count));
+                if (batch.rightAttr) (batch.rightAttr.array as Float32Array).set(buffer.rights.subarray(0, count * 3));
+                if (batch.upAttr) (batch.upAttr.array as Float32Array).set(buffer.ups.subarray(0, count * 3));
             }
             sizeArray.set(buffer.sizes.subarray(0, count));
-            rotArray.set(buffer.rotations.subarray(0, count));
             colorArray.set(buffer.colors.subarray(0, count * 4));
             frameArray.set(buffer.frames.subarray(0, count));
-            frameBlendArray.set(buffer.frameBlends.subarray(0, count));
-            rightArray.set(buffer.rights.subarray(0, count * 3));
-            upArray.set(buffer.ups.subarray(0, count * 3));
             return;
         }
 
@@ -422,41 +450,21 @@ export class ParticleRenderer {
             const src3 = src * 3;
             const dst4 = dst * 4;
             const src4 = src * 4;
-            this.transformedPosition.set(
-                buffer.positions[src3] ?? 0,
-                buffer.positions[src3 + 1] ?? 0,
-                buffer.positions[src3 + 2] ?? 0,
-            );
-            this.transformedTail.set(
-                buffer.trailTails[src3] ?? this.transformedPosition.x,
-                buffer.trailTails[src3 + 1] ?? this.transformedPosition.y,
-                buffer.trailTails[src3 + 2] ?? this.transformedPosition.z,
-            );
-            this.transformedRight.set(
-                buffer.rights[src3] ?? 1,
-                buffer.rights[src3 + 1] ?? 0,
-                buffer.rights[src3 + 2] ?? 0,
-            );
-            this.transformedUp.set(
-                buffer.ups[src3] ?? 0,
-                buffer.ups[src3 + 1] ?? 1,
-                buffer.ups[src3 + 2] ?? 0,
-            );
-            if (localToWorld) {
-                if (applyPositions) {
-                    this.transformedPosition.applyMatrix4(localToWorld);
+            if (batch.isTrail) {
+                this.transformedTail.set(
+                    buffer.trailTails[src3] ?? buffer.positions[src3] ?? 0,
+                    buffer.trailTails[src3 + 1] ?? buffer.positions[src3 + 1] ?? 0,
+                    buffer.trailTails[src3 + 2] ?? buffer.positions[src3 + 2] ?? 0,
+                );
+                if (localToWorld && applyPositions) {
                     this.transformedTail.applyMatrix4(localToWorld);
                 }
-                this.transformedRight.transformDirection(localToWorld);
-                this.transformedUp.transformDirection(localToWorld);
-            }
-            posArray[dst3] = this.transformedPosition.x;
-            posArray[dst3 + 1] = this.transformedPosition.y;
-            posArray[dst3 + 2] = this.transformedPosition.z;
-            tailArray[dst3] = this.transformedTail.x;
-            tailArray[dst3 + 1] = this.transformedTail.y;
-            tailArray[dst3 + 2] = this.transformedTail.z;
-            if (batch.system.subsystem.trail) {
+                if (batch.tailAttr) {
+                    const tailArray = batch.tailAttr.array as Float32Array;
+                    tailArray[dst3] = this.transformedTail.x;
+                    tailArray[dst3 + 1] = this.transformedTail.y;
+                    tailArray[dst3 + 2] = this.transformedTail.z;
+                }
                 const hBase = src * TRAIL_HISTORY_POINTS * 3;
                 for (let k = 0; k < TRAIL_HISTORY_POINTS; k++) {
                     this.transformedPosition.set(
@@ -470,21 +478,54 @@ export class ParticleRenderer {
                     arr[dst3 + 1] = this.transformedPosition.y;
                     arr[dst3 + 2] = this.transformedPosition.z;
                 }
+            } else {
+                this.transformedPosition.set(
+                    buffer.positions[src3] ?? 0,
+                    buffer.positions[src3 + 1] ?? 0,
+                    buffer.positions[src3 + 2] ?? 0,
+                );
+                this.transformedRight.set(
+                    buffer.rights[src3] ?? 1,
+                    buffer.rights[src3 + 1] ?? 0,
+                    buffer.rights[src3 + 2] ?? 0,
+                );
+                this.transformedUp.set(
+                    buffer.ups[src3] ?? 0,
+                    buffer.ups[src3 + 1] ?? 1,
+                    buffer.ups[src3 + 2] ?? 0,
+                );
+                if (localToWorld) {
+                    if (applyPositions) this.transformedPosition.applyMatrix4(localToWorld);
+                    this.transformedRight.transformDirection(localToWorld);
+                    this.transformedUp.transformDirection(localToWorld);
+                }
+                if (batch.posAttr) {
+                    const posArray = batch.posAttr.array as Float32Array;
+                    posArray[dst3] = this.transformedPosition.x;
+                    posArray[dst3 + 1] = this.transformedPosition.y;
+                    posArray[dst3 + 2] = this.transformedPosition.z;
+                }
+                if (batch.rotAttr) (batch.rotAttr.array as Float32Array)[dst] = buffer.rotations[src] ?? 0;
+                if (batch.frameBlendAttr) (batch.frameBlendAttr.array as Float32Array)[dst] = buffer.frameBlends[src] ?? 0;
+                if (batch.rightAttr) {
+                    const rightArray = batch.rightAttr.array as Float32Array;
+                    rightArray[dst3] = this.transformedRight.x;
+                    rightArray[dst3 + 1] = this.transformedRight.y;
+                    rightArray[dst3 + 2] = this.transformedRight.z;
+                }
+                if (batch.upAttr) {
+                    const upArray = batch.upAttr.array as Float32Array;
+                    upArray[dst3] = this.transformedUp.x;
+                    upArray[dst3 + 1] = this.transformedUp.y;
+                    upArray[dst3 + 2] = this.transformedUp.z;
+                }
             }
             sizeArray[dst] = (buffer.sizes[src] ?? 1) * sizeScale;
-            rotArray[dst] = buffer.rotations[src] ?? 0;
-            rightArray[dst3] = this.transformedRight.x;
-            rightArray[dst3 + 1] = this.transformedRight.y;
-            rightArray[dst3 + 2] = this.transformedRight.z;
-            upArray[dst3] = this.transformedUp.x;
-            upArray[dst3 + 1] = this.transformedUp.y;
-            upArray[dst3 + 2] = this.transformedUp.z;
             colorArray[dst4] = buffer.colors[src4] ?? 1;
             colorArray[dst4 + 1] = buffer.colors[src4 + 1] ?? 1;
             colorArray[dst4 + 2] = buffer.colors[src4 + 2] ?? 1;
             colorArray[dst4 + 3] = buffer.colors[src4 + 3] ?? 1;
             frameArray[dst] = buffer.frames[src] ?? 0;
-            frameBlendArray[dst] = buffer.frameBlends[src] ?? 0;
         }
     }
 
@@ -502,30 +543,40 @@ export class ParticleRenderer {
     private createBatch(system: ParticleSystemSim, textures: Record<string, ParticleTexturePayload>): Batch {
         const isTrail = !!system.subsystem.trail;
         const geometry = createGeometry(system.capacity, isTrail);
-        const posAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity * 3), 3);
-        const tailAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity * 3), 3);
-        const trailAttrs: THREE.InstancedBufferAttribute[] = [];
-        for (let k = 0; k < TRAIL_HISTORY_POINTS; k++) {
-            const attr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity * 3), 3);
-            trailAttrs.push(attr);
-            geometry.setAttribute(`instanceTrail${k}`, attr);
-        }
         const sizeAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity), 1);
-        const rotAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity), 1);
         const colorAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity * 4), 4);
         const frameAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity), 1);
-        const frameBlendAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity), 1);
-        const rightAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity * 3), 3);
-        const upAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity * 3), 3);
-        geometry.setAttribute('instancePos', posAttr);
-        geometry.setAttribute('instanceTail', tailAttr);
+        let posAttr: THREE.InstancedBufferAttribute | undefined;
+        let tailAttr: THREE.InstancedBufferAttribute | undefined;
+        let rotAttr: THREE.InstancedBufferAttribute | undefined;
+        let frameBlendAttr: THREE.InstancedBufferAttribute | undefined;
+        let rightAttr: THREE.InstancedBufferAttribute | undefined;
+        let upAttr: THREE.InstancedBufferAttribute | undefined;
+        const trailAttrs: THREE.InstancedBufferAttribute[] = [];
+
+        if (isTrail) {
+            tailAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity * 3), 3);
+            geometry.setAttribute('instanceTail', tailAttr);
+            for (let k = 0; k < TRAIL_HISTORY_POINTS; k++) {
+                const attr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity * 3), 3);
+                trailAttrs.push(attr);
+                geometry.setAttribute(`instanceTrail${k}`, attr);
+            }
+        } else {
+            posAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity * 3), 3);
+            rotAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity), 1);
+            frameBlendAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity), 1);
+            rightAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity * 3), 3);
+            upAttr = new THREE.InstancedBufferAttribute(new Float32Array(system.capacity * 3), 3);
+            geometry.setAttribute('instancePos', posAttr);
+            geometry.setAttribute('instanceRot', rotAttr);
+            geometry.setAttribute('instanceFrameBlend', frameBlendAttr);
+            geometry.setAttribute('instanceRight', rightAttr);
+            geometry.setAttribute('instanceUp', upAttr);
+        }
         geometry.setAttribute('instanceSize', sizeAttr);
-        geometry.setAttribute('instanceRot', rotAttr);
         geometry.setAttribute('instanceColor', colorAttr);
         geometry.setAttribute('instanceFrame', frameAttr);
-        geometry.setAttribute('instanceFrameBlend', frameBlendAttr);
-        geometry.setAttribute('instanceRight', rightAttr);
-        geometry.setAttribute('instanceUp', upAttr);
 
         const expectedTexture = !!system.subsystem.texture?.file;
         const texturePayload = expectedTexture ? textures[system.subsystem.texture!.file] : undefined;
@@ -539,37 +590,41 @@ export class ParticleRenderer {
         // `ParticleAdditiveNoDepth` is the one effect in `gfx/FX/particle.shader` that binds
         // `DepthStencilNoZ` (`DepthEnable = no`); the other effects test against the scene.
         const noDepth = usesNoDepth(shaderName);
-        const material = new THREE.ShaderMaterial({
-            vertexShader: VERTEX_SHADER,
+        const uniforms: Record<string, THREE.IUniform> = {
+            uMap: { value: texture },
+            uUseTexture: { value: expectedTexture ? 1 : 0 },
+            uCols: { value: cols },
+            uRows: { value: rows },
+            uTexel: { value: halfTexelOf(texture) },
+            uCameraRight: { value: new THREE.Vector3(1, 0, 0) },
+            uCameraUp: { value: new THREE.Vector3(0, 1, 0) },
+            uBillboard: { value: system.subsystem.billboard === false ? 0 : 1 },
+        };
+        if (isTrail) {
+            uniforms.uCameraForward = { value: new THREE.Vector3(0, 0, -1) };
+        }
+        const materialParams: THREE.ShaderMaterialParameters = {
+            vertexShader: isTrail ? TRAIL_VERTEX_SHADER : QUAD_VERTEX_SHADER,
             fragmentShader: FRAGMENT_SHADER,
             transparent: true,
             depthTest: !noDepth,
             depthWrite: false,
             side: THREE.DoubleSide,
             blending: blendCfg.blending,
-            blendSrc: blendCfg.blendSrc,
-            blendDst: blendCfg.blendDst,
-            blendEquation: blendCfg.blendEquation,
             premultipliedAlpha: blendCfg.premultiplied,
-            uniforms: {
-                uMap: { value: texture },
-                uUseTexture: { value: expectedTexture ? 1 : 0 },
-                uCols: { value: cols },
-                uRows: { value: rows },
-                uTexel: { value: halfTexelOf(texture) },
-                uCameraRight: { value: new THREE.Vector3(1, 0, 0) },
-                uCameraUp: { value: new THREE.Vector3(0, 1, 0) },
-                uCameraForward: { value: new THREE.Vector3(0, 0, -1) },
-                uBillboard: { value: system.subsystem.billboard === false ? 0 : 1 },
-                uTrail: { value: system.subsystem.trail ? 1 : 0 },
-            },
-        });
+            uniforms,
+        };
+        if (blendCfg.blendSrc !== undefined) materialParams.blendSrc = blendCfg.blendSrc;
+        if (blendCfg.blendDst !== undefined) materialParams.blendDst = blendCfg.blendDst;
+        if (blendCfg.blendEquation !== undefined) materialParams.blendEquation = blendCfg.blendEquation;
+        const material = new THREE.ShaderMaterial(materialParams);
         const mesh = new THREE.Mesh(geometry, material);
         mesh.frustumCulled = false;
         mesh.renderOrder = blendCfg.additive ? 20 : 10;
         this.scene.add(mesh);
-        const batch = {
+        const batch: Batch = {
             system,
+            isTrail,
             geometry,
             material,
             mesh,

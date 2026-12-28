@@ -810,7 +810,7 @@ export class ParticleSystemSim {
                 const amount = Math.max(0, scalarValueAt(singleFriction.amount, 0.2, progress, seed, this.curves, context));
                 const drag = amount * FRICTION_RESPONSE_SCALE / mass;
                 const damp = Math.exp(-drag * dt);
-                const displacementScale = drag > 0.000001 ? (1 - damp) / (drag * dt) : 1;
+                const displacementScale = drag > 0.000001 && dt > 1e-6 ? (1 - damp) / (drag * dt) : 1;
                 const vx = this.vx[i] ?? 0;
                 const vy = this.vy[i] ?? 0;
                 const vz = this.vz[i] ?? 0;

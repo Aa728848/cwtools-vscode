@@ -25,6 +25,29 @@ let escapeStr (text: string) =
     let escaped = escapeChars.Replace(text, replaceChars)
     $"\"%s{escaped}\""
 
+let private encodedWindowsDriveUri =
+    Regex(@"^(file://(?:localhost)?/)([A-Za-z])%3[Aa](?=/|$)", RegexOptions.Compiled ||| RegexOptions.IgnoreCase)
+
+/// 仅将 Windows `file:///` 或 `file://localhost/` 盘符后的百分号冒号 `%3A`/`%3a` 还原为 `:`（无尾斜杠时补 `/`），
+/// 保留路径其余部分的 `%23`、`%25`、`%3F` 等合法编码：
+/// 1. 避免提前全量解码导致 `%23`/`%3F` 被 `System.Uri` 误截断为 fragment/query；
+/// 2. 避免未还原盘符冒号导致 .NET `Uri.LocalPath` 返回 `\e:\...`，进而被解析成双盘符 `e:\e:\...`。
+let normalizeFileUriText (raw: string) : string =
+    if String.IsNullOrEmpty raw then
+        raw
+    else
+        let m = encodedWindowsDriveUri.Match(raw)
+        if not m.Success then
+            raw
+        else
+            let prefix = m.Groups.[1].Value
+            let drive = m.Groups.[2].Value
+            let rest = raw.Substring(m.Length)
+            if rest.Length = 0 then
+                $"{prefix}{drive}:/"
+            else
+                $"{prefix}{drive}:{rest}"
+
 let private isOption (t: Type) =
     t.IsGenericType && t.GetGenericTypeDefinition() = typedefof<_ option>
 
@@ -233,8 +256,8 @@ let rec private deserializer<'T> (options: JsonReadOptions, t: Type) : JsonValue
         fun j -> box (j.AsString())
     elif t = typeof<Uri> then
         fun j ->
-            // 保留百分号编码（如 `%23`、`%25`、`%3F`），避免提前解码后被 Uri 误截断为 fragment/query
-            let raw = j.AsString()
+            // 仅还原 Windows 盘符冒号 `%3A`，其余百分号编码（如 `%23`、`%25`、`%3F`）原样保留
+            let raw = j.AsString() |> normalizeFileUriText
             box (Uri(raw))
     elif t = typeof<JsonValue> then
         fun j -> box j

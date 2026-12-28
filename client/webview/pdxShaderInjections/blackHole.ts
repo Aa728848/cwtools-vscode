@@ -89,7 +89,7 @@ const FRAGMENT_OUTPUT = /* glsl */ `
     vec3 reflection = reflect(vEyeDirW, vInvertedNormal);
     vec3 vColor = textureCube(uEnvironmentMap, reflection).rgb;
     float vDot = dot(-vEyeDirW, vNormalW);
-    vColor = clamp(vColor * pow(abs(1.05 - vDot), 7.0), 0.0, 1.0);
+    vColor = clamp(vColor * pow(max(abs(1.05 - vDot), 1e-6), 7.0), 0.0, 1.0);
     vColor += uStarAtmosphereColor.rgb * smoothstep(0.25, 0.01, vDot) * 0.25 * uStarAtmosphereColor.a;
     gl_FragColor = vec4(vColor * uBloomFactor, 1.0);
 }

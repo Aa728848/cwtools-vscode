@@ -7,6 +7,7 @@ export {
     ValueOrRange,
     AsteroidBelt,
     BodyInstanceCoord,
+    MegastructureBuildType,
     SystemMegastructure,
     AmbientInstanceTransform,
     SystemAmbientObject,

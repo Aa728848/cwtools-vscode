@@ -36,7 +36,8 @@ const PLANET_VERTEX_BODY = /* glsl */ `
 #include <project_vertex>
 vec4 pWorld = modelMatrix * vec4(transformed, 1.0);
 vPdxPlanetWorldPos = pWorld.xyz;
-vPdxPlanetWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
+vec3 pWorldN = mat3(modelMatrix) * objectNormal;
+vPdxPlanetWorldNormal = length(pWorldN) > 1e-5 ? normalize(pWorldN) : vec3(0.0, 1.0, 0.0);
 `;
 
 const PLANET_FRAGMENT_PREAMBLE = /* glsl */ `
@@ -61,10 +62,12 @@ float planetHash2(vec2 p) {
 const PLANET_OPAQUE_PATCH = /* glsl */ `
 #include <opaque_fragment>
 {
-    vec3 pn = normalize(vPdxPlanetWorldNormal);
-    vec3 pv = normalize(cameraPosition - vPdxPlanetWorldPos);
+    vec3 pn = length(vPdxPlanetWorldNormal) > 1e-5 ? normalize(vPdxPlanetWorldNormal) : vec3(0.0, 1.0, 0.0);
+    vec3 viewDelta = cameraPosition - vPdxPlanetWorldPos;
+    vec3 pv = length(viewDelta) > 1e-5 ? normalize(viewDelta) : vec3(0.0, 0.0, 1.0);
     float ndotv = clamp(dot(pn, pv), 0.0, 1.0);
-    float sunAlign = dot(pn, normalize(uPlanetSunDir)) * 0.5 + 0.5;
+    vec3 sunN = length(uPlanetSunDir) > 1e-5 ? normalize(uPlanetSunDir) : vec3(1.0, 0.0, 0.0);
+    float sunAlign = dot(pn, sunN) * 0.5 + 0.5;
 
     if (uPlanetIsClouds > 0.5) {
         // 云层边缘柔化（pdxmesh.shader:611-616）
@@ -75,28 +78,32 @@ const PLANET_OPAQUE_PATCH = /* glsl */ `
         float pulse = 0.8 + 0.2 * sin(uPlanetTime * 1.4 + vPdxPlanetWorldPos.y * 2.0);
         #ifdef USE_NORMALMAP
             float lavaMask = texture2D(normalMap, vNormalMapUv).b;
-            gl_FragColor.rgb += vec3(1.8, 0.55, 0.1) * lavaMask * pulse * uPlanetBloomFactor * 0.6;
+            gl_FragColor.rgb += vec3(1.8, 0.55, 0.1) * lavaMask * pulse * min(uPlanetBloomFactor, 2.0) * 0.45;
         #endif
     } else if (uPlanetIsGasGiant > 0.5) {
-        // 气态巨行星柔和大气边缘与带状轻微流动增强
-        float limb = pow(1.0 - ndotv, 2.2);
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, uPlanetAtmoColor, limb * uPlanetAtmoIntensity * 0.55);
+        // 气态巨行星柔和大气边缘（钳制 pow 基数避免 0^2.2 产生 NaN 导致全屏 bloom 黑屏）
+        if (uPlanetAtmoIntensity > 0.001) {
+            float limb = pow(max(1.0 - ndotv, 1e-6), 2.2);
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, uPlanetAtmoColor, clamp(limb * uPlanetAtmoIntensity * 0.45, 0.0, 0.8));
+        }
     } else {
-        // 普通行星/地表：按面向恒星方向混入大气边缘散射与夜间微弱灯光
-        float toCam = clamp(1.0 - ndotv + uPlanetAtmoWidth, 0.0, 1.0);
-        float atmo = mix(toCam, toCam * sunAlign, 0.5);
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, uPlanetAtmoColor, atmo * atmo * uPlanetAtmoIntensity * 0.6);
+        // 仅在行星类明确配置了大气强度时混入边缘散射，避免无大气/荒芜星球被染成蓝白灯泡
+        if (uPlanetAtmoIntensity > 0.001) {
+            float toCam = clamp(1.0 - ndotv + uPlanetAtmoWidth, 0.0, 1.0);
+            float atmo = mix(toCam, toCam * sunAlign, 0.5);
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, uPlanetAtmoColor, clamp(atmo * atmo * uPlanetAtmoIntensity * 0.35, 0.0, 0.75));
+        }
 
         #ifdef USE_ROUGHNESSMAP
             if (uPlanetCityLights > 0.01) {
                 float darkSide = clamp(1.0 - sunAlign * 1.6, 0.0, 1.0);
                 float cityMask = texture2D(roughnessMap, vRoughnessMapUv).r;
-                float sparkle = step(0.75, planetHash2(floor(vMapUv * 128.0)));
-                gl_FragColor.rgb += vec3(1.0, 0.82, 0.52) * darkSide * cityMask * sparkle * uPlanetCityLights * 0.8;
+                float sparkle = step(0.75, planetHash2(floor(vRoughnessMapUv * 128.0)));
+                gl_FragColor.rgb += vec3(1.0, 0.82, 0.52) * darkSide * cityMask * sparkle * uPlanetCityLights * 0.65;
             }
         #endif
     }
-    gl_FragColor.rgb *= min(uPlanetBloomFactor, 3.0);
+    gl_FragColor.rgb = clamp(gl_FragColor.rgb * min(uPlanetBloomFactor, 1.6), vec3(0.0), vec3(2.5));
 }
 `;
 
@@ -114,11 +121,12 @@ export function installPlanetMaterial(
     const uniforms: PlanetFxUniforms = {
         time: { value: 0.0 },
         atmosphereColor: { value: new THREE.Color().setRGB(atmoRgb[0], atmoRgb[1], atmoRgb[2], THREE.SRGBColorSpace) },
-        atmosphereIntensity: { value: options.atmosphereIntensity ?? 0.6 },
+        atmosphereIntensity: { value: options.atmosphereIntensity ?? 0.0 },
         atmosphereWidth: { value: options.atmosphereWidth ?? 0.12 },
-        bloomFactor: { value: Math.min(options.bloomFactor ?? 1.0, 5.0) },
+        bloomFactor: { value: Math.min(options.bloomFactor ?? 1.0, 2.0) },
         sunDir: { value: new THREE.Vector3(1.0, 0.35, 0.5).normalize() },
-        cityLightsStrength: { value: variant === 'terra' || variant === 'planet' ? 0.35 : 0.0 },
+        // 仅 PdxMeshTerra 宜居地表开启夜间城市灯，避免荒芜星球的 specularMap.r 被误绘为闪光点
+        cityLightsStrength: { value: variant === 'terra' ? 0.28 : 0.0 },
     };
 
     if (variant === 'clouds') {

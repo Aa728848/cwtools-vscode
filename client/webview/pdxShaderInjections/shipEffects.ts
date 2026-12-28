@@ -165,10 +165,10 @@ float shipEmissiveLocal = 0.0;
             empireMask = floor(texture2D(roughnessMap, vRoughnessMapUv).r + 0.95);
         }
         float shipFlagMask = texture2D(roughnessMap, vRoughnessMapUv).r;
-        // Gamma 空间基地色染色（pdxmesh_ship.fxh:197-198）
-        vec3 gammaCol = pow(max(shipDiff.rgb, vec3(0.0)), vec3(1.0 / 2.2));
+        // Gamma 空间基地色染色（pdxmesh_ship.fxh:197-198），钳制下界避免 pow(0.0, ...) 产生 NaN
+        vec3 gammaCol = pow(max(shipDiff.rgb, vec3(1e-6)), vec3(1.0 / 2.2));
         gammaCol = mix(gammaCol, gammaCol * (shipFlagMask * uShipPrimaryColor), shipFlagMask);
-        shipDiff.rgb = pow(max(gammaCol, vec3(0.0)), vec3(2.2));
+        shipDiff.rgb = pow(max(gammaCol, vec3(1e-6)), vec3(2.2));
     #endif
     shipDiff.rgb = mix(
         shipDiff.rgb,

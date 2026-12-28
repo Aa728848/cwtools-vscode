@@ -222,7 +222,7 @@ const FRAGMENT_OUTPUT = /* glsl */ `
     vec3 vReflection = reflect(vEyeDir, vNormalW);
     vec3 vCubeSample = textureCube(uEnvironmentMap, vReflection).rgb;
     float pulse = 0.9 + 0.1 * sin(3.1415 * length(vCubeSample) + uHdrRangeTime - vSphereLocal.z * vSphereLocal.y * 0.125);
-    vColor += vec4(pow(pulse, 40.0) * 0.1);
+    vColor += vec4(pow(max(pulse, 1e-6), 40.0) * 0.1);
 
     // gamedata/pdxmesh_ship.fxh:75-94 -- the actual dissolve engine ships on top
     // of this material. CustomTexture2 falls through a 1x1 white default when
@@ -238,7 +238,7 @@ const FRAGMENT_OUTPUT = /* glsl */ `
     const float COLOR_INTENSITY = 10.0;
     float NdotU = vNormalSample.y * 0.5 + 0.5;
     vColor.rgb += uPrimaryColor.rgb * COLOR_INTENSITY * NdotU
-        * pow(clamp(1.0 - vD * EDGE_SHARPNESS, 0.0, 1.0), EDGE_POW);
+        * pow(max(clamp(1.0 - vD * EDGE_SHARPNESS, 0.0, 1.0), 1e-6), EDGE_POW);
 
     vColor.rgb *= uBloomFactor;
     gl_FragColor = vColor;

@@ -8,21 +8,33 @@ import * as path from 'path';
 import { walkFiles } from './fileWalker';
 import { PdxTokenParser, tokenize, type PdxNode } from 'cwtools-shared';
 
+export type MegastructureBuildType = 'around_planet' | 'inside_gravity_well' | 'outside_gravity_well';
+
 export interface MegastructureDef {
     key: string;
     entity?: string;
     constructionEntity?: string;
     /** 对应 `place_entity_on_planet_plane`，原版默认 `yes` */
     placeOnPlanetPlane: boolean;
-    /** 对应 `entity_offset = { x y z }`（部分脚本只写 x/y） */
-    entityOffset: [number, number, number];
-    scale?: number;
+    /** 对应 `entity_offset = { x y }`（源码只读取 x/y，无 z 分量） */
+    entityOffset: [number, number];
+    /** 对应 `plane_offset`（独立高度偏移标量，默认 0） */
+    planeOffset: number;
+    /** 对应 `scale_offset = yes`（偏移乘宿主行星缩放 * PLANET_TO_MEGASTRUCTURE_SCALE） */
+    scaleOffset: boolean;
+    /** 对应 `scales_with_planet = yes`（实体缩放跟随宿主行星当前缩放） */
+    scalesWithPlanet: boolean;
+    /** 对应 `rotate_to_center = yes`（局部 +Z 指向轨道中心，默认 no） */
+    rotateToCenter: boolean;
+    /** 对应 `construction_scale`（施工模型缩放，默认 1.0） */
+    constructionScale: number;
+    /** 对应 `build_type`（兼容旧字段 `build_outside_gravity_well = yes`） */
+    buildType: MegastructureBuildType;
 }
 
 export interface AmbientObjectDef {
     key: string;
     entity?: string;
-    scale?: number;
     selectable: boolean;
     showName: boolean;
 }
@@ -74,13 +86,12 @@ function numOf(nodes: PdxNode[], key: string, vars: Map<string, number>): number
     return node ? resolveNum(node.value, vars) : undefined;
 }
 
-function offsetOf(nodes: PdxNode[], vars: Map<string, number>): [number, number, number] {
+function offsetOf(nodes: PdxNode[], vars: Map<string, number>): [number, number] {
     const block = nodes.find(n => n.key === 'entity_offset' && n.children);
-    if (!block?.children) return [0, 0, 0];
+    if (!block?.children) return [0, 0];
     const x = numOf(block.children, 'x', vars) ?? 0;
     const y = numOf(block.children, 'y', vars) ?? 0;
-    const z = numOf(block.children, 'z', vars) ?? 0;
-    return [x, y, z];
+    return [x, y];
 }
 
 function parseRootNodes(content: string): { nodes: PdxNode[]; vars: Map<string, number> } {
@@ -105,39 +116,115 @@ export function parseMegastructureFile(content: string): MegastructureDef[] {
         const planeFlag = strOf(node.children, 'place_entity_on_planet_plane');
         const placeOnPlanetPlane = planeFlag ? planeFlag.toLowerCase() !== 'no' : true;
         const entityOffset = offsetOf(node.children, vars);
-        const scale = numOf(node.children, 'scale', vars);
+        const planeOffset = numOf(node.children, 'plane_offset', vars) ?? 0;
+        const scaleOffset = strOf(node.children, 'scale_offset')?.toLowerCase() === 'yes';
+        const scalesWithPlanet = strOf(node.children, 'scales_with_planet')?.toLowerCase() === 'yes';
+        const rotateToCenter = strOf(node.children, 'rotate_to_center')?.toLowerCase() === 'yes';
+        const rawConstructionScale = numOf(node.children, 'construction_scale', vars);
+        const constructionScale = rawConstructionScale !== undefined && rawConstructionScale > 0
+            ? rawConstructionScale
+            : 1;
+        // build_type 优先；兼容旧脚本中的 build_outside_gravity_well = yes
+        const rawBuildType = strOf(node.children, 'build_type')?.toLowerCase();
+        const outsideLegacy = strOf(node.children, 'build_outside_gravity_well')?.toLowerCase() === 'yes';
+        let buildType: MegastructureBuildType = 'around_planet';
+        if (rawBuildType === 'inside_gravity_well' || rawBuildType === 'outside_gravity_well' || rawBuildType === 'around_planet') {
+            buildType = rawBuildType;
+        } else if (outsideLegacy) {
+            buildType = 'outside_gravity_well';
+        }
         out.push({
             key: node.key,
             entity,
             constructionEntity,
             placeOnPlanetPlane,
             entityOffset,
-            scale,
+            planeOffset,
+            scaleOffset,
+            scalesWithPlanet,
+            rotateToCenter,
+            constructionScale,
+            buildType,
         });
     }
     return out;
 }
 
-/** 解析单个 `common/ambient_objects/*.txt` 文本 */
+/** 解析单个 `common/ambient_objects/*.txt` 文本（兼容原版 `ambient_object = { name = "..." }` 与直接以块名为键的写法） */
 export function parseAmbientObjectFile(content: string): AmbientObjectDef[] {
-    const { nodes: rootNodes, vars } = parseRootNodes(content);
+    const { nodes: rootNodes } = parseRootNodes(content);
     const out: AmbientObjectDef[] = [];
     for (const node of rootNodes) {
         if (!node.children || node.key.startsWith('@')) continue;
+        // 原版 common/ambient_objects/*.txt 将每条定义包裹在 `ambient_object = { name = "xxx" ... }` 中
+        const key = node.key.toLowerCase() === 'ambient_object'
+            ? strOf(node.children, 'name')
+            : node.key;
+        if (!key) continue;
         const entity = strOf(node.children, 'entity');
-        const scale = numOf(node.children, 'scale', vars);
         const selectable = strOf(node.children, 'selectable')?.toLowerCase() === 'yes';
         const showNameFlag = strOf(node.children, 'show_name');
         const showName = showNameFlag ? showNameFlag.toLowerCase() !== 'no' : true;
         out.push({
-            key: node.key,
+            key,
             entity,
-            scale,
             selectable,
             showName,
         });
     }
     return out;
+}
+
+/**
+ * 按原版与 Mod 的命名习惯把星体 `entity` / `planet_class` / `star_class` 解析为实际 `.asset` 实体名。
+ * 例如：`alpine_planet` -> `alpine_planet_01_entity`，`pc_g_star`/`sc_g` -> `g_star_class_star_entity`。
+ * 跳过随机池名（如 `rl_*`、`random_*`、`ideal_planet_class`），避免错误套用无关模型。
+ */
+export function resolveSolarEntityName(
+    rawEntity: string | undefined,
+    planetClass: string | undefined,
+    bodyType: 'star' | 'planet' | 'moon',
+    starClass: string | undefined,
+    hasEntity: (candidate: string) => boolean,
+): string | undefined {
+    const isRandomPool = (value: string) => {
+        const lower = value.toLowerCase();
+        return lower.startsWith('rl_') || lower.startsWith('random_') || lower === 'ideal_planet_class';
+    };
+
+    const bases: string[] = [];
+    const pushUnique = (value: string | undefined) => {
+        if (!value) return;
+        const trimmed = value.trim();
+        if (!trimmed || bases.includes(trimmed)) return;
+        bases.push(trimmed);
+    };
+
+    if (rawEntity) pushUnique(rawEntity);
+    if (planetClass && planetClass !== 'star' && !isRandomPool(planetClass)) {
+        pushUnique(planetClass);
+        if (planetClass.startsWith('pc_')) pushUnique(planetClass.slice(3));
+    }
+    if (bodyType === 'star' && starClass && !isRandomPool(starClass)) {
+        const stripped = starClass.startsWith('sc_') ? starClass.slice(3) : starClass;
+        pushUnique(`${stripped}_star`);
+        pushUnique(stripped);
+    }
+
+    for (const base of bases) {
+        const candidates = [
+            base,
+            `${base}_01_entity`,
+            `${base}_entity`,
+            `${base}_entity_01_entity`,
+            `${base}_class_star_entity`,
+            `${base}_star_class_star_entity`,
+        ];
+        for (const candidate of candidates) {
+            if (hasEntity(candidate)) return candidate;
+        }
+    }
+    return undefined;
 }
 
 /** 扫描 searchRoots 下的巨构与环境物体定义（按根目录顺序，首次定义胜出，缓存有界） */

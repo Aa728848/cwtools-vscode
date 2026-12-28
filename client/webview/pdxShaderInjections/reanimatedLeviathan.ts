@@ -90,7 +90,7 @@ const FRAGMENT_COLOR_BLOCK = /* glsl */ `
     float NdotU = dot(normalize(vReanimNormalW), vec3(0.0, 1.0, 0.0)) * 0.5 + 0.5;
 
     vec3 AddColor = DMG_EDGE_COLOR * COLOR_INTENSITY;
-    diffuseColor.rgb += AddColor * NdotU * pow(clamp(1.0 - vD * EDGE_SHARPNESS, 0.0, 1.0), EDGE_POW);
+    diffuseColor.rgb += AddColor * NdotU * pow(max(clamp(1.0 - vD * EDGE_SHARPNESS, 0.0, 1.0), 1e-6), EDGE_POW);
 
     if (vD < 0.0) discard;
 }

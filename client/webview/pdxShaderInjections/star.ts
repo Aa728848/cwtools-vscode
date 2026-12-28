@@ -103,7 +103,7 @@ const FRAGMENT_OUTPUT = /* glsl */ `
     const float STONE_TEXTURE_PARALLAX = 0.15;
 
     vec2 vUV = vMapUv;
-    vec3 vTangent = normalize(vPdxViewTangent);
+    vec3 vTangent = length(vPdxViewTangent) > 1e-5 ? normalize(vPdxViewTangent) : vec3(0.0, 1.0, 0.0);
 
     float noise1 = textureCube(uLavaNoiseFallback, vTangent).r - 0.5;
     float noise2 = textureCube(uLavaNoiseFallback, vTangent * 4.0).r - 0.5;
@@ -118,7 +118,7 @@ const FRAGMENT_OUTPUT = /* glsl */ `
 
     float lavaMask = clamp(-animatedNoise, 0.0, 1.0) * clamp(-animatedNoise, 0.0, 1.0);
 
-    vec3 toCamera = normalize(-vPdxViewPosition);
+    vec3 toCamera = length(vPdxViewPosition) > 1e-5 ? normalize(-vPdxViewPosition) : vec3(0.0, 0.0, 1.0);
     vec2 parallaxOffset = invertedAnimatedNoiseRescaled * toCamera.xz;
 
     vec2 lavaUV = vUV * LAVA_TEXTURE_TILE - (parallaxOffset * LAVA_TEXTURE_PARALLAX);
@@ -127,26 +127,26 @@ const FRAGMENT_OUTPUT = /* glsl */ `
     vec2 stoneUV = vUV * STONE_TEXTURE_TILE - (parallaxOffset * STONE_TEXTURE_PARALLAX);
     vec3 stoneTexture = texture2D(uStoneDiffuseFallback, stoneUV).rgb;
 
+    // 避免 pow(0.0, 0.5) / pow(0.0, 0.7) 在 GLSL ES / D3D11 下产生 NaN 并经 UnrealBloomPass 扩散为全屏纯黑
     vec3 heatedStone = stoneTexture * uLavaHotStoneColor.rgb
-        * ( pow(invertedAnimatedNoiseRescaled2, 0.5) + LAVA_STONE_HOTTNESS );
+        * ( pow(max(invertedAnimatedNoiseRescaled2, 1e-6), 0.5) + LAVA_STONE_HOTTNESS );
     float stoneLerp = (1.0 - clamp(animatedNoise, 0.0, 1.0));
     heatedStone = mix(heatedStone + stoneTexture * uLavaColdStoneColor.rgb, heatedStone, stoneLerp);
-    vec3 lava = lavaTexture * uLavaBrightColor.rgb * pow(lavaMask, 0.7);
+    vec3 lava = lavaTexture * uLavaBrightColor.rgb * pow(max(lavaMask, 1e-6), 0.7);
 
     vec3 vColor = clamp(heatedStone + lava, vec3(0.0), vec3(1.0));
 
     // Atmosphere
-    vec3 vInNormal = normalize(vPdxViewNormal);
+    vec3 vInNormal = length(vPdxViewNormal) > 1e-5 ? normalize(vPdxViewNormal) : vec3(0.0, 0.0, 1.0);
     float vAtmosphere = clamp(dot(vInNormal, -toCamera) + uStarAtmosphereWidth, 0.0, 1.0);
     vColor = mix(vColor, uStarAtmosphereColor.rgb,
         vAtmosphere * vAtmosphere * uStarAtmosphereColor.a * uStarAtmosphereIntensity);
 
-    // Default path -- non-neutron, non-GUI. The engine's two defines are
-    // folded into no-ops in this round; future rounds can extend this block.
-    vColor += vColor * smoothstep(0.5, 1.0, 1.0 - dot(vInNormal, toCamera)) * 3.5;
+    // 温和保留边缘耀光并限制最终 HDR 输出，防止整颗恒星过曝炸白
+    vColor += vColor * smoothstep(0.5, 1.0, 1.0 - dot(vInNormal, toCamera)) * 1.2;
     vColor = clamp(vColor, vec3(0.0), vec3(1.0));
 
-    gl_FragColor = vec4(vColor.rgb * 2.0, 1.0);
+    gl_FragColor = vec4(vColor.rgb * 1.15, 1.0);
 }
 `;
 
@@ -229,6 +229,7 @@ export function installStarMaterial(
             `#include <opaque_fragment>\n${FRAGMENT_OUTPUT}`,
         );
     };
+    mat.customProgramCacheKey = () => 'pdx-star-v1';
 
     const animatable = { time: uniforms.time };
     registerAnimatables(animatable);

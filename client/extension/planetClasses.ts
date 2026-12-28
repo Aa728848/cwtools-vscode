@@ -13,6 +13,14 @@ export interface PlanetClassInfo {
     key: string;
     entity?: string;
     entityScale: number;
+    /** 对应 `fixed_entity_scale = yes`（跳过 planet_size / MOON_SCALE / PLANET_SCALE_SYSTEM） */
+    fixedEntityScale?: boolean;
+    /** 对应 `asteroid = yes`（跳过 MOON_SCALE / PLANET_SCALE_SYSTEM） */
+    isAsteroid?: boolean;
+    /** 对应 `star = yes` */
+    isStar?: boolean;
+    /** 对应 `ringworld = yes` */
+    isRingWorld?: boolean;
     atmosphereColor?: [number, number, number];
     atmosphereIntensity?: number;
     atmosphereWidth?: number;
@@ -208,10 +216,21 @@ function parsePlanetClassNode(block: ClassAstNode, vars: ReadonlyMap<string, num
         }
     }
 
+    const boolOf = (key: string) => {
+        const node = find(key);
+        return node && !node.children && typeof node.value === 'string'
+            ? node.value.toLowerCase() === 'yes'
+            : undefined;
+    };
+
     return {
         key: block.key,
         entity,
         entityScale: entityScale ?? 10,
+        fixedEntityScale: boolOf('fixed_entity_scale'),
+        isAsteroid: boolOf('asteroid'),
+        isStar: boolOf('star'),
+        isRingWorld: boolOf('ringworld'),
         atmosphereColor,
         atmosphereIntensity,
         atmosphereWidth,

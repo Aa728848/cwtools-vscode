@@ -30,6 +30,7 @@ import { loadEnvironmentPresets } from './worldgfxPresets';
 import {
     clearSolarSystemObjectsCache,
     loadSolarSystemObjects,
+    resolveSolarEntityName,
     type SolarSystemObjectIndex,
 } from './solarSystemObjects';
 import { resolveNamedParticleResources } from './particleResourceResolver';
@@ -494,7 +495,9 @@ export class SolarSystemPanel {
                                     hexColor = `#${toHex(r)}${toHex(g)}${toHex(b)}`;
                                 }
 
-                                const isRingWorld = /ringworld\s*=\s*yes/.test(block);
+                                // 先剥离 # 注释，防止注释中的 ringworld = yes 被误判为环世界
+                                const blockNoComments = block.replace(/#[^\n]*/g, '');
+                                const isRingWorld = /\bringworld\s*=\s*yes\b/i.test(blockNoComments);
                                 const pictureMatch = block.match(/picture\s*=\s*"?([a-zA-Z0-9_]+)"?/);
                                 const picture = pictureMatch ? pictureMatch[1]! : name;
                                 const iconMatch = block.match(/icon\s*=\s*"?([a-zA-Z0-9_]+)"?/);
@@ -675,11 +678,6 @@ export class SolarSystemPanel {
         this._searchRoots = searchRoots;
 
         const celestialClasses = await this._collectCelestialClasses(searchRoots);
-        const ringWorlds = new Set(celestialClasses.filter(c => c.isRingWorld).map(c => c.name));
-
-        const content = document.getText();
-        const systems = parseSolarSystemFile(content, ringWorlds);
-        this._lastSystems = systems;
 
         const [objectIndex, celestialIndex] = await Promise.all([
             loadSolarSystemObjects(searchRoots, this._scanAbortController.signal),
@@ -687,6 +685,18 @@ export class SolarSystemPanel {
         ]);
         this._lastObjectIndex = objectIndex;
         this._lastCelestialIndex = celestialIndex;
+
+        // 优先使用词法解析出的 ringworld = yes 集合（忽略注释），并把巨构 build_type 传给解析器供 random_pos 分布计算
+        const ringWorlds = new Set(
+            celestialIndex.planetClasses.filter(c => c.isRingWorld).map(c => c.key),
+        );
+        const megaBuildTypes = new Map(
+            Array.from(objectIndex.megastructures.values()).map(def => [def.key, def.buildType] as const),
+        );
+
+        const content = document.getText();
+        const systems = parseSolarSystemFile(content, ringWorlds, megaBuildTypes);
+        this._lastSystems = systems;
 
         const objectDefs = this._buildObjectDefsPayload(objectIndex, celestialIndex, systems);
 
@@ -757,6 +767,10 @@ export class SolarSystemPanel {
             planetClassEntities[info.key] = {
                 entity: info.entity,
                 entityScale: info.entityScale,
+                fixedEntityScale: info.fixedEntityScale,
+                isAsteroid: info.isAsteroid,
+                isStar: info.isStar,
+                isRingWorld: info.isRingWorld,
                 atmosphereColor: info.atmosphereColor,
                 atmosphereIntensity: info.atmosphereIntensity,
                 atmosphereWidth: info.atmosphereWidth,
@@ -807,7 +821,8 @@ export class SolarSystemPanel {
         if (this._entityGraphCache) return this._entityGraphCache;
         const assetFiles: Array<{ path: string; content: string }> = [];
         const gfxFiles: Array<{ path: string; content: string }> = [];
-        const maxFiles = 1200;
+        // 原版 gfx/ 下已有超过 1400 个 .asset 文件，放宽上限避免截断行星/恒星/特效实体
+        const maxFiles = 5000;
         const signal = this._scanAbortController.signal;
 
         for (const root of this._searchRoots) {
@@ -952,9 +967,11 @@ export class SolarSystemPanel {
         budget: { usedBytes: number; truncated: boolean },
         depth: number,
         visited: Set<string>,
+        omitSharedTextures = false,
     ): Promise<Omit<SolarEntityAssetPayload, 'planetClass'>> {
         const resolvedMeshSettings: SolarResolvedMeshSetting[] = [];
-        const textureMap: Record<string, string> = { ...sharedTextureMap };
+        // 子挂点实体不再重复拷贝全量 sharedTextureMap，改为由前端从父级 textureMap 回退继承，避免多挂点巨构膨胀 payload
+        const textureMap: Record<string, string> = omitSharedTextures ? {} : { ...sharedTextureMap };
         let meshBase64: string | undefined;
         let meshScale: number | undefined;
         let meshFileDir: string | undefined;
@@ -1004,7 +1021,7 @@ export class SolarSystemPanel {
             for (const attach of entity.attaches) {
                 const child = graph.entities.get(attach.entityName);
                 if (!child || nextVisited.has(child.name)) continue;
-                const serialized = await this._serializeEntity(child, graph, textureMap, budget, depth + 1, nextVisited);
+                const serialized = await this._serializeEntity(child, graph, sharedTextureMap, budget, depth + 1, nextVisited, true);
                 attachData.push({
                     locatorName: attach.locatorName,
                     entityName: attach.entityName,
@@ -1125,10 +1142,33 @@ export class SolarSystemPanel {
             const collectBodyEntities = (bodies: CelestialBody[]) => {
                 for (const body of bodies) {
                     const pcInfo = body.planetClass ? planetByKey.get(body.planetClass) : undefined;
-                    const ent = body.entity || pcInfo?.entity;
-                    if (ent) {
-                        needed.add(ent);
-                        if (pcInfo && !entityToPlanetClass.has(ent)) entityToPlanetClass.set(ent, pcInfo);
+                    const resolved = resolveSolarEntityName(
+                        body.entity || pcInfo?.entity,
+                        body.planetClass,
+                        body.bodyType,
+                        sys.starClass,
+                        candidate => graph.entities.has(candidate),
+                    );
+                    if (resolved) {
+                        needed.add(resolved);
+                        if (pcInfo && !entityToPlanetClass.has(resolved)) entityToPlanetClass.set(resolved, pcInfo);
+                    }
+                    // 收集环世界分组中每一段的真实 3D 模型（如 ringworld_habitable_entity_01_entity）
+                    if (body.ringGroup) {
+                        for (const seg of body.ringGroup.segments) {
+                            const segPc = seg.planetClass ? planetByKey.get(seg.planetClass) : undefined;
+                            const segResolved = resolveSolarEntityName(
+                                segPc?.entity,
+                                seg.planetClass,
+                                'planet',
+                                sys.starClass,
+                                candidate => graph.entities.has(candidate),
+                            );
+                            if (segResolved) {
+                                needed.add(segResolved);
+                                if (segPc && !entityToPlanetClass.has(segResolved)) entityToPlanetClass.set(segResolved, segPc);
+                            }
+                        }
                     }
                     collectBodyEntities(body.moons);
                     collectBodyEntities(body.subPlanets);
@@ -1179,6 +1219,10 @@ export class SolarSystemPanel {
                     planetClass: pc ? {
                         key: pc.key,
                         entityScale: pc.entityScale,
+                        fixedEntityScale: pc.fixedEntityScale,
+                        isAsteroid: pc.isAsteroid,
+                        isStar: pc.isStar,
+                        isRingWorld: pc.isRingWorld,
                         atmosphereColor: pc.atmosphereColor,
                         atmosphereIntensity: pc.atmosphereIntensity,
                         atmosphereWidth: pc.atmosphereWidth,

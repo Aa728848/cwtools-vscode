@@ -95,38 +95,28 @@ function parseTgaRgba(buffer: ArrayBuffer): { pixels: Uint8Array; width: number;
     return { pixels, width, height };
 }
 
-/** Build a 32x32x32 Data3DTexture from a 1024x32 PDX LUT strip (RGBA, top-left origin). */
-function buildLut3DTexture(strip: Uint8Array): THREE.Data3DTexture {
-    const data = new Uint8Array(32 * 32 * 32 * 4);
-    for (let b = 0; b < 32; b++) {
-        for (let g = 0; g < 32; g++) {
-            for (let r = 0; r < 32; r++) {
-                const si = (g * 1024 + b * 32 + r) * 4;
-                const di = ((b * 32 * 32 + g * 32 + r) * 4);
-                data[di] = strip[si]!;
-                data[di + 1] = strip[si + 1]!;
-                data[di + 2] = strip[si + 2]!;
-                data[di + 3] = 255;
-            }
-        }
-    }
-    const tex = new THREE.Data3DTexture(data, 32, 32, 32);
-    tex.format = THREE.RGBAFormat;
-    tex.type = THREE.UnsignedByteType;
+/** Build a 1024x32 2D strip DataTexture from a PDX LUT strip (RGBA, top-left origin). */
+function buildLut2DTexture(strip: Uint8Array): THREE.DataTexture {
+    const tex = new THREE.DataTexture(strip.slice(), 1024, 32, THREE.RGBAFormat, THREE.UnsignedByteType);
     tex.minFilter = THREE.LinearFilter;
     tex.magFilter = THREE.LinearFilter;
     tex.wrapS = THREE.ClampToEdgeWrapping;
     tex.wrapT = THREE.ClampToEdgeWrapping;
-    tex.wrapR = THREE.ClampToEdgeWrapping;
+    tex.flipY = false;
+    tex.generateMipmaps = false;
     tex.unpackAlignment = 1;
     tex.needsUpdate = true;
     return tex;
 }
 
-const LutGradeShader = {
+/**
+ * GLSL 1.00 全兼容 HDR 有限性消毒着色器：
+ * 在 RenderPass 之后、UnrealBloomPass 之前清除 NaN、负数与 Inf/超限溢出值，并强制 alpha = 1.0。
+ * 防止任意单像素 NaN 或 HalfFloat 溢出经 Bloom 高斯模糊扩散成全屏透明/灰屏（D3D11 下 NaN alpha 会透出 VS Code 灰底）。
+ */
+export const SanitizeHdrShader = {
     uniforms: {
         tDiffuse: { value: null as THREE.Texture | null },
-        lutMap: { value: null as THREE.Data3DTexture | null },
     },
     vertexShader: /* glsl */`
         varying vec2 vUv;
@@ -136,12 +126,64 @@ const LutGradeShader = {
         }`,
     fragmentShader: /* glsl */`
         uniform sampler2D tDiffuse;
-        uniform sampler3D lutMap;
         varying vec2 vUv;
+        float sanitizeHdrChannel(float x) {
+            if (!(x >= 0.0)) return 0.0;
+            if (!(x <= 16.0)) return 16.0;
+            return x;
+        }
         void main() {
             vec4 color = texture2D(tDiffuse, vUv);
-            vec3 coord = clamp(color.rgb, 0.0, 1.0) * (31.0 / 32.0) + (0.5 / 32.0);
-            gl_FragColor = vec4(texture(lutMap, coord).rgb, color.a);
+            gl_FragColor = vec4(
+                sanitizeHdrChannel(color.r),
+                sanitizeHdrChannel(color.g),
+                sanitizeHdrChannel(color.b),
+                1.0
+            );
+        }`,
+};
+
+/**
+ * 兼容 WebGL1/WebGL2 与 Three.js `ShaderPass` 默认 GLSL 1.00 的 2D 条带 LUT 着色器。
+ * 不使用 GLSL 3.00 的 `sampler3D` / `texture()`，避免 `ShaderPass` 不转发 `glslVersion` 时编译失败导致画面全黑。
+ * 对输入 RGB 做有限性消毒并强制输出 alpha = 1.0，避免透传异常 alpha 导致画布透明露底。
+ */
+export const LutGradeShader = {
+    uniforms: {
+        tDiffuse: { value: null as THREE.Texture | null },
+        lutMap: { value: null as THREE.DataTexture | null },
+    },
+    vertexShader: /* glsl */`
+        varying vec2 vUv;
+        void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+    fragmentShader: /* glsl */`
+        uniform sampler2D tDiffuse;
+        uniform sampler2D lutMap;
+        varying vec2 vUv;
+        float sanitizeUnitChannel(float x) {
+            if (!(x >= 0.0)) return 0.0;
+            if (!(x <= 1.0)) return 1.0;
+            return x;
+        }
+        void main() {
+            vec4 color = texture2D(tDiffuse, vUv);
+            vec3 c = vec3(
+                sanitizeUnitChannel(color.r),
+                sanitizeUnitChannel(color.g),
+                sanitizeUnitChannel(color.b)
+            );
+            float bScaled = c.b * 31.0;
+            float b0 = floor(bScaled);
+            float b1 = min(31.0, b0 + 1.0);
+            float bFrac = bScaled - b0;
+            float rCoord = (c.r * 31.0 + 0.5) / 1024.0;
+            float gCoord = (c.g * 31.0 + 0.5) / 32.0;
+            vec3 c0 = texture2D(lutMap, vec2(b0 / 32.0 + rCoord, gCoord)).rgb;
+            vec3 c1 = texture2D(lutMap, vec2(b1 / 32.0 + rCoord, gCoord)).rgb;
+            gl_FragColor = vec4(mix(c0, c1, bFrac), 1.0);
         }`,
 };
 
@@ -176,11 +218,12 @@ export class SkyboxEnvironment {
     private readonly skyboxCache = new Map<string, THREE.CubeTexture>();
     private readonly envmapCache = new Map<string, THREE.CubeTexture>();
     private readonly lutStripCache = new Map<string, Uint8Array>();
-    private readonly lut3DCache = new Map<string, THREE.Data3DTexture>();
+    private readonly lutTextureCache = new Map<string, THREE.DataTexture>();
 
     private lutEnabled = true;
     private bloomEnabled = true;
     private lutPass: ShaderPass | null = null;
+    private sanitizePass: ShaderPass | null = null;
     private bloomPass: UnrealBloomPass | null = null;
     private ownComposer: EffectComposer | null = null;
     private insertedIntoExternal = false;
@@ -340,10 +383,14 @@ export class SkyboxEnvironment {
         const wantLut = this.lutEnabled && !!preset.colorLutUri;
         if (wantLut || wantBloom) {
             try {
-                await this.enablePostPasses(wantLut ? preset.colorLutUri : undefined, wantBloom ? preset : null);
+                await this.enablePostPasses(wantLut ? preset.colorLutUri : undefined, wantBloom ? preset : null, token);
             } catch (error) {
                 this.log(`Post-process failed: ${error instanceof Error ? error.message : error}`, 'warn');
             }
+        }
+        // 预设缺少天空盒或加载失败时保持深蓝黑背景，避免 clearEnvironment() 后停留在纯黑 null
+        if (token === this.applyToken && !this.backgroundTexture && !this.scene.background) {
+            this.scene.background = new THREE.Color(0x05080f);
         }
     }
 
@@ -445,21 +492,23 @@ export class SkyboxEnvironment {
         return pixels;
     }
 
-    private async enablePostPasses(lutUri: string | undefined, bloomPreset: EnvironmentPreset | null): Promise<void> {
-        let lutTex: THREE.Data3DTexture | undefined;
+    private async enablePostPasses(lutUri: string | undefined, bloomPreset: EnvironmentPreset | null, token: number): Promise<void> {
+        let lutTex: THREE.DataTexture | undefined;
         if (lutUri) {
-            lutTex = this.lut3DCache.get(lutUri);
+            lutTex = this.lutTextureCache.get(lutUri);
             if (!lutTex) {
                 const strip = await this.fetchLutStrip(lutUri);
-                lutTex = buildLut3DTexture(strip);
-                lruSet(this.lut3DCache, lutUri, lutTex, LUT_CACHE_MAX, t => t.dispose());
+                if (token !== this.applyToken) return;
+                lutTex = buildLut2DTexture(strip);
+                lruSet(this.lutTextureCache, lutUri, lutTex, LUT_CACHE_MAX, t => t.dispose());
             }
         }
+        if (token !== this.applyToken) return;
 
         if (this.externalComposer) {
             if (lutTex) {
                 const pass = new ShaderPass(LutGradeShader);
-                (pass.uniforms['lutMap'] as { value: THREE.Data3DTexture }).value = lutTex;
+                (pass.uniforms['lutMap'] as { value: THREE.DataTexture }).value = lutTex;
                 this.lutPass = pass;
                 this.externalComposer.addPass(pass);
                 this.insertedIntoExternal = true;
@@ -468,23 +517,29 @@ export class SkyboxEnvironment {
         }
 
         const size = this.renderer.getSize(new THREE.Vector2());
+        const width = Math.max(1, size.x);
+        const height = Math.max(1, size.y);
         const composer = new EffectComposer(this.renderer);
         composer.addPass(new RenderPass(this.scene, this.camera));
+        // 在 Bloom 与 OutputPass 之前消毒 NaN/Inf/负数并强制 alpha = 1.0，避免单像素异常污染全屏
+        const sanitize = new ShaderPass(SanitizeHdrShader);
+        composer.addPass(sanitize);
+        this.sanitizePass = sanitize;
         if (bloomPreset) {
             const { strength, radius, threshold } = computeWorldBloomParams(bloomPreset);
-            const bloom = new UnrealBloomPass(new THREE.Vector2(Math.max(1, size.x), Math.max(1, size.y)), strength, radius, threshold);
+            const bloom = new UnrealBloomPass(new THREE.Vector2(width, height), strength, radius, threshold);
             composer.addPass(bloom);
             this.bloomPass = bloom;
         }
         composer.addPass(new OutputPass());
         if (lutTex) {
             const pass = new ShaderPass(LutGradeShader);
-            (pass.uniforms['lutMap'] as { value: THREE.Data3DTexture }).value = lutTex;
+            (pass.uniforms['lutMap'] as { value: THREE.DataTexture }).value = lutTex;
             composer.addPass(pass);
             this.lutPass = pass;
         }
         this.ownComposer = composer;
-        composer.setSize(size.x, size.y);
+        composer.setSize(width, height);
     }
 
     private removeLutPass(): void {
@@ -496,6 +551,10 @@ export class SkyboxEnvironment {
             }
             this.lutPass.dispose();
             this.lutPass = null;
+        }
+        if (this.sanitizePass) {
+            this.sanitizePass.dispose();
+            this.sanitizePass = null;
         }
         if (this.bloomPass) {
             this.bloomPass.dispose();
@@ -578,9 +637,9 @@ export class SkyboxEnvironment {
             if (obj instanceof THREE.Light) obj.dispose();
         }
         this.presetLights = [];
-        // background/environment are not cached here — caches own them
+        // 切换期间保持深蓝黑背景而非 null，避免大体积天空盒 DDS 解码期间出现无背景透明/闪烁
         this.backgroundTexture = null;
-        this.scene.background = null;
+        this.scene.background = new THREE.Color(0x05080f);
         this.environmentTexture = null;
         environmentMapUniform.value = null;
         this.environmentRT?.dispose();
@@ -599,8 +658,8 @@ export class SkyboxEnvironment {
         this.skyboxCache.clear();
         for (const t of this.envmapCache.values()) t.dispose();
         this.envmapCache.clear();
-        for (const t of this.lut3DCache.values()) t.dispose();
-        this.lut3DCache.clear();
+        for (const t of this.lutTextureCache.values()) t.dispose();
+        this.lutTextureCache.clear();
         this.lutStripCache.clear();
         this.pmrem?.dispose();
         this.pmrem = null;

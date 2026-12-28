@@ -201,6 +201,28 @@ match parseMessage initRawJson with
 | other ->
     harness.Fail("Expected RequestMessage with initialize", sprintf "%A" other)
 
+// Case 3.1b: Encoded Windows drive colon (%3A) must normalize cleanly without double-drive paths,
+// while preserving encoded characters (#, ?, %) in the rest of the path.
+harness.Equal "normalizeFileUriText restores encoded drive colon" "file:///e:/stellaris%20mod/mymod" (normalizeFileUriText "file:///e%3A/stellaris%20mod/mymod")
+harness.Equal "normalizeFileUriText roots bare encoded drive" "file:///e:/" (normalizeFileUriText "file:///e%3a")
+harness.Equal "normalizeFileUriText keeps non-Windows URI untouched" "file:///home/user/a%23b/c.txt" (normalizeFileUriText "file:///home/user/a%23b/c.txt")
+harness.Equal "normalizeFileUriText keeps path percent-encoding intact" "file:///e:/a%23b/c%3Fd%25e.txt" (normalizeFileUriText "file:///e%3A/a%23b/c%3Fd%25e.txt")
+let winInitJson = "{\"jsonrpc\":\"2.0\",\"id\":101,\"method\":\"initialize\",\"params\":{\"processId\":1234,\"rootUri\":\"file:///e%3A/stellaris%20mod/a%23b/c%3Fd%25e.txt\",\"capabilities\":{}}}"
+match parseMessage winInitJson with
+| RequestMessage(101, "initialize", json) ->
+    match parseRequest ("initialize", json) with
+    | Initialize paramsVal ->
+        match paramsVal.rootUri with
+        | Some u ->
+            harness.Check "Windows encoded rootUri has rooted drive without leading slash" (not (u.LocalPath.StartsWith("/")))
+            harness.Check "Windows encoded rootUri decodes encoded # ? % intact" (u.LocalPath.EndsWith("a#b\\c?d%e.txt") || u.LocalPath.EndsWith("a#b/c?d%e.txt"))
+        | None ->
+            harness.Fail("Expected rootUri", "None")
+    | otherReq ->
+        harness.Fail("Expected Initialize request", sprintf "%A" otherReq)
+| other ->
+    harness.Fail("Expected RequestMessage with initialize", sprintf "%A" other)
+
 // Case 3.2: Cancel Request Notification
 let cancelJson = "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":100}}"
 match parseMessage cancelJson with

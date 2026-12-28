@@ -6,11 +6,39 @@ import { getNonce } from './webviewHtml';
 import { panelText } from './panelI18n';
 import * as path from 'path';
 import * as fs from 'fs';
-import { parseSolarSystemFile, resolveValue, toRelativeOrbitAngle, type SolarSystem, type CelestialBody } from './solarSystemParser';
+import {
+    parseSolarSystemFile,
+    resolveValue,
+    toRelativeOrbitAngle,
+    type SolarSystem,
+    type CelestialBody,
+} from './solarSystemParser';
 import { decodeDds, decodeTga } from './ddsDecoder';
 import { buildSpriteIndex, type SpriteInfo } from './guiParser';
 import { matchesExt, matchesAnyExt } from './fileExtensions';
 import { walkFiles } from './fileWalker';
+import { buildEntityGraph, type EntityDefinition, type EntityGraph } from './entityAssetParser';
+import {
+    claimedTextureKeys,
+    mergeTextureBasenames,
+    recordTextureBasename,
+    type TextureBasenameBinding,
+} from './entityTextureIndex';
+import { resolveCaseInsensitivePath } from './fsCaseInsensitive';
+import { loadCelestialClasses, type CelestialClassIndex } from './planetClasses';
+import { loadEnvironmentPresets } from './worldgfxPresets';
+import {
+    clearSolarSystemObjectsCache,
+    loadSolarSystemObjects,
+    type SolarSystemObjectIndex,
+} from './solarSystemObjects';
+import type {
+    SolarEntityAssetPayload,
+    SolarEntityAttachData,
+    SolarResolvedMeshSetting,
+    SolarSystemAssetsMessage,
+    SolarSystemObjectDefsPayload,
+} from '../shared/solarSystemSceneProtocol';
 import {
     fields,
     isBoolean,
@@ -45,7 +73,9 @@ type SolarPanelMessage =
     | { command: 'deletePlanet'; line: number }
     | { command: 'vscodeUndo' }
     | { command: 'vscodeRedo' }
-    | { command: 'saveDocument' };
+    | { command: 'saveDocument' }
+    | { command: 'requestEnvironments' }
+    | { command: 'requestSystemAssets'; systemIndex: number; requestId: number };
 
 // ── WebView message validation ─────────────────────────────────────────────────
 
@@ -106,6 +136,11 @@ function isSolarPanelMessage(input: unknown): input is SolarPanelMessage {
         vscodeUndo: fields(),
         vscodeRedo: fields(),
         saveDocument: fields(),
+        requestEnvironments: fields(),
+        requestSystemAssets: fields({
+            systemIndex: isIntegerInRange(0, 100_000),
+            requestId: isIntegerInRange(0, 1_000_000_000),
+        }),
     };
     const validator = validators[input.command];
     return validator ? validator(input) : false;
@@ -143,6 +178,16 @@ export class SolarSystemPanel {
     private _textureCache: Map<string, string> = new Map();
     private _textureCacheSize = 0;
     private static readonly MAX_CACHE_BYTES = 50 * 1024 * 1024;
+    private static readonly MAX_SINGLE_MESH_BYTES = 16 * 1024 * 1024;
+    private static readonly MAX_SYSTEM_MESH_BYTES = 48 * 1024 * 1024;
+    private static readonly MAX_MODEL_ATTACH_DEPTH = 4;
+    private static readonly MAX_MODEL_TEXTURES = 2000;
+    private _entityGraphCache: EntityGraph | null = null;
+    private _meshBase64Cache: Map<string, string | null> = new Map();
+    private _lastSystems: SolarSystem[] = [];
+    private _lastObjectIndex: SolarSystemObjectIndex | null = null;
+    private _lastCelestialIndex: CelestialClassIndex | null = null;
+    private _activeAssetRequestId = 0;
     private _saveSnapshot(doc: vscode.TextDocument) {
         const now = Date.now();
         if (now - this._lastSnapshotTime < 500) return;
@@ -188,6 +233,17 @@ export class SolarSystemPanel {
         this._document = document;
 
         const localResourceRoots: vscode.Uri[] = [vscode.Uri.file(this._webviewRootPath)];
+        const modRoot = this._findModRoot(path.dirname(document.uri.fsPath));
+        if (modRoot) localResourceRoots.push(vscode.Uri.file(modRoot));
+        for (const wf of vscode.workspace.workspaceFolders ?? []) {
+            if (!localResourceRoots.some(r => r.fsPath === wf.uri.fsPath)) {
+                localResourceRoots.push(wf.uri);
+            }
+        }
+        const gamePath = this._getGamePath();
+        if (gamePath && !localResourceRoots.some(r => r.fsPath === gamePath)) {
+            localResourceRoots.push(vscode.Uri.file(gamePath));
+        }
 
         this._panel = vscode.window.createWebviewPanel(
             SolarSystemPanel.viewType,
@@ -198,13 +254,17 @@ export class SolarSystemPanel {
 
         // Setup FileSystemWatchers for caching
         const invalidateSpriteCache = (uri: vscode.Uri) => {
-            if (!this._spriteIndexCache) return;
             const key = uri.fsPath.replace(/\\/g, '/').toLowerCase();
             if (matchesExt(key, '.gfx')) {
                 this._spriteIndexCache = null;
+                this._entityGraphCache = null;
+                this._meshBase64Cache.clear();
+            } else if (matchesExt(key, '.asset')) {
+                this._entityGraphCache = null;
+                this._meshBase64Cache.clear();
             }
         };
-        const gfxWatcher = vscode.workspace.createFileSystemWatcher('**/*.gfx');
+        const gfxWatcher = vscode.workspace.createFileSystemWatcher('**/*.{gfx,asset}');
         gfxWatcher.onDidChange(invalidateSpriteCache);
         gfxWatcher.onDidCreate(invalidateSpriteCache);
         gfxWatcher.onDidDelete(invalidateSpriteCache);
@@ -212,6 +272,7 @@ export class SolarSystemPanel {
 
         const invalidateClassesCache = () => {
             this._celestialClassesCache = null;
+            this._lastCelestialIndex = null;
             this._portraitsCache = null;
             this._planetIconsCache = null;
             this._textureCache.clear();
@@ -222,6 +283,16 @@ export class SolarSystemPanel {
         txtWatcher.onDidCreate(invalidateClassesCache);
         txtWatcher.onDidDelete(invalidateClassesCache);
         this._disposables.push(txtWatcher);
+
+        const invalidateObjectsCache = () => {
+            clearSolarSystemObjectsCache();
+            this._lastObjectIndex = null;
+        };
+        const objWatcher = vscode.workspace.createFileSystemWatcher('**/{megastructures,ambient_objects}/**/*.txt');
+        objWatcher.onDidChange(invalidateObjectsCache);
+        objWatcher.onDidCreate(invalidateObjectsCache);
+        objWatcher.onDidDelete(invalidateObjectsCache);
+        this._disposables.push(objWatcher);
 
         this._panel.webview.html = this._getHtml();
         this._panel.onDidDispose(() => this.dispose(), null, this._disposables);
@@ -275,6 +346,12 @@ export class SolarSystemPanel {
                             const saved = await this._document.save();
                             this._postDocumentState(saved ? 'saved' : 'error');
                         }
+                        break;
+                    case 'requestEnvironments':
+                        await this._sendEnvironments();
+                        break;
+                    case 'requestSystemAssets':
+                        await this._sendSystemAssets(msg.systemIndex, msg.requestId);
                         break;
                 }
             }, null, this._disposables),
@@ -591,12 +668,23 @@ export class SolarSystemPanel {
         }
         const gamePath = this._getGamePath();
         if (gamePath && !searchRoots.includes(gamePath)) searchRoots.push(gamePath);
+        this._searchRoots = searchRoots;
 
         const celestialClasses = await this._collectCelestialClasses(searchRoots);
         const ringWorlds = new Set(celestialClasses.filter(c => c.isRingWorld).map(c => c.name));
 
         const content = document.getText();
         const systems = parseSolarSystemFile(content, ringWorlds);
+        this._lastSystems = systems;
+
+        const [objectIndex, celestialIndex] = await Promise.all([
+            loadSolarSystemObjects(searchRoots, this._scanAbortController.signal),
+            loadCelestialClasses(searchRoots),
+        ]);
+        this._lastObjectIndex = objectIndex;
+        this._lastCelestialIndex = celestialIndex;
+
+        const objectDefs = this._buildObjectDefsPayload(objectIndex, celestialIndex, systems);
 
         const portraits = await this._resolveEnvironmentPortraits(searchRoots, celestialClasses);
         const planetIcons = await this._resolvePlanetIcons(searchRoots, celestialClasses);
@@ -622,6 +710,13 @@ export class SolarSystemPanel {
                 }
             };
             collectKeys(sys.bodies);
+            for (const m of sys.megastructures) {
+                addLoc(m.type);
+                addLoc(m.name);
+            }
+            for (const a of sys.ambientObjects) {
+                addLoc(a.type);
+            }
         }
 
         this._panel.webview.postMessage({
@@ -631,12 +726,399 @@ export class SolarSystemPanel {
             dynamicClasses: celestialClasses,
             portraits,
             planetIcons,
+            objectDefs,
             locDict: neededLoc,
             documentState: {
                 state: document.isDirty ? 'modified' : 'saved',
                 dirty: document.isDirty,
             },
         });
+    }
+
+    /** 仅提取当前文档实际引用到的巨构 / 环境物体 / 星类 / 行星类元数据 */
+    private _buildObjectDefsPayload(
+        objectIndex: SolarSystemObjectIndex,
+        celestialIndex: CelestialClassIndex,
+        systems: SolarSystem[],
+    ): SolarSystemObjectDefsPayload {
+        const megastructures: SolarSystemObjectDefsPayload['megastructures'] = {};
+        const ambientObjects: SolarSystemObjectDefsPayload['ambientObjects'] = {};
+        const starClassWorlds: Record<string, string> = {};
+        const planetClassEntities: SolarSystemObjectDefsPayload['planetClassEntities'] = {};
+
+        for (const info of celestialIndex.starClasses) {
+            if (info.world) starClassWorlds[info.key] = info.world;
+        }
+        for (const info of celestialIndex.planetClasses) {
+            planetClassEntities[info.key] = {
+                entity: info.entity,
+                entityScale: info.entityScale,
+                atmosphereColor: info.atmosphereColor,
+                atmosphereIntensity: info.atmosphereIntensity,
+                atmosphereWidth: info.atmosphereWidth,
+            };
+        }
+
+        for (const sys of systems) {
+            for (const mega of sys.megastructures) {
+                const def = objectIndex.megastructures.get(mega.type);
+                if (def) megastructures[def.key] = def;
+            }
+            for (const amb of sys.ambientObjects) {
+                const def = objectIndex.ambientObjects.get(amb.type);
+                if (def) ambientObjects[def.key] = def;
+            }
+        }
+        return { megastructures, ambientObjects, starClassWorlds, planetClassEntities };
+    }
+
+    /** 复用 worldgfxPresets 加载天空盒与星类光照预设 */
+    private async _sendEnvironments(): Promise<void> {
+        try {
+            if (this._searchRoots.length === 0 && this._document) {
+                const modRoot = this._findModRoot(path.dirname(this._document.uri.fsPath));
+                const roots: string[] = [];
+                if (modRoot) roots.push(modRoot);
+                for (const wf of vscode.workspace.workspaceFolders ?? []) {
+                    if (!roots.includes(wf.uri.fsPath)) roots.push(wf.uri.fsPath);
+                }
+                const gamePath = this._getGamePath();
+                if (gamePath && !roots.includes(gamePath)) roots.push(gamePath);
+                this._searchRoots = roots;
+            }
+            const presets = loadEnvironmentPresets(
+                this._searchRoots,
+                p => this._panel.webview.asWebviewUri(vscode.Uri.file(p)).toString(),
+            );
+            const workerUri = this._panel.webview.asWebviewUri(
+                vscode.Uri.file(path.join(this._webviewRootPath, 'skyboxEnvWorker.js')),
+            ).toString();
+            await this._panel.webview.postMessage({ command: 'environments', presets, workerUri });
+        } catch (error) {
+            SolarSystemPanel._getLog().appendLine(`ERR environments: ${error}`);
+        }
+    }
+
+    private async _buildEntityGraph(): Promise<EntityGraph> {
+        if (this._entityGraphCache) return this._entityGraphCache;
+        const assetFiles: Array<{ path: string; content: string }> = [];
+        const gfxFiles: Array<{ path: string; content: string }> = [];
+        const maxFiles = 1200;
+        const signal = this._scanAbortController.signal;
+
+        for (const root of this._searchRoots) {
+            if (signal.aborted) break;
+            const gfxDir = path.join(root, 'gfx');
+            try { await fs.promises.access(gfxDir); } catch { continue; }
+            const [assets, gfx] = await Promise.all([
+                walkFiles(gfxDir, { ext: '.asset', maxFiles, signal }),
+                walkFiles(gfxDir, { ext: '.gfx', maxFiles, signal }),
+            ]);
+            for (const file of assets) assetFiles.push({ path: file.path, content: file.content });
+            for (const file of gfx) gfxFiles.push({ path: file.path, content: file.content });
+        }
+        const graph = buildEntityGraph(assetFiles, gfxFiles);
+        if (!signal.aborted) this._entityGraphCache = graph;
+        return graph;
+    }
+
+    private _resolveFilePath(relPath: string): string | null {
+        const normalized = relPath.trim().replace(/[\\/]+/g, path.sep).replace(/^[\\/]+/, '');
+        for (const root of this._searchRoots) {
+            const full = path.join(root, normalized);
+            if (fs.existsSync(full)) return full;
+            const ci = resolveCaseInsensitivePath(full);
+            if (ci) return ci;
+        }
+        return null;
+    }
+
+    private _resolveTextureUri(texPath: string, meshFileDir?: string): string | undefined {
+        const normalized = texPath.trim().replace(/[\\/]+/g, path.sep).replace(/^[\\/]+/, '');
+        const extensions = ['.dds', '.png', '.tga'];
+        const tryPath = (base: string): string | undefined => {
+            for (const ext of extensions) {
+                const candidate = base.replace(/\.(dds|png|tga)$/i, ext);
+                const resolved = fs.existsSync(candidate) ? candidate : resolveCaseInsensitivePath(candidate);
+                if (resolved) return this._panel.webview.asWebviewUri(vscode.Uri.file(resolved)).toString();
+            }
+            if (!/\.(dds|png|tga)$/i.test(base)) {
+                const dds = base + '.dds';
+                const resolved = fs.existsSync(dds) ? dds : resolveCaseInsensitivePath(dds);
+                if (resolved) return this._panel.webview.asWebviewUri(vscode.Uri.file(resolved)).toString();
+            }
+            return undefined;
+        };
+        for (const root of this._searchRoots) {
+            const hit = tryPath(path.join(root, normalized));
+            if (hit) return hit;
+        }
+        if (meshFileDir && !texPath.includes('/') && !texPath.includes('\\')) {
+            return tryPath(path.join(meshFileDir, normalized));
+        }
+        return undefined;
+    }
+
+    private _scanMeshDirTextures(meshFileDir: string, textureMap: Record<string, string>, depth = 0): void {
+        if (depth > 3 || Object.keys(textureMap).length >= SolarSystemPanel.MAX_MODEL_TEXTURES) return;
+        try {
+            const entries = fs.readdirSync(meshFileDir, { withFileTypes: true });
+            for (const entry of entries) {
+                if (Object.keys(textureMap).length >= SolarSystemPanel.MAX_MODEL_TEXTURES) break;
+                const full = path.join(meshFileDir, entry.name);
+                if (entry.isDirectory()) {
+                    this._scanMeshDirTextures(full, textureMap, depth + 1);
+                } else if (entry.isFile() && /\.(dds|png|tga)$/i.test(entry.name)) {
+                    const uri = this._panel.webview.asWebviewUri(vscode.Uri.file(full)).toString();
+                    textureMap[entry.name] = uri;
+                    for (const root of this._searchRoots) {
+                        if (full.startsWith(root)) {
+                            textureMap[path.relative(root, full).replace(/\\/g, '/')] = uri;
+                        }
+                    }
+                }
+            }
+        } catch { /* skip inaccessible */ }
+    }
+
+    private async _buildSharedTextureMap(textureMap: Record<string, string>): Promise<void> {
+        let count = Object.keys(textureMap).length;
+        const claimed = claimedTextureKeys(textureMap);
+        for (const root of this._searchRoots) {
+            if (count >= SolarSystemPanel.MAX_MODEL_TEXTURES) break;
+            const modelsDir = path.join(root, 'gfx', 'models');
+            try { await fs.promises.access(modelsDir); } catch { continue; }
+            const basenames = new Map<string, TextureBasenameBinding>();
+            const walk = async (dir: string, depth: number): Promise<void> => {
+                if (depth > 5 || count >= SolarSystemPanel.MAX_MODEL_TEXTURES) return;
+                let entries: fs.Dirent[];
+                try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
+                entries.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+                for (const entry of entries) {
+                    if (count >= SolarSystemPanel.MAX_MODEL_TEXTURES) break;
+                    const full = path.join(dir, entry.name);
+                    if (entry.isDirectory()) {
+                        await walk(full, depth + 1);
+                    } else if (/\.(dds|png|tga)$/i.test(entry.name)) {
+                        const rel = path.relative(root, full).replace(/\\/g, '/');
+                        const uri = this._panel.webview.asWebviewUri(vscode.Uri.file(full)).toString();
+                        textureMap[rel] = uri;
+                        recordTextureBasename(basenames, entry.name, uri);
+                        count++;
+                    }
+                }
+            };
+            await walk(modelsDir, 0);
+            mergeTextureBasenames(textureMap, basenames, claimed);
+        }
+    }
+
+    private async _readMeshBase64Bounded(
+        meshFilePath: string,
+        budget: { usedBytes: number; truncated: boolean },
+    ): Promise<string | undefined> {
+        const cached = this._meshBase64Cache.get(meshFilePath);
+        if (cached !== undefined) return cached ?? undefined;
+        try {
+            const stat = await fs.promises.stat(meshFilePath);
+            if (stat.size > SolarSystemPanel.MAX_SINGLE_MESH_BYTES) {
+                budget.truncated = true;
+                this._meshBase64Cache.set(meshFilePath, null);
+                return undefined;
+            }
+            if (budget.usedBytes + stat.size > SolarSystemPanel.MAX_SYSTEM_MESH_BYTES) {
+                budget.truncated = true;
+                return undefined;
+            }
+            const buf = await fs.promises.readFile(meshFilePath);
+            budget.usedBytes += buf.byteLength;
+            const b64 = buf.toString('base64');
+            this._meshBase64Cache.set(meshFilePath, b64);
+            return b64;
+        } catch {
+            this._meshBase64Cache.set(meshFilePath, null);
+            return undefined;
+        }
+    }
+
+    private async _serializeEntity(
+        entity: EntityDefinition,
+        graph: EntityGraph,
+        sharedTextureMap: Record<string, string>,
+        budget: { usedBytes: number; truncated: boolean },
+        depth: number,
+        visited: Set<string>,
+    ): Promise<Omit<SolarEntityAssetPayload, 'planetClass'>> {
+        const resolvedMeshSettings: SolarResolvedMeshSetting[] = [];
+        const textureMap: Record<string, string> = { ...sharedTextureMap };
+        let meshBase64: string | undefined;
+        let meshScale: number | undefined;
+        let meshFileDir: string | undefined;
+
+        if (entity.pdxmesh) {
+            const meshDef = graph.meshes.get(entity.pdxmesh);
+            if (meshDef) {
+                meshScale = meshDef.scale;
+                const meshFilePath = this._resolveFilePath(meshDef.file);
+                if (meshFilePath) {
+                    meshFileDir = path.dirname(meshFilePath);
+                    meshBase64 = await this._readMeshBase64Bounded(meshFilePath, budget);
+                    this._scanMeshDirTextures(meshFileDir, textureMap);
+                }
+                const msMap = new Map<string, SolarResolvedMeshSetting>();
+                for (const ms of meshDef.meshSettings) {
+                    const name = ms.name || '__unnamed';
+                    const idx = ms.index ?? 0;
+                    msMap.set(`${name}@${idx}`, {
+                        name,
+                        index: idx,
+                        diffuse: ms.textureDiffuse ? this._resolveTextureUri(ms.textureDiffuse, meshFileDir) : undefined,
+                        normal: ms.textureNormal ? this._resolveTextureUri(ms.textureNormal, meshFileDir) : undefined,
+                        specular: ms.textureSpecular ? this._resolveTextureUri(ms.textureSpecular, meshFileDir) : undefined,
+                        shader: ms.shader,
+                    });
+                }
+                for (const ms of entity.meshSettings) {
+                    const name = ms.name || '__unnamed';
+                    const idx = ms.index ?? 0;
+                    const key = `${name}@${idx}`;
+                    const existing = msMap.get(key) ?? { name, index: idx };
+                    if (ms.textureDiffuse) existing.diffuse = this._resolveTextureUri(ms.textureDiffuse, meshFileDir);
+                    if (ms.textureNormal) existing.normal = this._resolveTextureUri(ms.textureNormal, meshFileDir);
+                    if (ms.textureSpecular) existing.specular = this._resolveTextureUri(ms.textureSpecular, meshFileDir);
+                    if (ms.shader) existing.shader = ms.shader;
+                    msMap.set(key, existing);
+                }
+                resolvedMeshSettings.push(...msMap.values());
+            }
+        }
+
+        const attachData: SolarEntityAttachData[] = [];
+        if (depth < SolarSystemPanel.MAX_MODEL_ATTACH_DEPTH && entity.attaches.length > 0 && !visited.has(entity.name)) {
+            const nextVisited = new Set(visited);
+            nextVisited.add(entity.name);
+            for (const attach of entity.attaches) {
+                const child = graph.entities.get(attach.entityName);
+                if (!child || nextVisited.has(child.name)) continue;
+                const serialized = await this._serializeEntity(child, graph, textureMap, budget, depth + 1, nextVisited);
+                attachData.push({
+                    locatorName: attach.locatorName,
+                    entityName: attach.entityName,
+                    meshBase64: serialized.meshBase64,
+                    resolvedMeshSettings: serialized.resolvedMeshSettings,
+                    textureMap: serialized.textureMap,
+                    scale: serialized.scale,
+                    meshScale: serialized.meshScale,
+                    locators: serialized.locators,
+                    attachData: serialized.attachData,
+                    gameData: serialized.gameData,
+                });
+            }
+        }
+
+        return {
+            name: entity.name,
+            pdxmesh: entity.pdxmesh,
+            meshBase64,
+            scale: entity.scale,
+            meshScale,
+            resolvedMeshSettings,
+            textureMap,
+            locators: entity.locators.map(l => ({
+                name: l.name,
+                position: l.position,
+                rotation: l.rotation,
+                scale: l.scale,
+            })),
+            attachData: attachData.length > 0 ? attachData : undefined,
+            gameData: entity.gameData ? {
+                bloomFactor: entity.gameData.bloomFactor,
+                uvAnimationSpeed: entity.gameData.uvAnimationSpeed,
+                uvAnimationDirection: entity.gameData.uvAnimationDirection,
+                dissolveOnDeath: entity.gameData.dissolveOnDeath,
+            } : null,
+        };
+    }
+
+    /** 按需加载当前星系引用的天体、巨构、环境物体真实 3D 模型资产 */
+    private async _sendSystemAssets(systemIndex: number, requestId: number): Promise<void> {
+        this._activeAssetRequestId = requestId;
+        const sys = this._lastSystems[systemIndex];
+        if (!sys) return;
+
+        try {
+            const graph = await this._buildEntityGraph();
+            if (requestId !== this._activeAssetRequestId || this._scanAbortController.signal.aborted) return;
+
+            const objectIndex = this._lastObjectIndex ?? await loadSolarSystemObjects(this._searchRoots, this._scanAbortController.signal);
+            const celestialIndex = this._lastCelestialIndex ?? await loadCelestialClasses(this._searchRoots);
+            const planetByKey = new Map(celestialIndex.planetClasses.map(p => [p.key, p]));
+
+            const needed = new Set<string>();
+            const entityToPlanetClass = new Map<string, (typeof celestialIndex.planetClasses)[number]>();
+            const collectBodyEntities = (bodies: CelestialBody[]) => {
+                for (const body of bodies) {
+                    const pcInfo = body.planetClass ? planetByKey.get(body.planetClass) : undefined;
+                    const ent = body.entity || pcInfo?.entity;
+                    if (ent) {
+                        needed.add(ent);
+                        if (pcInfo && !entityToPlanetClass.has(ent)) entityToPlanetClass.set(ent, pcInfo);
+                    }
+                    collectBodyEntities(body.moons);
+                    collectBodyEntities(body.subPlanets);
+                }
+            };
+            collectBodyEntities(sys.bodies);
+            for (const mega of sys.megastructures) {
+                const def = objectIndex.megastructures.get(mega.type);
+                const ent = def?.entity || def?.constructionEntity;
+                if (ent) needed.add(ent);
+            }
+            for (const amb of sys.ambientObjects) {
+                const def = objectIndex.ambientObjects.get(amb.type);
+                if (def?.entity) needed.add(def.entity);
+            }
+
+            const sharedTextureMap: Record<string, string> = {};
+            await this._buildSharedTextureMap(sharedTextureMap);
+
+            const assets: Record<string, SolarEntityAssetPayload> = {};
+            const missingEntities: string[] = [];
+            const budget = { usedBytes: 0, truncated: false };
+
+            for (const entityName of needed) {
+                if (requestId !== this._activeAssetRequestId || this._scanAbortController.signal.aborted) return;
+                const entity = graph.entities.get(entityName);
+                if (!entity) {
+                    missingEntities.push(entityName);
+                    continue;
+                }
+                const base = await this._serializeEntity(entity, graph, sharedTextureMap, budget, 0, new Set());
+                const pc = entityToPlanetClass.get(entityName);
+                assets[entityName] = {
+                    ...base,
+                    planetClass: pc ? {
+                        key: pc.key,
+                        entityScale: pc.entityScale,
+                        atmosphereColor: pc.atmosphereColor,
+                        atmosphereIntensity: pc.atmosphereIntensity,
+                        atmosphereWidth: pc.atmosphereWidth,
+                    } : undefined,
+                };
+            }
+
+            const msg: SolarSystemAssetsMessage = {
+                command: 'systemAssets',
+                requestId,
+                systemIndex,
+                assets,
+                missingEntities,
+                budgetTruncated: budget.truncated,
+            };
+            await this._panel.webview.postMessage(msg);
+        } catch (error) {
+            SolarSystemPanel._getLog().appendLine(`ERR systemAssets(${systemIndex}): ${error}`);
+        }
     }
 
     private async _getLocDict(searchRoots: string[]) {
@@ -710,6 +1192,9 @@ export class SolarSystemPanel {
         SolarSystemPanel.currentPanel = undefined;
         this._scanAbortController.abort();
         this._document = undefined;
+        this._entityGraphCache = null;
+        this._meshBase64Cache.clear();
+        this._lastSystems = [];
         this._panel.dispose();
         while (this._disposables.length) {
             const d = this._disposables.pop();
@@ -1603,7 +2088,7 @@ export class SolarSystemPanel {
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${this._panel.webview.cspSource} data: https: blob:; script-src 'nonce-${nonce}'; style-src ${this._panel.webview.cspSource} 'unsafe-inline';" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${this._panel.webview.cspSource} data: https: blob:; script-src 'nonce-${nonce}'; style-src ${this._panel.webview.cspSource} 'unsafe-inline'; connect-src ${this._panel.webview.cspSource}; worker-src blob:;" />
     <link href="${styleUri}" rel="stylesheet" />
     <title>${title}</title>
 </head>
@@ -1618,7 +2103,8 @@ export class SolarSystemPanel {
             <select id="system-select" title="${panelText('Select system', '选择星系')}"></select>
         </label>
         <div id="mode-switch" class="segmented-control" role="group" aria-label="${panelText('Workspace mode', '工作模式')}">
-            <button id="btn-preview" class="active" type="button" aria-pressed="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"></path><circle cx="12" cy="12" r="3"></circle></svg><span>${panelText('Preview', '预览')}</span></button>
+            <button id="btn-view-3d" class="active" type="button" aria-pressed="true" title="${panelText('In-game 3D preview', '游戏内 3D 预览')}"><span>3D</span></button>
+            <button id="btn-preview" type="button" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"></path><circle cx="12" cy="12" r="3"></circle></svg><span>${panelText('2D', '2D')}</span></button>
             <button id="btn-edit" type="button" aria-pressed="false" title="${panelText('Edit mode (E)', '编辑模式 (E)')}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"></path><path d="m15 5 4 4"></path></svg><span>${panelText('Edit', '编辑')}</span></button>
         </div>
         <div id="document-actions" role="toolbar" aria-label="${panelText('Document actions', '文档操作')}">
@@ -1635,6 +2121,9 @@ export class SolarSystemPanel {
     <div id="main-layout">
         <section id="viewport" tabindex="0" aria-label="${panelText('Interactive solar system canvas', '交互式星系画布')}">
             <canvas id="solar-canvas" role="img" aria-label="${panelText('Solar system orbital visualization', '星系轨道可视化')}"></canvas>
+            <div id="solar-3d-host" aria-label="${panelText('3D solar system viewport', '3D 星系视口')}"></div>
+            <div id="solar-3d-labels" aria-hidden="true"></div>
+            <div id="solar-3d-status" class="floating-card hidden" role="status" aria-live="polite"></div>
             <div id="view-toolbar" class="floating-card" role="toolbar" aria-label="${panelText('View controls', '视图控制')}">
                 <div class="toolbar-group zoom-group">
                     <button id="btn-zoom-out" class="icon-button" type="button" title="${panelText('Zoom out', '缩小')}" aria-label="${panelText('Zoom out', '缩小')}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14"></path></svg></button>
@@ -1649,7 +2138,11 @@ export class SolarSystemPanel {
                 <span class="toolbar-divider" aria-hidden="true"></span>
                 <button id="btn-labels" class="toggle-button active" type="button" aria-pressed="true" title="${panelText('Toggle labels (L)', '切换标签 (L)')}">${panelText('Labels', '标签')}</button>
                 <button id="btn-orbits" class="toggle-button active" type="button" aria-pressed="true" title="${panelText('Toggle orbit lines (O)', '切换轨道线 (O)')}">${panelText('Orbits', '轨道')}</button>
+                <button id="btn-megas" class="toggle-button active" type="button" aria-pressed="true" title="${panelText('Toggle megastructures', '切换巨型结构')}">${panelText('Megastructures', '巨构')}</button>
+                <button id="btn-ambients" class="toggle-button active" type="button" aria-pressed="true" title="${panelText('Toggle ambient objects', '切换环境物体')}">${panelText('Ambients', '环境物体')}</button>
+                <button id="btn-boundaries" class="toggle-button active" type="button" aria-pressed="true" title="${panelText('Toggle system boundary rings', '切换边界圈')}">${panelText('Bounds', '边界')}</button>
                 <button id="btn-scale-mode" class="toggle-button active" type="button" aria-pressed="true" title="${panelText('Toggle readable / true scale', '切换可读比例 / 真实比例')}">${panelText('Readable scale', '可读比例')}</button>
+                <span id="env-ui-slot"></span>
             </div>
             <div id="interaction-hint" class="floating-card" role="note">
                 <span>${panelText('Drag empty space to rotate', '拖动空白处旋转')}</span>

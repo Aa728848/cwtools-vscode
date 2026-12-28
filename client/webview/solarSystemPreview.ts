@@ -6,17 +6,29 @@
 const vscode = acquireVsCodeApi();
 import { svgIcon } from './svgIcons';
 import { escapeHtml } from './webviewDom';
+import { SolarSystem3DView, type Solar3DSelection } from './solarSystem3D';
+import { EnvironmentUi, type EnvironmentUiState } from './environmentUi';
+import type { EnvironmentsMessage } from './environmentTypes';
+import type {
+    SolarEntityAssetPayload,
+    SolarSystemAssetsMessage,
+    SolarSystemObjectDefsPayload,
+} from '../shared/solarSystemSceneProtocol';
 const locale = (document.documentElement.lang || navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-cn' : 'en';
 const isZh = locale === 'zh-cn';
 function tr(en: string, zh: string): string {
     return isZh ? zh : en;
 }
 
-type WorkspaceMode = 'preview' | 'edit';
+type WorkspaceMode = '3d' | 'preview' | 'edit';
 
 interface PersistedViewState {
+    workspaceMode?: WorkspaceMode;
     showLabels?: boolean;
     showOrbits?: boolean;
+    showMegastructures?: boolean;
+    showAmbients?: boolean;
+    showBoundaries?: boolean;
     scaleMode?: 'readable' | 'true';
     inspectorCollapsed?: boolean;
     inspectorWidth?: number;
@@ -37,6 +49,43 @@ interface AsteroidBelt {
     beltType: string;
     radius: number;
     line: number;
+    fromEffect?: boolean;
+}
+
+interface SystemMegastructure {
+    type: string;
+    name?: string;
+    planetRef?: string;
+    coordsFromRef?: string;
+    graphicalCulture?: string;
+    orbitDistance: ValueOrRange;
+    orbitAngle: ValueOrRange;
+    randomPos: boolean;
+    line: number;
+    endLine: number;
+    resolvedX: number;
+    resolvedY: number;
+    resolvedAngleDeg: number;
+    positionSource: string;
+}
+
+interface SystemAmbientObject {
+    type: string;
+    locationRef?: string;
+    entityOffset?: ValueOrRange;
+    entityOffsetAngle?: ValueOrRange;
+    entityOffsetHeight?: ValueOrRange;
+    scale?: number;
+    scriptedScale?: string;
+    repeatCount: number;
+    line: number;
+    endLine: number;
+    resolvedX: number;
+    resolvedY: number;
+    resolvedZ: number;
+    resolvedAngleDeg: number;
+    instances: Array<{ x: number; y: number; z: number; angleDeg: number }>;
+    positionSource: string;
 }
 
 interface RingSegment {
@@ -63,6 +112,7 @@ interface CelestialBody {
     bodyType: 'star' | 'planet' | 'moon';
     name?: string;
     planetClass: string;
+    entity?: string;
     orbitDistance: ValueOrRange;
     orbitAngle: ValueOrRange;
     size: ValueOrRange;
@@ -73,6 +123,7 @@ interface CelestialBody {
     moons: CelestialBody[];
     subPlanets: CelestialBody[];
     flags: string[];
+    savedEventTargets?: string[];
     line: number;
     endLine: number;
     changeOrbit: number;
@@ -81,6 +132,7 @@ interface CelestialBody {
     resolvedOrbitAngle: number;
     resolvedSize: number;
     resolvedCount: number;
+    extraInstances?: Array<{ orbitRadius: number; orbitAngle: number }>;
     isRingSegment?: boolean;
     ringGroup?: RingGroup;
     ringSegmentHidden?: boolean;
@@ -91,10 +143,19 @@ interface SolarSystem {
     key: string;
     displayName?: string;
     starClass: string;
+    entity?: string;
     flags: string[];
     usage?: string;
+    maxInstances?: number;
+    spawnOdds?: number;
+    preventAnomalies?: boolean;
+    innerRadius: number;
+    outerRadius: number;
+    warningRadius: number;
     asteroidBelts: AsteroidBelt[];
     bodies: CelestialBody[];
+    megastructures: SystemMegastructure[];
+    ambientObjects: SystemAmbientObject[];
     line: number;
     endLine: number;
 }
@@ -218,6 +279,10 @@ let canvasW = 0, canvasH = 0;
 // Display toggles
 let showLabels = persistedViewState.showLabels ?? true;
 let showOrbits = persistedViewState.showOrbits ?? true;
+let showMegastructures = persistedViewState.showMegastructures ?? true;
+let showAmbients = persistedViewState.showAmbients ?? true;
+let showBoundaries = persistedViewState.showBoundaries ?? true;
+let workspaceMode: WorkspaceMode = persistedViewState.workspaceMode ?? '3d';
 let editMode = false;
 let scaleMode: 'readable' | 'true' = persistedViewState.scaleMode ?? 'readable';
 const BODY_DISPLAY_SIZE_SCALE = 0.6;
@@ -243,17 +308,29 @@ interface PlanetIconResource {
 let allSystems: SolarSystem[] = [];
 let currentSystemIndex = 0;
 let selectedBody: CelestialBody | null = null;
+let selectedMega: SystemMegastructure | null = null;
+let selectedAmbient: SystemAmbientObject | null = null;
 let hoveredBody: CelestialBody | null = null;
 let dynamicClasses: CelestialClass[] = [];
 let portraits: Record<string, string[]> = {};
 let planetIcons: Record<string, PlanetIconResource> = {};
 let locDict: Record<string, string> = {};
+let objectDefs: SolarSystemObjectDefsPayload | null = null;
+let currentAssets: Record<string, SolarEntityAssetPayload> = {};
+let assetRequestId = 0;
+let solar3d: SolarSystem3DView | null = null;
+let envUi: EnvironmentUi | null = null;
+let webglUnavailable = false;
 
 function persistViewState(): void {
     const sidePanel = document.getElementById('side-panel');
     vscode.setState({
+        workspaceMode,
         showLabels,
         showOrbits,
+        showMegastructures,
+        showAmbients,
+        showBoundaries,
         scaleMode,
         inspectorCollapsed: document.body.classList.contains('inspector-collapsed'),
         inspectorWidth: sidePanel?.getBoundingClientRect().width,
@@ -357,24 +434,138 @@ function updateCommandState(): void {
 
     const selectionTitle = document.getElementById('selection-title');
     if (selectionTitle) {
-        selectionTitle.textContent = selectedBody
-            ? getBodyTitle(selectedBody)
-            : tr('System overview', '星系概览');
+        if (selectedBody) selectionTitle.textContent = getBodyTitle(selectedBody);
+        else if (selectedMega) selectionTitle.textContent = getLoc(selectedMega.name || selectedMega.type, selectedMega.name || selectedMega.type);
+        else if (selectedAmbient) selectionTitle.textContent = getLoc(selectedAmbient.type, selectedAmbient.type);
+        else selectionTitle.textContent = tr('System overview', '星系概览');
     }
 }
 
+function setStatusBadge3D(text: string | null): void {
+    const badge = document.getElementById('solar-3d-status');
+    if (!badge) return;
+    if (!text) {
+        badge.classList.add('hidden');
+        badge.textContent = '';
+    } else {
+        badge.textContent = text;
+        badge.classList.remove('hidden');
+    }
+}
+
+function ensure3DView(): SolarSystem3DView | null {
+    if (webglUnavailable) return null;
+    if (!solar3d) {
+        const host = document.getElementById('solar-3d-host');
+        const labelLayer = document.getElementById('solar-3d-labels');
+        if (!host || !labelLayer) return null;
+        solar3d = new SolarSystem3DView({
+            host,
+            labelLayer,
+            onSelect: (sel: Solar3DSelection) => {
+                const sys = allSystems[currentSystemIndex];
+                if (!sel || !sys) {
+                    selectedBody = null;
+                    selectedMega = null;
+                    selectedAmbient = null;
+                    updateInfoPanel();
+                    updatePropertiesPanel();
+                    updateCommandState();
+                    return;
+                }
+                if (sel.kind === 'body') {
+                    const body = findBodyByLine(sys.bodies, sel.line);
+                    if (body) selectBody(body, { center: false, openProperties: false });
+                } else if (sel.kind === 'megastructure') {
+                    const mega = sys.megastructures.find(m => m.line === sel.line) ?? null;
+                    if (mega) selectSpecial({ kind: 'megastructure', mega });
+                } else if (sel.kind === 'ambient') {
+                    const amb = sys.ambientObjects.find(a => a.line === sel.line) ?? null;
+                    if (amb) selectSpecial({ kind: 'ambient', amb });
+                }
+            },
+            onDoubleClick: (sel: Solar3DSelection) => {
+                if (sel) vscode.postMessage({ command: 'goToLine', line: sel.line });
+            },
+            onFallbackTo2D: (reason: string) => {
+                webglUnavailable = true;
+                setStatusBadge3D(tr(`3D unavailable (${reason}), switched to 2D`, `3D 不可用（${reason}），已切换至 2D`));
+                setWorkspaceMode('preview');
+            },
+            onStatus: (text: string) => {
+                if (workspaceMode === '3d') setStatusBadge3D(text);
+            },
+            getColor: (planetClass, bodyType, starClass) => {
+                if (bodyType === 'star') return getStarColor(starClass).fill;
+                if (planetClass && (planetClass.includes('_star') || planetClass === 'star')) {
+                    return (PLANET_COLORS[planetClass] ?? { fill: '#FFD800' }).fill;
+                }
+                return getPlanetColor(planetClass).fill;
+            },
+            getLabel: (item) => getLoc(item.name || item.key, item.name || item.key),
+        });
+        if (!solar3d.init()) {
+            solar3d = null;
+            return null;
+        }
+        solar3d.setDisplayFlags({
+            showLabels,
+            showOrbits,
+            showMegastructures,
+            showAmbients,
+            showBoundaries,
+            readableScale: scaleMode === 'readable',
+        });
+    }
+    return solar3d;
+}
+
+function requestCurrentSystemAssets(): void {
+    const sys = allSystems[currentSystemIndex];
+    if (!sys) return;
+    assetRequestId++;
+    vscode.postMessage({
+        command: 'requestSystemAssets',
+        systemIndex: currentSystemIndex,
+        requestId: assetRequestId,
+    });
+}
+
 function setWorkspaceMode(mode: WorkspaceMode): void {
+    if (mode === '3d' && webglUnavailable) mode = 'preview';
+    workspaceMode = mode;
     editMode = mode === 'edit';
+    const is3D = mode === '3d';
     document.body.classList.toggle('is-edit-mode', editMode);
+    document.body.classList.toggle('is-3d-mode', is3D);
+
+    const btn3d = document.getElementById('btn-view-3d');
     const previewButton = document.getElementById('btn-preview');
     const editButton = document.getElementById('btn-edit');
-    previewButton?.classList.toggle('active', !editMode);
+    btn3d?.classList.toggle('active', is3D);
+    previewButton?.classList.toggle('active', mode === 'preview');
     editButton?.classList.toggle('active', editMode);
-    previewButton?.setAttribute('aria-pressed', String(!editMode));
+    btn3d?.setAttribute('aria-pressed', String(is3D));
+    previewButton?.setAttribute('aria-pressed', String(mode === 'preview'));
     editButton?.setAttribute('aria-pressed', String(editMode));
 
     const canvas = document.getElementById('solar-canvas') as HTMLCanvasElement | null;
-    if (canvas) canvas.style.cursor = editMode ? 'crosshair' : 'grab';
+    if (canvas) {
+        canvas.style.display = is3D ? 'none' : 'block';
+        canvas.style.cursor = editMode ? 'crosshair' : 'grab';
+    }
+    if (is3D) {
+        const view = ensure3DView();
+        if (view) {
+            view.setActive(true);
+            view.setSystem(allSystems[currentSystemIndex] ?? null, objectDefs, currentAssets, true);
+        }
+    } else {
+        solar3d?.setActive(false);
+        if (!webglUnavailable) setStatusBadge3D(null);
+        resizeCanvas();
+    }
+    persistViewState();
     updatePropertiesPanel();
     updateCommandState();
     scheduleRender();
@@ -448,12 +639,12 @@ function project(worldX: number, worldY: number, worldZ: number): { x: number; y
     return { x: screenX, y: screenY, scale: view.scale * scale };
 }
 
-/** Convert orbital coordinates to world XY (orbit plane is XY, Z=0) */
+/** 对齐 4.6 引擎极坐标公式（FUN_01cfd040 / CSpawnMegaStructureEffect）：(-cos, -sin) */
 function orbitalToWorld(orbitRadius: number, angleDeg: number): { x: number; y: number; z: number } {
     const rad = (angleDeg * Math.PI) / 180;
     return {
-        x: Math.cos(rad) * orbitRadius,
-        y: Math.sin(rad) * orbitRadius,
+        x: -Math.cos(rad) * orbitRadius,
+        y: -Math.sin(rad) * orbitRadius,
         z: 0,
     };
 }
@@ -527,9 +718,9 @@ function render() {
     renderedBodies = [];
     starPulse = 1.0; // no animation, constant glow
 
-    // System radius limit indicator (edit mode)
-    if (editMode) {
-        drawSystemBoundary(ctx);
+    // System radius limit / inner / outer / warning rings
+    if (editMode || showBoundaries) {
+        drawSystemBoundary(ctx, system);
     }
 
     // Draw asteroid belts
@@ -538,6 +729,53 @@ function render() {
     // Draw bodies
     for (const body of system.bodies) {
         drawBody(ctx, body, 0, 0, system.starClass);
+    }
+
+    // Draw megastructures (2D overlay markers)
+    if (showMegastructures) {
+        for (const mega of system.megastructures) {
+            const p = project(orbitToRenderRadius(mega.resolvedX), orbitToRenderRadius(mega.resolvedY), 0);
+            const selected = selectedMega?.line === mega.line;
+            ctx.save();
+            ctx.translate(p.x, p.y);
+            ctx.rotate(Math.PI / 4);
+            const s = selected ? 7 : 5;
+            ctx.fillStyle = selected ? '#ffd54f' : '#ffb74d';
+            ctx.strokeStyle = '#332000';
+            ctx.lineWidth = 1;
+            ctx.fillRect(-s, -s, s * 2, s * 2);
+            ctx.strokeRect(-s, -s, s * 2, s * 2);
+            ctx.restore();
+            if (showLabels) {
+                ctx.save();
+                ctx.font = '10px "Segoe UI", sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillStyle = '#ffcc80';
+                ctx.fillText(`◆ ${getLoc(mega.name || mega.type, mega.name || mega.type)}`, p.x, p.y - 9);
+                ctx.restore();
+            }
+        }
+    }
+
+    // Draw ambient objects (2D overlay markers)
+    if (showAmbients) {
+        for (const amb of system.ambientObjects) {
+            const selected = selectedAmbient?.line === amb.line;
+            ctx.save();
+            ctx.strokeStyle = selected ? '#a7ffeb' : '#80cbc4';
+            ctx.lineWidth = selected ? 2 : 1.2;
+            for (const inst of amb.instances) {
+                const p = project(orbitToRenderRadius(inst.x), orbitToRenderRadius(inst.y), 0);
+                ctx.beginPath();
+                ctx.moveTo(p.x, p.y - 4);
+                ctx.lineTo(p.x + 4, p.y);
+                ctx.lineTo(p.x, p.y + 4);
+                ctx.lineTo(p.x - 4, p.y);
+                ctx.closePath();
+                ctx.stroke();
+            }
+            ctx.restore();
+        }
     }
 
     // Draw selection highlight
@@ -625,28 +863,40 @@ function drawAsteroidBelt(ctx: CanvasRenderingContext2D, belt: AsteroidBelt, bel
     ctx.restore();
 }
 
-/** Dashed circle marking the Stellaris system radius limit (edit mode only) */
-function drawSystemBoundary(ctx: CanvasRenderingContext2D) {
-    const renderR = orbitToRenderRadius(MAX_ORBIT_DISTANCE);
+/** Dashed circles marking engine inner/outer radii, orbit limit (500), and warning line (600) */
+function drawSystemBoundary(ctx: CanvasRenderingContext2D, system: SolarSystem) {
+    const rings: Array<{ r: number; color: string; label: string }> = [
+        { r: MAX_ORBIT_DISTANCE, color: 'rgba(255, 96, 96, 0.45)', label: tr(`Orbit limit ${MAX_ORBIT_DISTANCE}`, `轨道上限 ${MAX_ORBIT_DISTANCE}`) },
+    ];
+    if (showBoundaries) {
+        rings.push(
+            { r: system.innerRadius, color: 'rgba(79, 195, 247, 0.35)', label: tr(`Inner ${Math.round(system.innerRadius)}`, `内半径 ${Math.round(system.innerRadius)}`) },
+            { r: system.outerRadius, color: 'rgba(255, 183, 77, 0.3)', label: tr(`Outer ${Math.round(system.outerRadius)}`, `外半径 ${Math.round(system.outerRadius)}`) },
+            { r: system.warningRadius, color: 'rgba(198, 40, 40, 0.28)', label: tr(`Warn ${system.warningRadius}`, `警告 ${system.warningRadius}`) },
+        );
+    }
     const steps = 160;
     ctx.save();
-    ctx.strokeStyle = 'rgba(255, 96, 96, 0.45)';
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.25;
     ctx.setLineDash([6, 8]);
-    ctx.beginPath();
-    for (let i = 0; i <= steps; i++) {
-        const angle = (i / steps) * Math.PI * 2;
-        const p = project(Math.cos(angle) * renderR, Math.sin(angle) * renderR, 0);
-        if (i === 0) ctx.moveTo(p.x, p.y);
-        else ctx.lineTo(p.x, p.y);
-    }
-    ctx.closePath();
-    ctx.stroke();
-    ctx.setLineDash([]);
-    const labelPos = project(Math.cos(Math.PI / 4) * renderR, Math.sin(Math.PI / 4) * renderR, 0);
-    ctx.fillStyle = 'rgba(255, 96, 96, 0.7)';
     ctx.font = '10px sans-serif';
-    ctx.fillText(tr(`Orbit limit ${MAX_ORBIT_DISTANCE}`, `轨道上限 ${MAX_ORBIT_DISTANCE}`), labelPos.x + 6, labelPos.y - 4);
+    for (const ring of rings) {
+        const renderR = orbitToRenderRadius(ring.r);
+        ctx.strokeStyle = ring.color;
+        ctx.beginPath();
+        for (let i = 0; i <= steps; i++) {
+            const angle = (i / steps) * Math.PI * 2;
+            const p = project(Math.cos(angle) * renderR, Math.sin(angle) * renderR, 0);
+            if (i === 0) ctx.moveTo(p.x, p.y);
+            else ctx.lineTo(p.x, p.y);
+        }
+        ctx.closePath();
+        ctx.stroke();
+        const labelPos = project(Math.cos(Math.PI / 4) * renderR, Math.sin(Math.PI / 4) * renderR, 0);
+        ctx.fillStyle = ring.color;
+        ctx.fillText(ring.label, labelPos.x + 6, labelPos.y - 4);
+    }
+    ctx.setLineDash([]);
     ctx.restore();
 }
 
@@ -728,12 +978,12 @@ function drawRingWorld(
         ctx.save();
         ctx.beginPath();
 
-        // Outer edge (forward)
+        // Outer edge (forward) — 对齐 4.6 (-cos, -sin) 极坐标
         for (let s = 0; s <= steps; s++) {
             const t = s / steps;
             const angle = startRad + (endRad - startRad) * t;
-            const wx = parentWorldX + Math.cos(angle) * outerR;
-            const wy = parentWorldY + Math.sin(angle) * outerR;
+            const wx = parentWorldX - Math.cos(angle) * outerR;
+            const wy = parentWorldY - Math.sin(angle) * outerR;
             const p = project(wx, wy, 0);
             if (s === 0) ctx.moveTo(p.x, p.y);
             else ctx.lineTo(p.x, p.y);
@@ -743,8 +993,8 @@ function drawRingWorld(
         for (let s = steps; s >= 0; s--) {
             const t = s / steps;
             const angle = startRad + (endRad - startRad) * t;
-            const wx = parentWorldX + Math.cos(angle) * innerR;
-            const wy = parentWorldY + Math.sin(angle) * innerR;
+            const wx = parentWorldX - Math.cos(angle) * innerR;
+            const wy = parentWorldY - Math.sin(angle) * innerR;
             const p = project(wx, wy, 0);
             ctx.lineTo(p.x, p.y);
         }
@@ -767,8 +1017,8 @@ function drawRingWorld(
 
         // Store for hit testing: use midpoint of arc
         const midAngle = (startRad + endRad) / 2;
-        const midWx = parentWorldX + Math.cos(midAngle) * orbitR;
-        const midWy = parentWorldY + Math.sin(midAngle) * orbitR;
+        const midWx = parentWorldX - Math.cos(midAngle) * orbitR;
+        const midWy = parentWorldY - Math.sin(midAngle) * orbitR;
         const midP = project(midWx, midWy, 0);
         const system = allSystems[currentSystemIndex];
         // Search recursively through all bodies, moons, and sub-planets
@@ -789,8 +1039,8 @@ function drawRingWorld(
     if (showLabels) {
         const coverage = ringGroup.totalAngle * Math.min(1, arcScale);
         const labelAngle = ringGroup.segments[0]!.startAngle * Math.PI / 180;
-        const labelWx = parentWorldX + Math.cos(labelAngle) * (orbitR + bandWidth);
-        const labelWy = parentWorldY + Math.sin(labelAngle) * (orbitR + bandWidth);
+        const labelWx = parentWorldX - Math.cos(labelAngle) * (orbitR + bandWidth);
+        const labelWy = parentWorldY - Math.sin(labelAngle) * (orbitR + bandWidth);
         const lp = project(labelWx, labelWy, 0);
         const fontSize = Math.max(9, Math.min(13, 10 * lp.scale));
         ctx.save();
@@ -971,19 +1221,15 @@ function drawBody(
         ctx.restore();
     }
 
-    // Render the count (ghost copies for count > 1)
+    // Render extra instances resolved from count > 1 (aligned with 4.6 FUN_01859610)
     const count = body.resolvedCount;
-    if (count > 1 && body.orbitAngle.type !== 'fixed') {
-        // Draw ghost copies
+    if (body.extraInstances && body.extraInstances.length > 0) {
         ctx.save();
-        ctx.globalAlpha = 0.2;
-        for (let i = 1; i < Math.min(count, 6); i++) {
-            const ghostAngle = angleDeg + (360 / count) * i;
-            const gWorld = orbitalToWorld(orbitR, ghostAngle);
-            const gx = parentWorldX + gWorld.x;
-            const gy = parentWorldY + gWorld.y;
-            const gp = project(gx, gy, 0);
-            const gr = baseSize * scale * 0.8;
+        ctx.globalAlpha = 0.45;
+        for (const extra of body.extraInstances) {
+            const gWorld = orbitalToWorld(orbitToRenderRadius(extra.orbitRadius), extra.orbitAngle);
+            const gp = project(parentWorldX + gWorld.x, parentWorldY + gWorld.y, 0);
+            const gr = baseSize * scale * 0.85;
             ctx.beginPath();
             ctx.arc(gp.x, gp.y, gr, 0, Math.PI * 2);
             ctx.fillStyle = color;
@@ -1220,6 +1466,9 @@ function setupControls() {
         const id = target.id;
 
         switch (id) {
+            case 'btn-view-3d':
+                setWorkspaceMode('3d');
+                break;
             case 'btn-preview':
                 setWorkspaceMode('preview');
                 break;
@@ -1232,27 +1481,34 @@ function setupControls() {
                 target.textContent = scaleMode === 'readable' ? tr('Readable scale', '可读比例') : tr('True scale', '真实比例');
                 target.classList.toggle('active', scaleMode === 'readable');
                 target.setAttribute('aria-pressed', String(scaleMode === 'readable'));
+                solar3d?.setDisplayFlags({ readableScale: scaleMode === 'readable' });
                 persistViewState();
                 fitToView(false);
                 break;
             case 'btn-zoom-in':
+                if (workspaceMode === '3d') { solar3d?.zoomBy(0.8); break; }
                 scale = Math.min(8, scale + 0.2);
                 updateZoomDisplay();
                 break;
             case 'btn-zoom-out':
+                if (workspaceMode === '3d') { solar3d?.zoomBy(1.25); break; }
                 scale = Math.max(0.2, scale - 0.2);
                 updateZoomDisplay();
                 break;
             case 'btn-fit':
+                if (workspaceMode === '3d') { solar3d?.fit(false); break; }
                 fitToView(false);
                 break;
             case 'btn-fit-all':
+                if (workspaceMode === '3d') { solar3d?.fit(true); break; }
                 fitToView(true);
                 break;
             case 'btn-focus':
+                if (workspaceMode === '3d') { solar3d?.focusSelection(); break; }
                 if (selectedBody) centerBodyInView(selectedBody, true);
                 break;
             case 'btn-reset':
+                if (workspaceMode === '3d') { solar3d?.fit(false); break; }
                 scale = 1.2; viewRotation = 0; tiltAngle = 55; panX = 0; panY = 0;
                 updateZoomDisplay(); updateTiltDisplay();
                 break;
@@ -1260,6 +1516,7 @@ function setupControls() {
                 showLabels = !showLabels;
                 target.classList.toggle('active', showLabels);
                 target.setAttribute('aria-pressed', String(showLabels));
+                solar3d?.setDisplayFlags({ showLabels });
                 persistViewState();
                 scheduleRender();
                 break;
@@ -1267,6 +1524,31 @@ function setupControls() {
                 showOrbits = !showOrbits;
                 target.classList.toggle('active', showOrbits);
                 target.setAttribute('aria-pressed', String(showOrbits));
+                solar3d?.setDisplayFlags({ showOrbits });
+                persistViewState();
+                scheduleRender();
+                break;
+            case 'btn-megas':
+                showMegastructures = !showMegastructures;
+                target.classList.toggle('active', showMegastructures);
+                target.setAttribute('aria-pressed', String(showMegastructures));
+                solar3d?.setDisplayFlags({ showMegastructures });
+                persistViewState();
+                scheduleRender();
+                break;
+            case 'btn-ambients':
+                showAmbients = !showAmbients;
+                target.classList.toggle('active', showAmbients);
+                target.setAttribute('aria-pressed', String(showAmbients));
+                solar3d?.setDisplayFlags({ showAmbients });
+                persistViewState();
+                scheduleRender();
+                break;
+            case 'btn-boundaries':
+                showBoundaries = !showBoundaries;
+                target.classList.toggle('active', showBoundaries);
+                target.setAttribute('aria-pressed', String(showBoundaries));
+                solar3d?.setDisplayFlags({ showBoundaries });
                 persistViewState();
                 scheduleRender();
                 break;
@@ -1338,9 +1620,15 @@ function setupControls() {
     document.getElementById('system-select')?.addEventListener('change', (e: Event) => {
         currentSystemIndex = parseInt((e.target as HTMLSelectElement).value);
         selectedBody = null;
+        selectedMega = null;
+        selectedAmbient = null;
+        currentAssets = {};
         updateInfoPanel();
         updatePropertiesPanel();
         updateCommandState();
+        solar3d?.setSelection(null);
+        solar3d?.setSystem(allSystems[currentSystemIndex] ?? null, objectDefs, currentAssets, true);
+        requestCurrentSystemAssets();
         fitToView(false);
     });
 
@@ -1463,7 +1751,8 @@ function setupControls() {
             const clickScreenY = ctxClickY - rect.top;
             const world = screenToWorld(clickScreenX, clickScreenY);
             const dist = Math.round(renderRadiusToOrbit(Math.sqrt(world.x * world.x + world.y * world.y)));
-            const angle = Math.round(Math.atan2(world.y, world.x) * 180 / Math.PI);
+            // 对齐 4.6 (-cos, -sin) 极坐标逆函数
+            const angle = Math.round(Math.atan2(-world.y, -world.x) * 180 / Math.PI);
             // Stellaris does not allow bodies beyond MAX_ORBIT_DISTANCE from the system center
             const clampedDist = Math.min(MAX_ORBIT_DISTANCE, Math.max(20, dist));
 
@@ -1658,7 +1947,8 @@ function setupControls() {
             const orbitDistRaw = Math.sqrt(dx * dx + dy * dy);
             const orbitDist = clampOrbitToSystemLimit(parentWorld.x, parentWorld.y, dx, dy, orbitDistRaw);
             const rawOrbitDist = renderRadiusToOrbit(orbitDist);
-            const orbitAngle = Math.atan2(dy, dx) * 180 / Math.PI;
+            // 对齐 4.6 (-cos, -sin) 极坐标逆函数
+            const orbitAngle = Math.atan2(-dy, -dx) * 180 / Math.PI;
 
             // If orbit_distance = 0 (same-orbit sibling), lock radius and only change angle
             const isLockedOrbit = dragBody.orbitDistance.type === 'fixed' && dragBody.orbitDistance.value === 0;
@@ -1912,20 +2202,43 @@ function setupControls() {
     document.getElementById('btn-labels')?.setAttribute('aria-pressed', String(showLabels));
     document.getElementById('btn-orbits')?.classList.toggle('active', showOrbits);
     document.getElementById('btn-orbits')?.setAttribute('aria-pressed', String(showOrbits));
+    document.getElementById('btn-megas')?.classList.toggle('active', showMegastructures);
+    document.getElementById('btn-megas')?.setAttribute('aria-pressed', String(showMegastructures));
+    document.getElementById('btn-ambients')?.classList.toggle('active', showAmbients);
+    document.getElementById('btn-ambients')?.setAttribute('aria-pressed', String(showAmbients));
+    document.getElementById('btn-boundaries')?.classList.toggle('active', showBoundaries);
+    document.getElementById('btn-boundaries')?.setAttribute('aria-pressed', String(showBoundaries));
     const scaleButton = document.getElementById('btn-scale-mode');
     if (scaleButton) {
         scaleButton.textContent = scaleMode === 'readable' ? tr('Readable scale', '可读比例') : tr('True scale', '真实比例');
         scaleButton.classList.toggle('active', scaleMode === 'readable');
         scaleButton.setAttribute('aria-pressed', String(scaleMode === 'readable'));
     }
-    setWorkspaceMode('preview');
+
+    const envSlot = document.getElementById('env-ui-slot');
+    if (envSlot) {
+        envUi = new EnvironmentUi(isZh, (st: EnvironmentUiState) => {
+            ensure3DView()?.setEnvironmentOverride(st.presetId, st.lutEnabled);
+        });
+        envSlot.appendChild(envUi.root);
+    }
+    vscode.postMessage({ command: 'requestEnvironments' });
+
+    setWorkspaceMode(workspaceMode);
     updateCommandState();
 
     // Ensure webview body can receive keyboard events
     document.body.setAttribute('tabindex', '0');
     document.body.focus();
 
-    window.addEventListener('resize', () => { resizeCanvas(); });
+    window.addEventListener('resize', () => {
+        resizeCanvas();
+        solar3d?.resize();
+    });
+    window.addEventListener('beforeunload', () => {
+        solar3d?.dispose();
+        solar3d = null;
+    });
 }
 
 function hitTest(clientX: number, clientY: number): RenderedBody | null {
@@ -1959,11 +2272,32 @@ function centerBodyInView(body: CelestialBody, emphasize = false) {
     });
 }
 
+function selectSpecial(
+    selection: { kind: 'megastructure'; mega: SystemMegastructure } | { kind: 'ambient'; amb: SystemAmbientObject },
+) {
+    selectedBody = null;
+    selectedMega = selection.kind === 'megastructure' ? selection.mega : null;
+    selectedAmbient = selection.kind === 'ambient' ? selection.amb : null;
+    solar3d?.setSelection({
+        kind: selection.kind,
+        line: selection.kind === 'megastructure' ? selection.mega.line : selection.amb.line,
+    });
+    updateInfoPanel();
+    updatePropertiesPanel();
+    setInspectorCollapsed(false);
+    document.getElementById('tab-properties')!.click();
+    updateCommandState();
+    scheduleRender();
+}
+
 function selectBody(
     body: CelestialBody,
     options: { center?: boolean; openProperties?: boolean } = {},
 ) {
     selectedBody = body;
+    selectedMega = null;
+    selectedAmbient = null;
+    solar3d?.setSelection({ kind: 'body', line: body.line });
     updateInfoPanel();
     updatePropertiesPanel();
 
@@ -1972,7 +2306,8 @@ function selectBody(
         document.getElementById('tab-properties')!.click();
     }
     if (options.center) {
-        centerBodyInView(body);
+        if (workspaceMode === '3d') solar3d?.focusSelection();
+        else centerBodyInView(body);
     }
 
     document.querySelectorAll('.body-item').forEach(el => {
@@ -2209,8 +2544,15 @@ function updateInfoPanel() {
         html += `<div class="sys-card-row"><span class="sys-card-label">${tr('Flags', '标志')}</span><span class="sys-card-value">${system.flags.join(', ')}</span></div>`;
     }
     html += `<div class="sys-card-row"><span class="sys-card-label">${tr('Bodies', '天体数')}</span><span class="sys-card-value">${countBodies(system.bodies)}</span></div>`;
+    html += `<div class="sys-card-row"><span class="sys-card-label">${tr('Radii', '内/外/警告半径')}</span><span class="sys-card-value">${Math.round(system.innerRadius)} / ${Math.round(system.outerRadius)} / ${system.warningRadius}</span></div>`;
     if (system.asteroidBelts.length > 0) {
         html += `<div class="sys-card-row"><span class="sys-card-label">${tr('Asteroid belts', '小行星带')}</span><span class="sys-card-value">${system.asteroidBelts.length}</span></div>`;
+    }
+    if (system.megastructures.length > 0) {
+        html += `<div class="sys-card-row"><span class="sys-card-label">${tr('Megastructures', '巨型结构')}</span><span class="sys-card-value">${system.megastructures.length}</span></div>`;
+    }
+    if (system.ambientObjects.length > 0) {
+        html += `<div class="sys-card-row"><span class="sys-card-label">${tr('Ambient objects', '环境物体')}</span><span class="sys-card-value">${system.ambientObjects.length}</span></div>`;
     }
     html += `</div>`;
 
@@ -2222,6 +2564,29 @@ function updateInfoPanel() {
     }
     html += `</ul>`;
 
+    if (system.megastructures.length > 0) {
+        html += `<div class="body-list-header">${tr('Megastructures', '巨型结构')}</div>`;
+        html += `<ul class="body-list">`;
+        for (const mega of system.megastructures) {
+            const label = getLoc(mega.name || mega.type, mega.name || mega.type);
+            const active = selectedMega?.line === mega.line ? 'selected' : '';
+            html += `<li class="object-item mega-item ${active}" data-mega-line="${mega.line}"><span class="object-item-main">◆ ${escapeHtml(label)}</span><span class="object-item-meta">${Math.round(mega.resolvedX)}, ${Math.round(mega.resolvedY)}</span></li>`;
+        }
+        html += `</ul>`;
+    }
+
+    if (system.ambientObjects.length > 0) {
+        html += `<div class="body-list-header">${tr('Ambient objects', '环境物体')}</div>`;
+        html += `<ul class="body-list">`;
+        for (const amb of system.ambientObjects) {
+            const label = getLoc(amb.type, amb.type);
+            const active = selectedAmbient?.line === amb.line ? 'selected' : '';
+            const countText = amb.instances.length > 1 ? `×${amb.instances.length}` : `${Math.round(amb.resolvedX)}, ${Math.round(amb.resolvedY)}`;
+            html += `<li class="object-item ambient-item ${active}" data-ambient-line="${amb.line}"><span class="object-item-main">◇ ${escapeHtml(label)}</span><span class="object-item-meta">${countText}</span></li>`;
+        }
+        html += `</ul>`;
+    }
+
     info.innerHTML = html;
 
     // Add click handlers to body list items
@@ -2230,6 +2595,26 @@ function updateInfoPanel() {
             const line = parseInt(el.getAttribute('data-line') ?? '0');
             const body = findBodyByLine(system.bodies, line);
             if (body) selectBody(body, { center: true, openProperties: false });
+        });
+    });
+    info.querySelectorAll<HTMLElement>('.mega-item').forEach(el => {
+        el.addEventListener('click', () => {
+            const line = parseInt(el.getAttribute('data-mega-line') ?? '0');
+            const mega = system.megastructures.find(m => m.line === line);
+            if (mega) {
+                selectSpecial({ kind: 'megastructure', mega });
+                if (workspaceMode === '3d') solar3d?.focusSelection();
+            }
+        });
+    });
+    info.querySelectorAll<HTMLElement>('.ambient-item').forEach(el => {
+        el.addEventListener('click', () => {
+            const line = parseInt(el.getAttribute('data-ambient-line') ?? '0');
+            const amb = system.ambientObjects.find(a => a.line === line);
+            if (amb) {
+                selectSpecial({ kind: 'ambient', amb });
+                if (workspaceMode === '3d') solar3d?.focusSelection();
+            }
         });
     });
 }
@@ -2294,6 +2679,54 @@ function updatePropertiesPanel() {
     const dd = document.getElementById('class-dropdown');
     if (dd) dd.style.display = 'none';
     const panel = document.getElementById('props-content')!;
+    if (selectedMega) {
+        const def = objectDefs?.megastructures[selectedMega.type];
+        let html = `<div class="mode-callout">${tr('Megastructures spawned in init_effect are read-only in this preview.', 'init_effect 中生成的巨型结构在当前预览中为只读展示。')}</div>`;
+        html += `<div class="prop-group"><div class="prop-group-title">${tr('Megastructure', '巨型结构')}</div>`;
+        html += propRow(tr('Type', '类型'), `<span class="prop-value">${escapeHtml(selectedMega.type)}</span>`);
+        if (selectedMega.name) html += propRow(tr('Name', '名称'), `<span class="prop-value">${escapeHtml(selectedMega.name)}</span>`);
+        if (def?.entity || def?.constructionEntity) html += propRow(tr('Entity', '实体'), `<span class="prop-value">${escapeHtml(def.entity || def.constructionEntity || '')}</span>`);
+        html += propRow(tr('Source', '定位来源'), `<span class="prop-value">${escapeHtml(selectedMega.positionSource)}</span>`);
+        html += propRow(tr('Coords (X, Y)', '坐标 (X, Y)'), `<span class="prop-value">${selectedMega.resolvedX.toFixed(1)}, ${selectedMega.resolvedY.toFixed(1)}</span>`);
+        if (def) {
+            html += propRow(tr('Entity offset', '实体偏移'), `<span class="prop-value">${def.entityOffset.join(', ')}</span>`);
+            html += propRow(tr('Planet plane', '贴合行星平面'), `<span class="prop-value">${def.placeOnPlanetPlane ? tr('Yes', '是') : tr('No', '否')}</span>`);
+        }
+        html += `<div class="prop-row"><button class="prop-input btn-jump-to-line" data-jump-line="${selectedMega.line}" style="width:100%;text-align:center;cursor:pointer;padding:4px 8px">${tr(`Jump to source (line ${selectedMega.line})`, `跳转到源码 (行 ${selectedMega.line})`)}</button></div></div>`;
+        panel.innerHTML = html;
+        panel.querySelectorAll<HTMLButtonElement>('.btn-jump-to-line').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const line = parseInt(btn.getAttribute('data-jump-line') ?? '0');
+                if (line > 0) vscode.postMessage({ command: 'goToLine', line });
+            });
+        });
+        return;
+    }
+    if (selectedAmbient) {
+        const def = objectDefs?.ambientObjects[selectedAmbient.type];
+        let html = `<div class="mode-callout">${tr('Ambient objects spawned in init_effect are read-only in this preview.', 'init_effect 中生成的环境物体在当前预览中为只读展示。')}</div>`;
+        html += `<div class="prop-group"><div class="prop-group-title">${tr('Ambient object', '环境物体')}</div>`;
+        html += propRow(tr('Type', '类型'), `<span class="prop-value">${escapeHtml(selectedAmbient.type)}</span>`);
+        if (def?.entity) html += propRow(tr('Entity', '实体'), `<span class="prop-value">${escapeHtml(def.entity)}</span>`);
+        html += propRow(tr('Source', '定位来源'), `<span class="prop-value">${escapeHtml(selectedAmbient.positionSource)}</span>`);
+        html += propRow(tr('Instances', '实例数'), `<span class="prop-value">${selectedAmbient.instances.length}</span>`);
+        html += propRow(tr('Coords (X, Y, Z)', '坐标 (X, Y, Z)'), `<span class="prop-value">${selectedAmbient.resolvedX.toFixed(1)}, ${selectedAmbient.resolvedY.toFixed(1)}, ${selectedAmbient.resolvedZ.toFixed(1)}</span>`);
+        if (selectedAmbient.scale !== undefined || def?.scale !== undefined) {
+            html += propRow(tr('Scale', '缩放'), `<span class="prop-value">${selectedAmbient.scale ?? def?.scale}</span>`);
+        }
+        if (selectedAmbient.scriptedScale) {
+            html += propRow(tr('Scripted scale', '脚本缩放'), `<span class="prop-value">${escapeHtml(selectedAmbient.scriptedScale)}</span>`);
+        }
+        html += `<div class="prop-row"><button class="prop-input btn-jump-to-line" data-jump-line="${selectedAmbient.line}" style="width:100%;text-align:center;cursor:pointer;padding:4px 8px">${tr(`Jump to source (line ${selectedAmbient.line})`, `跳转到源码 (行 ${selectedAmbient.line})`)}</button></div></div>`;
+        panel.innerHTML = html;
+        panel.querySelectorAll<HTMLButtonElement>('.btn-jump-to-line').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const line = parseInt(btn.getAttribute('data-jump-line') ?? '0');
+                if (line > 0) vscode.postMessage({ command: 'goToLine', line });
+            });
+        });
+        return;
+    }
     if (!selectedBody) {
         panel.innerHTML = `<div class="empty-state">${tr('Select a body to edit properties', '选择一个天体以编辑属性')}</div>`;
         return;
@@ -2623,6 +3056,22 @@ window.addEventListener('message', (event) => {
         applyDocumentState(msg.state, msg.dirty, msg.message);
         return;
     }
+    if (msg.command === 'environments') {
+        const env = msg as EnvironmentsMessage;
+        envUi?.setPresets(env.presets ?? []);
+        ensure3DView()?.setEnvironments(env.presets ?? [], env.workerUri);
+        return;
+    }
+    if (msg.command === 'systemAssets') {
+        const payload = msg as SolarSystemAssetsMessage;
+        if (payload.requestId !== assetRequestId || payload.systemIndex !== currentSystemIndex) return;
+        currentAssets = payload.assets ?? {};
+        solar3d?.updateAssets(currentAssets);
+        if (payload.budgetTruncated && workspaceMode === '3d') {
+            setStatusBadge3D(tr('3D (partial: size cap)', '3D（部分模型已达体积上限）'));
+        }
+        return;
+    }
     if (msg.command === 'render') {
         const isFirstRender = allSystems.length === 0;
         allSystems = msg.data;
@@ -2630,6 +3079,7 @@ window.addEventListener('message', (event) => {
         dynamicClasses = msg.dynamicClasses || [];
         portraits = msg.portraits || {};
         planetIcons = msg.planetIcons || {};
+        objectDefs = msg.objectDefs || null;
         if (msg.locDict) locDict = msg.locDict;
         buildContextMenu();
         
@@ -2666,6 +3116,13 @@ window.addEventListener('message', (event) => {
         if (msg.documentState) {
             applyDocumentState(msg.documentState.state, msg.documentState.dirty);
         }
+
+        if (workspaceMode === '3d') {
+            const view = ensure3DView();
+            view?.setActive(true);
+            view?.setSystem(allSystems[currentSystemIndex] ?? null, objectDefs, currentAssets, isFirstRender);
+        }
+        requestCurrentSystemAssets();
 
         if (isFirstRender) {
             resizeCanvas();

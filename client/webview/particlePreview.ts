@@ -396,7 +396,7 @@ function fieldEditChangesEmitterVisuals(path: Array<string | number>): boolean {
     const parts = path.map(String);
     if (parts[0] !== 'subsystems' || Number(parts[1]) !== currentSubsystemIndex) return false;
     const field = parts[2];
-    if (field === 'emitterType' || field === 'sphereEmitterRadius' || field === 'boxEmitterX' || field === 'boxEmitterY' || field === 'boxEmitterZ') return true;
+    if (field === 'emitterType' || field === 'sphereEmitterRadius' || field === 'boxEmitterX' || field === 'boxEmitterY' || field === 'boxEmitterZ' || field === 'emitterYaw' || field === 'emitterPitch') return true;
     return field === 'position' && (parts[3] === 'x' || parts[3] === 'y' || parts[3] === 'z');
 }
 
@@ -565,13 +565,14 @@ function refreshEmitterVisuals(): void {
     const color = new THREE.Color().setStyle(cssColor('--vscode-focusBorder', '#7f7fd5'));
     const material = new THREE.MeshBasicMaterial({ color, wireframe: true, transparent: true, opacity: 0.8 });
     let geometry: THREE.BufferGeometry;
-    if (subsystem.emitterType === 'box') {
+    const emitterType = (subsystem.emitterType ?? 'point').toLowerCase();
+    if (emitterType === 'box') {
         const x = Math.max(0.1, scalarExtentValue(subsystem.boxEmitterZ, 1) * 2);
         const y = Math.max(0.1, scalarExtentValue(subsystem.boxEmitterY, 1) * 2);
         const z = Math.max(0.1, scalarExtentValue(subsystem.boxEmitterX, 1) * 2);
         geometry = new THREE.BoxGeometry(x, y, z);
     } else {
-        const radius = subsystem.emitterType === 'sphere'
+        const radius = emitterType === 'sphere'
             ? Math.max(0.1, scalarExtentValue(subsystem.sphereEmitterRadius, 1))
             : 0.18;
         geometry = new THREE.SphereGeometry(radius, 24, 12);
@@ -583,6 +584,10 @@ function refreshEmitterVisuals(): void {
         scalarBaseValue(subsystem.position?.z, 0),
     );
     helper.position.set(position.x, position.y, position.z);
+    // 对齐 ParticleEffectSimulation.computeEmitterRotation：R = Ry(yaw) * Rx(-pitch)
+    const emitterYawRad = THREE.MathUtils.degToRad(scalarBaseValue(subsystem.emitterYaw, 0));
+    const emitterPitchRad = THREE.MathUtils.degToRad(scalarBaseValue(subsystem.emitterPitch, 0));
+    helper.rotation.set(-emitterPitchRad, emitterYawRad, 0, 'YXZ');
     emitterVisualsGroup.add(helper);
 }
 

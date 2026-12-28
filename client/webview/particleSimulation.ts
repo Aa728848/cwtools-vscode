@@ -1,6 +1,6 @@
 import type { AnimatedValue, AnimationCurve, Force, ParticleEffect, Scalar, Subsystem } from './particleTypes';
 import { isRange } from './particleTypes';
-import { evalCurve } from './curveEditor';
+import { sampleEngineCurve } from './curveEditor';
 import * as THREE from 'three';
 
 export interface ParticleInstanceData {
@@ -31,7 +31,81 @@ interface AnimationSampleContext {
     systemAge: number;
 }
 
-const FRICTION_RESPONSE_SCALE = 2.5;
+// 对齐 4.6 引擎 ApplyForces case 3（F -= velocity * amount，无额外倍率）
+const FRICTION_RESPONSE_SCALE = 1.0;
+const DEFAULT_MAX_AMOUNT = 100;
+const MAX_CHILD_DEPTH = 8;
+
+// 确定性 3D 梯度噪声表，对齐 SParticleTurbulence::Turbulence（偏移 (31.416,-47.853,12.793) / (-113.408,-185.31,-233.145)）
+const TURB_PERM = new Uint8Array(256);
+const TURB_GRAD = new Float32Array(256 * 3);
+(() => {
+    for (let i = 0; i < 256; i++) TURB_PERM[i] = i;
+    let s = 0x5f3759df >>> 0;
+    for (let i = 255; i > 0; i--) {
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+        const j = s % (i + 1);
+        const tmp = TURB_PERM[i]!;
+        TURB_PERM[i] = TURB_PERM[j]!;
+        TURB_PERM[j] = tmp;
+    }
+    for (let i = 0; i < 256; i++) {
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+        const gx = (s / 4294967296) * 2 - 1;
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+        const gy = (s / 4294967296) * 2 - 1;
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+        const gz = (s / 4294967296) * 2 - 1;
+        const len = Math.hypot(gx, gy, gz) || 1;
+        TURB_GRAD[i * 3] = gx / len;
+        TURB_GRAD[i * 3 + 1] = gy / len;
+        TURB_GRAD[i * 3 + 2] = gz / len;
+    }
+})();
+
+function turbGradDot(ix: number, iy: number, iz: number, fx: number, fy: number, fz: number): number {
+    const p0 = TURB_PERM[ix & 255]!;
+    const p1 = TURB_PERM[(p0 + (iy & 255)) & 255]!;
+    const p2 = TURB_PERM[(p1 + (iz & 255)) & 255]!;
+    const o = p2 * 3;
+    return TURB_GRAD[o]! * fx + TURB_GRAD[o + 1]! * fy + TURB_GRAD[o + 2]! * fz;
+}
+
+function turbNoise3(x: number, y: number, z: number): number {
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const iz = Math.floor(z);
+    const fx = x - ix;
+    const fy = y - iy;
+    const fz = z - iz;
+    const c000 = turbGradDot(ix, iy, iz, fx, fy, fz);
+    const c100 = turbGradDot(ix + 1, iy, iz, fx - 1, fy, fz);
+    const c010 = turbGradDot(ix, iy + 1, iz, fx, fy - 1, fz);
+    const c110 = turbGradDot(ix + 1, iy + 1, iz, fx - 1, fy - 1, fz);
+    const c001 = turbGradDot(ix, iy, iz + 1, fx, fy, fz - 1);
+    const c101 = turbGradDot(ix + 1, iy, iz + 1, fx - 1, fy, fz - 1);
+    const c011 = turbGradDot(ix, iy + 1, iz + 1, fx, fy - 1, fz - 1);
+    const c111 = turbGradDot(ix + 1, iy + 1, iz + 1, fx - 1, fy - 1, fz - 1);
+    const x00 = c000 + (c100 - c000) * fx;
+    const x10 = c010 + (c110 - c010) * fx;
+    const x01 = c001 + (c101 - c001) * fx;
+    const x11 = c011 + (c111 - c011) * fx;
+    const y0 = x00 + (x10 - x00) * fy;
+    const y1 = x01 + (x11 - x01) * fy;
+    return y0 + (y1 - y0) * fz;
+}
+
+function sampleTurbulenceVector(x: number, y: number, z: number, timeOffset: number): [number, number, number] {
+    const sx = x + timeOffset;
+    const sy = y + timeOffset;
+    const sz = z + timeOffset;
+    const vx = turbNoise3(sx, sy, sz);
+    const vy = turbNoise3(sy + 31.416, sz - 47.853, sx + 12.793);
+    const vz = turbNoise3(sz - 233.145, sx - 113.408, sy - 185.31);
+    const len = Math.hypot(vx, vy, vz);
+    if (len <= 1e-6) return [0, 0, 0];
+    return [vx / len, vy / len, vz / len];
+}
 
 function scalarValueAt(
     value: Scalar | undefined,
@@ -52,33 +126,42 @@ function scalarValueAt(
 
 function animatedValue(value: AnimatedValue, progress: number, curves: Map<string, AnimationCurve>, context?: AnimationSampleContext): number {
     const primaryCurve = value.raw && !isNumericCellText(value.raw) ? curves.get(value.raw) : undefined;
-    if (primaryCurve) return animationCurveValue(primaryCurve, progress, context);
+    if (primaryCurve) return animationCurveValue(primaryCurve, 0, progress, context);
     const curve = value.curve ? curves.get(value.curve) : undefined;
     if (!curve) return value.value;
-    const rawCurveValue = rawAnimationCurveValue(curve, progress, context);
-    if (curve.op === 'MUL' || curve.op === 'mul') return value.value * rawCurveValue;
-    return curve.minValue + (curve.maxValue - curve.minValue) * rawCurveValue;
+    return animationCurveValue(curve, value.value, progress, context);
 }
 
 function isNumericCellText(text: string): boolean {
     return /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?%?$/i.test(text.trim());
 }
 
-function animationCurveValue(curve: AnimationCurve, progress: number, context?: AnimationSampleContext): number {
+/**
+ * 对齐 4.6 引擎 `EvaluateCurves`：
+ * - `ADD` (0): `base + curveVal`
+ * - `MUL` (1): `base * curveVal`
+ * - `ABS` (2): `curveVal`
+ */
+function animationCurveValue(curve: AnimationCurve, baseValue: number, progress: number, context?: AnimationSampleContext): number {
     const rawCurveValue = rawAnimationCurveValue(curve, progress, context);
-    if (curve.op === 'MUL' || curve.op === 'mul') return rawCurveValue;
-    return curve.minValue + (curve.maxValue - curve.minValue) * rawCurveValue;
+    const op = curve.op.toUpperCase();
+    const mapped = curve.minValue + (curve.maxValue - curve.minValue) * rawCurveValue;
+    if (op === 'MUL') return baseValue * mapped;
+    if (op === 'ADD') return baseValue + mapped;
+    // ABS（或未知 op 的兜底）：直接以映射值覆写
+    return mapped;
 }
 
 function rawAnimationCurveValue(curve: AnimationCurve, progress: number, context?: AnimationSampleContext): number {
-    const sourceTime = animationSourceTime(curve, progress, context);
+    let sourceTime = animationSourceTime(curve, progress, context);
     const duration = curve.duration > 0 ? curve.duration : 1;
-    let localT = (sourceTime - curve.start) / duration;
-    if (curve.repeat && sourceTime >= curve.start) {
-        localT = ((sourceTime - curve.start) % duration) / duration;
+    const end = curve.start + duration;
+    // 对齐 EvaluateCurves / CalculateCurveTimeData：repeat 按 end 取模（fmod(t, end)）
+    if (curve.repeat && end > 0 && sourceTime >= 0) {
+        sourceTime = sourceTime % end;
     }
-    localT = Math.max(0, Math.min(1, localT));
-    return evalCurve(curve.points, localT);
+    const localT = Math.max(0, Math.min(1, (sourceTime - curve.start) / duration));
+    return sampleEngineCurve(curve.points, localT);
 }
 
 function animationSourceTime(curve: AnimationCurve, progress: number, context?: AnimationSampleContext): number {
@@ -289,7 +372,13 @@ export class ParticleSystemSim {
     private readonly scratchAnchor = new THREE.Vector3();
     private readonly scratchBakeScale = new THREE.Vector3();
     private bakedScale = 1;
+    private readonly prevEmitterPos = new THREE.Vector3();
+    private readonly currEmitterPos = new THREE.Vector3();
+    private hasPrevEmitterPos = false;
+    private readonly emitterRotMatrix = new THREE.Matrix3();
     private systemAge = 0;
+    private pulseTimer = 0;
+    private pulseEmitting = true;
     private emissionAcc = 0;
     private burstDone = false;
 
@@ -302,8 +391,9 @@ export class ParticleSystemSim {
         capacityOverride?: number,
     ) {
         this.subsystem = subsystem;
-        const declaredCapacity = capacityOverride ?? subsystem.maxAmount ?? 128;
-        this.capacity = Math.max(1, Math.min(2048, declaredCapacity));
+        // 对齐 ParticleGetDefaultSubsystem（max_amount 默认 100）及 SetupParticleSubsystems（hide 置 0）
+        const rawCapacity = subsystem.hide ? 0 : (capacityOverride ?? subsystem.maxAmount ?? DEFAULT_MAX_AMOUNT);
+        this.capacity = Math.max(1, Math.min(2048, rawCapacity || 1));
         this.buffer = makeBuffer(this.capacity);
         this.spatialScale = Math.max(0.001, Math.abs(spatialScale));
         this.parentAnchors = parentAnchors;
@@ -402,8 +492,13 @@ export class ParticleSystemSim {
 
     reset(): void {
         this.systemAge = 0;
-        this.emissionAcc = 0;
+        this.pulseTimer = 0;
+        this.pulseEmitting = true;
+        // 对齐 InitSubsystemData：emission > 0 时初始累加器为 1，确保首帧立即发射
+        const initialEmission = scalarValueAt(this.subsystem.emission, 0, 0, 7, this.curves);
+        this.emissionAcc = initialEmission > 0 ? 1 : 0;
         this.burstDone = false;
+        this.hasPrevEmitterPos = false;
         this.parentCursor = 0;
         this.active.fill(false);
         this.buffer.count = 0;
@@ -420,11 +515,19 @@ export class ParticleSystemSim {
     update(dt: number): void {
         const step = Math.min(0.05, Math.max(0, dt));
         this.refreshBakedTransform();
+        if (this.bakedIntoWorld && this.spawnTransform) {
+            this.currEmitterPos.setFromMatrixPosition(this.spawnTransform);
+            if (!this.hasPrevEmitterPos) {
+                this.prevEmitterPos.copy(this.currEmitterPos);
+                this.hasPrevEmitterPos = true;
+            }
+        }
         this.systemAge += step;
         this.spawn(step);
         this.integrate(step);
         this.writeInstances();
         this.captureAnchorPositions();
+        if (this.bakedIntoWorld) this.prevEmitterPos.copy(this.currEmitterPos);
         for (const child of this.children) child.update(step);
     }
 
@@ -444,25 +547,52 @@ export class ParticleSystemSim {
             if (this.burstDone) return;
             this.burstDone = true;
             const burst = Math.max(1, Math.round(emission)) * this.emitterCount();
-            for (let i = 0; i < Math.min(this.capacity, burst); i++) this.spawnOne();
+            const count = Math.min(this.capacity, burst);
+            for (let i = 0; i < count; i++) this.spawnOne(count > 1 ? i / count : 0);
             return;
         }
         if (duration >= 0 && this.systemAge > start + duration) return;
 
+        // 对齐 InternalUpdateSubsystem：仅当 duration < 0（无限持续）且脉冲持续/静默均 > 0 时启用状态机
         const pulseDuration = scalarValueAt(this.subsystem.emissionPulseDuration, 0, 0, 5, this.curves, systemContext);
         const pulseSilence = scalarValueAt(this.subsystem.emissionPulseSilence, 0, 0, 6, this.curves, systemContext);
-        if (pulseDuration > 0 && pulseSilence > 0) {
-            const phase = (this.systemAge - start) % (pulseDuration + pulseSilence);
-            if (phase > pulseDuration) return;
+        if (duration < 0 && pulseDuration > 0 && pulseSilence > 0) {
+            this.pulseTimer += dt;
+            if (this.pulseEmitting) {
+                if (this.pulseTimer > pulseDuration) {
+                    this.pulseEmitting = false;
+                    this.pulseTimer = 0;
+                }
+            } else if (this.pulseTimer > pulseSilence) {
+                this.pulseEmitting = true;
+                this.pulseTimer = 0;
+            }
+            if (!this.pulseEmitting) return;
         }
 
         this.emissionAcc += Math.max(0, emission) * dt * this.emitterCount();
         const count = Math.min(64, Math.floor(this.emissionAcc));
         this.emissionAcc -= count;
-        for (let i = 0; i < count; i++) this.spawnOne();
+        for (let i = 0; i < count; i++) this.spawnOne(count > 1 ? i / count : 0);
     }
 
-    private spawnOne(): void {
+    private computeEmitterRotation(yawDeg: number, pitchDeg: number): void {
+        // 对齐 SpawnParticles：发射器 yaw/pitch 同时旋转发射偏移与粒子初始速度
+        const yaw = degToRad(yawDeg);
+        const pitch = degToRad(pitchDeg);
+        const cy = Math.cos(yaw);
+        const sy = Math.sin(yaw);
+        const cp = Math.cos(pitch);
+        const sp = Math.sin(pitch);
+        // R = Ry(yaw) * Rx(-pitch)，确保 (0,0,1) 映射到 directionFromYawPitch(yaw, pitch)
+        this.emitterRotMatrix.set(
+            cy, sy * sp, sy * cp,
+            0, cp, -sp,
+            -sy, cy * sp, cy * cp,
+        );
+    }
+
+    private spawnOne(spawnLerp = 0): void {
         const index = this.active.findIndex(value => !value);
         if (index < 0) return;
         // A child with no live parent has nothing to emit from.
@@ -487,26 +617,29 @@ export class ParticleSystemSim {
             lifeSeconds: this.life[index] ?? 1,
         };
 
+        const emitterYaw = scalarValueAt(this.subsystem.emitterYaw, 0, 0, seed + 2, this.curves, spawnContext);
+        const emitterPitch = scalarValueAt(this.subsystem.emitterPitch, 0, 0, seed + 4, this.curves, spawnContext);
+        this.computeEmitterRotation(emitterYaw, emitterPitch);
+
         const pos = this.initialPosition(seed, spawnContext);
         let px = pos[0];
         let py = pos[1];
         let pz = pos[2];
 
-        const yaw = scalarValueAt(this.subsystem.velocityYaw, 0, 0, seed + 1, this.curves, spawnContext) +
-            scalarValueAt(this.subsystem.emitterYaw, 0, 0, seed + 2, this.curves, spawnContext);
-        const pitch = scalarValueAt(this.subsystem.velocityPitch, 0, 0, seed + 3, this.curves, spawnContext) +
-            scalarValueAt(this.subsystem.emitterPitch, 0, 0, seed + 4, this.curves, spawnContext);
-        const dir = directionFromYawPitch(yaw, pitch);
+        const velYaw = scalarValueAt(this.subsystem.velocityYaw, 0, 0, seed + 1, this.curves, spawnContext);
+        const velPitch = scalarValueAt(this.subsystem.velocityPitch, 0, 0, seed + 3, this.curves, spawnContext);
+        const localDir = directionFromYawPitch(velYaw, velPitch);
+        this.scratchBakeVector.set(localDir[0], localDir[1], localDir[2]).applyMatrix3(this.emitterRotMatrix);
         const speed = scalarValueAt(this.subsystem.velocity, 1, 0, seed + 5, this.curves, spawnContext) * this.spatialScale;
-        let vx = dir[0] * speed;
-        let vy = dir[1] * speed;
-        let vz = dir[2] * speed;
+        let vx = this.scratchBakeVector.x * speed;
+        let vy = this.scratchBakeVector.y * speed;
+        let vz = this.scratchBakeVector.z * speed;
         if (this.bakedIntoWorld) {
-            const matrix = this.spawnTransform!;
-            this.scratchBakeVector.set(px, py, pz).applyMatrix4(matrix);
-            px = this.scratchBakeVector.x;
-            py = this.scratchBakeVector.y;
-            pz = this.scratchBakeVector.z;
+            // 对齐 SpawnParticles：同帧多粒子在上一帧与当前帧发射器位置间线性插值
+            this.scratchBakeVector.set(px, py, pz).applyMatrix4(this.bakedLinear);
+            px = this.scratchBakeVector.x + this.prevEmitterPos.x + (this.currEmitterPos.x - this.prevEmitterPos.x) * spawnLerp;
+            py = this.scratchBakeVector.y + this.prevEmitterPos.y + (this.currEmitterPos.y - this.prevEmitterPos.y) * spawnLerp;
+            pz = this.scratchBakeVector.z + this.prevEmitterPos.z + (this.currEmitterPos.z - this.prevEmitterPos.z) * spawnLerp;
             this.scratchBakeVector.set(vx, vy, vz).applyMatrix4(this.bakedLinear);
             vx = this.scratchBakeVector.x;
             vy = this.scratchBakeVector.y;
@@ -540,27 +673,37 @@ export class ParticleSystemSim {
             scalarValueAt(this.subsystem.position?.y, 0, 0, seed + 11, this.curves, context) * this.spatialScale,
             scalarValueAt(this.subsystem.position?.z, 0, 0, seed + 12, this.curves, context) * this.spatialScale,
         ]);
-        if (this.subsystem.emitterType === 'box') {
-            base[2] += scalarValueAt(this.subsystem.boxEmitterX, 0, 0, seed + 13, this.curves, context) * this.spatialScale * (seeded(seed, 14) * 2 - 1);
-            base[1] += scalarValueAt(this.subsystem.boxEmitterY, 0, 0, seed + 15, this.curves, context) * this.spatialScale * (seeded(seed, 16) * 2 - 1);
-            base[0] += scalarValueAt(this.subsystem.boxEmitterZ, 0, 0, seed + 17, this.curves, context) * this.spatialScale * (seeded(seed, 18) * 2 - 1);
-        } else if (this.subsystem.emitterType === 'sphere') {
+        const emitterType = (this.subsystem.emitterType ?? 'point').toLowerCase();
+        let ox = 0;
+        let oy = 0;
+        let oz = 0;
+        if (emitterType === 'box') {
+            oz = scalarValueAt(this.subsystem.boxEmitterX, 0, 0, seed + 13, this.curves, context) * this.spatialScale * (seeded(seed, 14) * 2 - 1);
+            oy = scalarValueAt(this.subsystem.boxEmitterY, 0, 0, seed + 15, this.curves, context) * this.spatialScale * (seeded(seed, 16) * 2 - 1);
+            ox = scalarValueAt(this.subsystem.boxEmitterZ, 0, 0, seed + 17, this.curves, context) * this.spatialScale * (seeded(seed, 18) * 2 - 1);
+        } else if (emitterType === 'sphere') {
             const radius = Math.max(0, scalarValueAt(this.subsystem.sphereEmitterRadius, 1, 0, seed + 19, this.curves, context) * this.spatialScale);
             if (this.subsystem.sphereEmitterYaw || this.subsystem.sphereEmitterPitch) {
                 const yaw = scalarValueAt(this.subsystem.sphereEmitterYaw, seeded(seed, 20) * 360, 0, seed + 20, this.curves, context);
                 const pitch = scalarValueAt(this.subsystem.sphereEmitterPitch, 0, 0, seed + 21, this.curves, context);
                 const direction = directionFromYawPitch(yaw, pitch);
-                base[0] += direction[0] * radius;
-                base[1] += direction[1] * radius;
-                base[2] += direction[2] * radius;
+                ox = direction[0] * radius;
+                oy = direction[1] * radius;
+                oz = direction[2] * radius;
             } else {
                 const yaw = seeded(seed, 20) * Math.PI * 2;
                 const pitch = Math.acos(seeded(seed, 21) * 2 - 1);
                 const r = radius * Math.cbrt(seeded(seed, 22));
-                base[0] += Math.sin(pitch) * Math.cos(yaw) * r;
-                base[1] += Math.cos(pitch) * r;
-                base[2] += Math.sin(pitch) * Math.sin(yaw) * r;
+                ox = Math.sin(pitch) * Math.cos(yaw) * r;
+                oy = Math.cos(pitch) * r;
+                oz = Math.sin(pitch) * Math.sin(yaw) * r;
             }
+        }
+        if (ox !== 0 || oy !== 0 || oz !== 0) {
+            this.scratchBakeVector.set(ox, oy, oz).applyMatrix3(this.emitterRotMatrix);
+            base[0] += this.scratchBakeVector.x;
+            base[1] += this.scratchBakeVector.y;
+            base[2] += this.scratchBakeVector.z;
         }
         return base;
     }
@@ -574,11 +717,16 @@ export class ParticleSystemSim {
     }
 
     private forcePosition(force: Force): [number, number, number] {
+        // 对齐 ApplyForces / ParticleGetDefaultForce：local_force 默认 true，开启时跟随发射器当前位置
+        const isLocal = force.localForce !== false;
         const position = rotateYawVector(assetVectorToWorld(force.position ?? [0, 0, 0]), force.yaw ?? 0);
+        const ex = isLocal && this.bakedIntoWorld ? this.currEmitterPos.x : 0;
+        const ey = isLocal && this.bakedIntoWorld ? this.currEmitterPos.y : 0;
+        const ez = isLocal && this.bakedIntoWorld ? this.currEmitterPos.z : 0;
         return [
-            position[0] * this.spatialScale,
-            position[1] * this.spatialScale,
-            position[2] * this.spatialScale,
+            ex + position[0] * this.spatialScale,
+            ey + position[1] * this.spatialScale,
+            ez + position[2] * this.spatialScale,
         ];
     }
 
@@ -594,7 +742,7 @@ export class ParticleSystemSim {
 
     private integrate(dt: number): void {
         const activeForces = this.subsystemForces();
-        const singleFriction = activeForces.length === 1 && activeForces[0]?.type === 'friction' ? activeForces[0] : undefined;
+        const singleFriction = activeForces.length === 1 && activeForces[0]?.type.toLowerCase() === 'friction' ? activeForces[0] : undefined;
         for (let i = 0; i < this.capacity; i++) {
             if (!this.active[i]) continue;
             const nextAge = (this.age[i] ?? 0) + dt;
@@ -617,112 +765,159 @@ export class ParticleSystemSim {
             this.prevPx[i] = this.px[i] ?? 0;
             this.prevPy[i] = this.py[i] ?? 0;
             this.prevPz[i] = this.pz[i] ?? 0;
-            let moveVx = this.vx[i] ?? 0;
-            let moveVy = this.vy[i] ?? 0;
-            let moveVz = this.vz[i] ?? 0;
-            let usedExactFriction = false;
             if (singleFriction) {
+                // 单一阻尼力场：保留无步长误差的解析指数衰减积分，系数严格为 1.0（对齐 ApplyForces case 3）
                 const amount = Math.max(0, scalarValueAt(singleFriction.amount, 0.2, progress, seed, this.curves, context));
                 const drag = amount * FRICTION_RESPONSE_SCALE / mass;
                 const damp = Math.exp(-drag * dt);
                 const displacementScale = drag > 0.000001 ? (1 - damp) / (drag * dt) : 1;
-                moveVx *= displacementScale;
-                moveVy *= displacementScale;
-                moveVz *= displacementScale;
-                this.vx[i] = (this.vx[i] ?? 0) * damp;
-                this.vy[i] = (this.vy[i] ?? 0) * damp;
-                this.vz[i] = (this.vz[i] ?? 0) * damp;
-                usedExactFriction = true;
+                const vx = this.vx[i] ?? 0;
+                const vy = this.vy[i] ?? 0;
+                const vz = this.vz[i] ?? 0;
+                this.px[i] = (this.px[i] ?? 0) + vx * displacementScale * dt;
+                this.py[i] = (this.py[i] ?? 0) + vy * displacementScale * dt;
+                this.pz[i] = (this.pz[i] ?? 0) + vz * displacementScale * dt;
+                this.vx[i] = vx * damp;
+                this.vy[i] = vy * damp;
+                this.vz[i] = vz * damp;
             } else {
-                const startVx = this.vx[i] ?? 0;
-                const startVy = this.vy[i] ?? 0;
-                const startVz = this.vz[i] ?? 0;
+                // 对齐 4.6 引擎 ApplyForces：先在当前状态累加合力 F，再执行半隐式欧拉 v += (F/m)*dt; p += v*dt
+                let fx = 0;
+                let fy = 0;
+                let fz = 0;
+                const px = this.px[i] ?? 0;
+                const py = this.py[i] ?? 0;
+                const pz = this.pz[i] ?? 0;
+                const vx = this.vx[i] ?? 0;
+                const vy = this.vy[i] ?? 0;
+                const vz = this.vz[i] ?? 0;
                 for (const force of activeForces) {
-                    if (force.type === 'friction') {
+                    const type = force.type.toLowerCase();
+                    if (type === 'friction') {
+                        // case 3: F -= v * amount
                         const amount = Math.max(0, scalarValueAt(force.amount, 0.2, progress, seed, this.curves, context));
-                        const damp = Math.exp(-amount * FRICTION_RESPONSE_SCALE * forceDt);
-                        this.vx[i] = (this.vx[i] ?? 0) * damp;
-                        this.vy[i] = (this.vy[i] ?? 0) * damp;
-                        this.vz[i] = (this.vz[i] ?? 0) * damp;
-                    } else if (force.type === 'planar') {
+                        fx -= vx * amount * FRICTION_RESPONSE_SCALE;
+                        fy -= vy * amount * FRICTION_RESPONSE_SCALE;
+                        fz -= vz * amount * FRICTION_RESPONSE_SCALE;
+                    } else if (type === 'planar') {
+                        // case 0: F += dir * amount（不额外乘 spatialScale）
                         const direction = this.forceDirection(force);
-                        const amount = this.spatialForceAmount(force, 1, progress, seed, context);
-                        this.vx[i] = (this.vx[i] ?? 0) + (direction[0] ?? 0) * amount * forceDt;
-                        this.vy[i] = (this.vy[i] ?? 0) + (direction[1] ?? 0) * amount * forceDt;
-                        this.vz[i] = (this.vz[i] ?? 0) + (direction[2] ?? 0) * amount * forceDt;
-                    } else if (force.type === 'point') {
+                        const amount = scalarValueAt(force.amount, 1, progress, seed, this.curves, context);
+                        fx += direction[0] * amount;
+                        fy += direction[1] * amount;
+                        fz += direction[2] * amount;
+                    } else if (type === 'point') {
+                        // case 1: r = pos - center；|r| > 0.01 时 F += (r / |r|) * amount * scale（无距离衰减）
                         const center = this.forcePosition(force);
                         const amount = this.spatialForceAmount(force, 1, progress, seed, context);
-                        const dx = (this.px[i] ?? 0) - center[0];
-                        const dy = (this.py[i] ?? 0) - center[1];
-                        const dz = (this.pz[i] ?? 0) - center[2];
-                        const radialLength = Math.max(0.001, Math.hypot(dx, dy, dz));
-                        const fallback = this.forceAxis(force, [1, 0, 0]);
-                        const radial: [number, number, number] = radialLength > 0.001 ? [dx / radialLength, dy / radialLength, dz / radialLength] : fallback;
-                        const falloff = 1 / Math.max(0.25, radialLength / Math.max(1, force.division ?? 16));
-                        this.vx[i] = (this.vx[i] ?? 0) + radial[0] * amount * falloff * forceDt;
-                        this.vy[i] = (this.vy[i] ?? 0) + radial[1] * amount * falloff * forceDt;
-                        this.vz[i] = (this.vz[i] ?? 0) + radial[2] * amount * falloff * forceDt;
-                    } else if (force.type === 'spin') {
-                        const center = this.forcePosition(force);
-                        const axis = this.forceAxis(force);
-                        const amount = this.spatialForceAmount(force, 1, progress, seed, context);
-                        const dx = (this.px[i] ?? 0) - center[0];
-                        const dy = (this.py[i] ?? 0) - center[1];
-                        const dz = (this.pz[i] ?? 0) - center[2];
-                        const axial = dx * axis[0] + dy * axis[1] + dz * axis[2];
-                        const radial: [number, number, number] = [
-                            dx - axis[0] * axial,
-                            dy - axis[1] * axial,
-                            dz - axis[2] * axial,
-                        ];
-                        const tangent = normalize3(cross3(axis, radial), [1, 0, 0]);
-                        const radialLength = Math.max(0.001, Math.hypot(radial[0], radial[1], radial[2]));
-                        const strength = amount * Math.max(0.25, radialLength / Math.max(1, force.division ?? 16));
-                        this.vx[i] = (this.vx[i] ?? 0) + tangent[0] * strength * forceDt;
-                        this.vy[i] = (this.vy[i] ?? 0) + tangent[1] * strength * forceDt;
-                        this.vz[i] = (this.vz[i] ?? 0) + tangent[2] * strength * forceDt;
-                    } else if (force.type === 'vortex') {
+                        const dx = px - center[0];
+                        const dy = py - center[1];
+                        const dz = pz - center[2];
+                        const radialLength = Math.hypot(dx, dy, dz);
+                        if (radialLength > 0.01) {
+                            const k = amount / radialLength;
+                            fx += dx * k;
+                            fy += dy * k;
+                            fz += dz * k;
+                        }
+                    } else if (type === 'vortex') {
+                        // case 2: 投影到垂直于 axis 的平面；yaw == 0 时纯径向，否则切向(r_perp×axis)*sin(yaw) + 径向*cos(yaw)
                         const center = this.forcePosition(force);
                         const axis = this.forceAxis(force);
                         const amount = this.spatialForceAmount(force, 0.5, progress, seed, context);
-                        const dx = (this.px[i] ?? 0) - (center[0] ?? 0);
-                        const dy = (this.py[i] ?? 0) - (center[1] ?? 0);
-                        const dz = (this.pz[i] ?? 0) - (center[2] ?? 0);
+                        const dx = px - center[0];
+                        const dy = py - center[1];
+                        const dz = pz - center[2];
                         const axial = dx * axis[0] + dy * axis[1] + dz * axis[2];
-                        const radial: [number, number, number] = [
-                            dx - axis[0] * axial,
-                            dy - axis[1] * axial,
-                            dz - axis[2] * axial,
-                        ];
-                        const radialLength = Math.max(0.001, Math.hypot(radial[0], radial[1], radial[2]));
-                        const tangent = normalize3(cross3(axis, radial), [1, 0, 0]);
-                        const scale = amount * Math.max(0.25, radialLength / Math.max(1, force.division ?? 16));
-                        this.vx[i] = (this.vx[i] ?? 0) + tangent[0] * scale * forceDt;
-                        this.vy[i] = (this.vy[i] ?? 0) + tangent[1] * scale * forceDt;
-                        this.vz[i] = (this.vz[i] ?? 0) + tangent[2] * scale * forceDt;
-                    } else if (force.type === 'turbulence') {
-                        const amount = this.spatialForceAmount(force, 1, progress, seed, context);
-                        const phase = Math.floor((this.systemAge + progress) * Math.max(1, force.division ?? 8));
-                        this.vx[i] = (this.vx[i] ?? 0) + (seeded(seed + phase, 41) * 2 - 1) * amount * forceDt;
-                        this.vy[i] = (this.vy[i] ?? 0) + (seeded(seed + phase, 42) * 2 - 1) * amount * forceDt;
-                        this.vz[i] = (this.vz[i] ?? 0) + (seeded(seed + phase, 43) * 2 - 1) * amount * forceDt;
+                        const rx = dx - axis[0] * axial;
+                        const ry = dy - axis[1] * axial;
+                        const rz = dz - axis[2] * axial;
+                        const radialLength = Math.hypot(rx, ry, rz);
+                        if (radialLength > 0.01) {
+                            const k = amount / radialLength;
+                            const yawVal = force.yaw ?? 0;
+                            if (yawVal === 0) {
+                                fx += rx * k;
+                                fy += ry * k;
+                                fz += rz * k;
+                            } else {
+                                const rad = degToRad(yawVal);
+                                const sinY = Math.sin(rad);
+                                const cosY = Math.cos(rad);
+                                const tangent = cross3([rx, ry, rz], axis);
+                                fx += (tangent[0] * sinY + rx * cosY) * k;
+                                fy += (tangent[1] * sinY + ry * cosY) * k;
+                                fz += (tangent[2] * sinY + rz * cosY) * k;
+                            }
+                        }
+                    } else if (type === 'spin') {
+                        // case 5: 对齐 ApplyForces.cpp:1084-1112：
+                        // 用 R(+theta) 计算目标旋转位置，用 R(-theta) 计算单位差向 u = normalize(p - R(-theta)*p)，
+                        // 再附带 -dot(v, u) * dt 消除径向速度分量，防止多帧离心飞散。
+                        const center = this.forcePosition(force);
+                        const axis = this.forceAxis(force);
+                        const amount = scalarValueAt(force.amount, 1, progress, seed, this.curves, context);
+                        if (dt > 1e-6 && amount !== 0) {
+                            const rx = px - center[0];
+                            const ry = py - center[1];
+                            const rz = pz - center[2];
+                            const theta = amount * dt;
+                            const cosT = Math.cos(theta);
+                            const sinT = Math.sin(theta);
+                            const oneMinusCos = 1 - cosT;
+                            const dot = axis[0] * rx + axis[1] * ry + axis[2] * rz;
+                            const c = cross3(axis, [rx, ry, rz]);
+                            const basePosX = rx * cosT + axis[0] * dot * oneMinusCos;
+                            const basePosY = ry * cosT + axis[1] * dot * oneMinusCos;
+                            const basePosZ = rz * cosT + axis[2] * dot * oneMinusCos;
+                            const rRotX = basePosX + c[0] * sinT;
+                            const rRotY = basePosY + c[1] * sinT;
+                            const rRotZ = basePosZ + c[2] * sinT;
+                            const rNegX = basePosX - c[0] * sinT;
+                            const rNegY = basePosY - c[1] * sinT;
+                            const rNegZ = basePosZ - c[2] * sinT;
+                            let ux = rx - rNegX;
+                            let uy = ry - rNegY;
+                            let uz = rz - rNegZ;
+                            const uLen = Math.hypot(ux, uy, uz);
+                            let radKill = 0;
+                            if (uLen > 1e-6) {
+                                ux /= uLen;
+                                uy /= uLen;
+                                uz /= uLen;
+                                radKill = -(vx * ux + vy * uy + vz * uz) * dt;
+                            } else {
+                                ux = 0;
+                                uy = 0;
+                                uz = 0;
+                            }
+                            const ddx = (rRotX - rx) + ux * radKill;
+                            const ddy = (rRotY - ry) + uy * radKill;
+                            const ddz = (rRotZ - rz) + uz * radKill;
+                            const scaleBack = mass / (dt * dt);
+                            fx += ddx * scaleBack;
+                            fy += ddy * scaleBack;
+                            fz += ddz * scaleBack;
+                        }
+                    } else if (type === 'turbulence') {
+                        // case 4: SParticleTurbulence::Turbulence 确定性 3D 梯度噪声向量场
+                        const amount = scalarValueAt(force.amount, 1, progress, seed, this.curves, context);
+                        const tVec = sampleTurbulenceVector(px, py, pz, this.systemAge);
+                        fx += tVec[0] * amount;
+                        fy += tVec[1] * amount;
+                        fz += tVec[2] * amount;
                     }
                 }
-                if (activeForces.length > 0) {
-                    moveVx = (startVx + (this.vx[i] ?? 0)) * 0.5;
-                    moveVy = (startVy + (this.vy[i] ?? 0)) * 0.5;
-                    moveVz = (startVz + (this.vz[i] ?? 0)) * 0.5;
-                }
+                const nextVx = vx + fx * forceDt;
+                const nextVy = vy + fy * forceDt;
+                const nextVz = vz + fz * forceDt;
+                this.vx[i] = nextVx;
+                this.vy[i] = nextVy;
+                this.vz[i] = nextVz;
+                this.px[i] = px + nextVx * dt;
+                this.py[i] = py + nextVy * dt;
+                this.pz[i] = pz + nextVz * dt;
             }
-            if (!usedExactFriction) {
-                moveVx = activeForces.length > 0 ? moveVx : this.vx[i] ?? 0;
-                moveVy = activeForces.length > 0 ? moveVy : this.vy[i] ?? 0;
-                moveVz = activeForces.length > 0 ? moveVz : this.vz[i] ?? 0;
-            }
-            this.px[i] = (this.px[i] ?? 0) + moveVx * dt;
-            this.py[i] = (this.py[i] ?? 0) + moveVy * dt;
-            this.pz[i] = (this.pz[i] ?? 0) + moveVz * dt;
             this.rot[i] = (this.rot[i] ?? 0) + (this.rotSpeed[i] ?? 0) * dt;
         }
     }
@@ -894,12 +1089,17 @@ function buildChildSystems(
     animations: AnimationCurve[],
     forces: Force[],
     scale: number,
+    depth = 0,
 ): void {
+    if (depth >= MAX_CHILD_DEPTH) return;
     const anchors = parent.anchorsForChildren();
     for (const child of parent.subsystem.childsystems ?? []) {
         // Budget for the parent particles that can be alive at once, not the whole capacity.
-        const capacity = Math.round((child.maxAmount ?? 128) * Math.min(anchors.slots, CHILD_PARENT_SLOTS));
-        parent.children.push(new ParticleSystemSim(child, animations, forces, scale, anchors, capacity));
+        const capacity = Math.round((child.maxAmount ?? DEFAULT_MAX_AMOUNT) * Math.min(anchors.slots, CHILD_PARENT_SLOTS));
+        const childSim = new ParticleSystemSim(child, animations, forces, scale, anchors, capacity);
+        parent.children.push(childSim);
+        // 递归构建多层嵌套子系统（上限 MAX_CHILD_DEPTH）
+        buildChildSystems(childSim, animations, forces, scale, depth + 1);
     }
 }
 

@@ -57,7 +57,11 @@ void main() {
     vec3 trailAxis = instancePos - instanceTail;
     float trailLength = length(trailAxis);
     vec3 trailAlong = trailLength > 0.0001 ? trailAxis / trailLength : up;
-    vec3 trailSide = cross(trailAlong, uCameraForward);
+    vec3 trailSide = mix(
+        normalize(vec3(-trailAlong.z, 0.0, trailAlong.x) + vec3(0.0001, 0.0, 0.0)),
+        cross(trailAlong, uCameraForward),
+        uBillboard
+    );
     trailSide = length(trailSide) > 0.0001 ? normalize(trailSide) : right;
     vec3 trailPos = mix(instanceTail, instancePos, local.y + 0.5) + trailSide * local.x * instanceSize;
     vec3 worldPos = mix(quadPos, trailPos, uTrail);
@@ -75,7 +79,8 @@ void main() {
     vec2 tileUv = max(vec2(0.0), tile - 2.0 * uTexel);
     vUv = origin0 + uTexel + uv * tileUv;
     vUvNext = origin1 + uTexel + uv * tileUv;
-    vFrameBlend = clamp(instanceFrameBlend, 0.0, 1.0);
+    // 原版 VertexParticleTrail 不做精灵表交叉淡化
+    vFrameBlend = mix(clamp(instanceFrameBlend, 0.0, 1.0), 0.0, uTrail);
     // gfx/FX/particle.shader:158/182: the asset's vertex colour is gamma-space, converted with
     // ToLinear before the fragment multiplies it by the (sRGB-decoded) texture.
     vColor = vec4(pow(max(instanceColor.rgb, vec3(0.0)), vec3(2.2)), instanceColor.a);
@@ -92,6 +97,7 @@ varying vec4 vColor;
 void main() {
     vec4 texel = mix(vec4(1.0), mix(texture2D(uMap, vUv), texture2D(uMap, vUvNext), vFrameBlend), uUseTexture);
     vec4 outColor = texel * vColor;
+    // 对齐原版 gfx/FX/particle.shader:195（抑制泛光：vColor.a *= 0.8）
     outColor.a *= 0.8;
     if (outColor.a < 0.01) discard;
     gl_FragColor = outColor;
@@ -155,14 +161,44 @@ function createGeometry(capacity: number): Batch['geometry'] {
     return geometry;
 }
 
-function blendMode(subsystem: Subsystem): THREE.Blending {
-    const shader = subsystem.texture?.shader?.toLowerCase() ?? '';
-    return shader.includes('alphablend') ? THREE.NormalBlending : THREE.AdditiveBlending;
-}
-
-function isAdditive(subsystem: Subsystem): boolean {
-    const shader = subsystem.texture?.shader?.toLowerCase() ?? '';
-    return shader.includes('additive') || (!shader.includes('alphablend') && !shader.includes('prealpha'));
+/**
+ * 对齐原版 `gfx/FX/particle.shader:249-366` 的 Effect → BlendState 映射：
+ * - `ParticlePreAlphaBlend*`：`SourceBlend = ONE`, `DestBlend = INV_SRC_ALPHA`
+ * - `ParticleAlphaBlendTrail*`：原版实际绑定 `BlendStateAdditive`
+ * - `ParticleAlphaBlend` / `ParticleAlphaBlendNoBillboard`：`SRC_ALPHA, INV_SRC_ALPHA`
+ * - 其余（`ParticleAdditive*` / 缺省）：`SRC_ALPHA, ONE`
+ */
+export function particleBlendConfig(shaderName: string | undefined): {
+    blending: THREE.Blending;
+    blendSrc?: THREE.BlendingSrcFactor;
+    blendDst?: THREE.BlendingDstFactor;
+    blendEquation?: THREE.BlendingEquation;
+    additive: boolean;
+    premultiplied: boolean;
+} {
+    const shader = (shaderName ?? '').toLowerCase();
+    if (shader.includes('prealpha')) {
+        return {
+            blending: THREE.CustomBlending,
+            blendSrc: THREE.OneFactor,
+            blendDst: THREE.OneMinusSrcAlphaFactor,
+            blendEquation: THREE.AddEquation,
+            additive: false,
+            premultiplied: true,
+        };
+    }
+    if (shader.includes('alphablend') && !shader.includes('trail')) {
+        return {
+            blending: THREE.NormalBlending,
+            additive: false,
+            premultiplied: false,
+        };
+    }
+    return {
+        blending: THREE.AdditiveBlending,
+        additive: true,
+        premultiplied: false,
+    };
 }
 
 /**
@@ -384,10 +420,10 @@ export class ParticleRenderer {
 
         const cols = Math.max(1, system.subsystem.texture?.x ?? 1);
         const rows = Math.max(1, system.subsystem.texture?.y ?? 1);
-        const additive = isAdditive(system.subsystem);
+        const shaderName = system.subsystem.texture?.shader?.toLowerCase() ?? '';
+        const blendCfg = particleBlendConfig(shaderName);
         // `ParticleAdditiveNoDepth` is the one effect in `gfx/FX/particle.shader` that binds
         // `DepthStencilNoZ` (`DepthEnable = no`); the other effects test against the scene.
-        const shaderName = system.subsystem.texture?.shader?.toLowerCase() ?? '';
         const noDepth = usesNoDepth(shaderName);
         const material = new THREE.ShaderMaterial({
             vertexShader: VERTEX_SHADER,
@@ -396,8 +432,11 @@ export class ParticleRenderer {
             depthTest: !noDepth,
             depthWrite: false,
             side: THREE.DoubleSide,
-            blending: blendMode(system.subsystem),
-            premultipliedAlpha: (system.subsystem.texture?.shader?.toLowerCase() ?? '').includes('prealpha'),
+            blending: blendCfg.blending,
+            blendSrc: blendCfg.blendSrc,
+            blendDst: blendCfg.blendDst,
+            blendEquation: blendCfg.blendEquation,
+            premultipliedAlpha: blendCfg.premultiplied,
             uniforms: {
                 uMap: { value: texture },
                 uUseTexture: { value: expectedTexture ? 1 : 0 },
@@ -413,7 +452,7 @@ export class ParticleRenderer {
         });
         const mesh = new THREE.Mesh(geometry, material);
         mesh.frustumCulled = false;
-        mesh.renderOrder = additive ? 20 : 10;
+        mesh.renderOrder = blendCfg.additive ? 20 : 10;
         this.scene.add(mesh);
         const batch = {
             system,

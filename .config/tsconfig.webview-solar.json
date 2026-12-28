@@ -5,12 +5,20 @@
     "extends": "../tsconfig.json",
     "include": [
         "../client/webview/solarSystemPreview.ts",
+        "../client/webview/solarSystem3D.ts",
+        "../client/webview/entityModelRuntime.ts",
+        "../client/webview/pdxMeshParser.ts",
+        "../client/webview/bcDecode.ts",
+        "../client/webview/environmentTypes.ts",
+        "../client/webview/environmentUi.ts",
+        "../client/webview/skyboxEnvironment.ts",
         "../client/webview/vscode.d.ts"
     ],
     "exclude": [
         "../client/extension/**",
         "../client/test/**",
         "../client/webview/guiPreview.ts",
-        "../client/webview/particlePreview.ts"
+        "../client/webview/particlePreview.ts",
+        "../client/webview/entityPreview.ts"
     ]
 }

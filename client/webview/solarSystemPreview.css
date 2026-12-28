@@ -154,6 +154,119 @@ input:focus-visible,
     width: 100%;
 }
 
+#solar-3d-host,
+#solar-3d-labels {
+    display: none;
+    height: 100%;
+    inset: 0;
+    position: absolute;
+    width: 100%;
+}
+
+#solar-3d-labels {
+    overflow: hidden;
+    pointer-events: none;
+}
+
+.solar-3d-label {
+    color: rgba(220, 232, 250, 0.9);
+    font-size: 11px;
+    left: 0;
+    position: absolute;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+    top: 0;
+    white-space: nowrap;
+}
+
+.solar-3d-label-megastructure {
+    color: #ffcc80;
+    font-weight: 600;
+}
+
+.solar-3d-label-ambient {
+    color: #80cbc4;
+    font-size: 10px;
+}
+
+#solar-3d-status {
+    bottom: 12px;
+    color: var(--text-secondary);
+    font-size: 11px;
+    padding: 6px 10px;
+    right: 12px;
+}
+
+body.is-3d-mode #viewport-metrics,
+body.is-3d-mode #interaction-hint {
+    display: none;
+}
+
+#env-ui-slot {
+    align-items: center;
+    display: inline-flex;
+    margin-left: 4px;
+}
+
+.env-ui {
+    align-items: center;
+    display: inline-flex;
+    gap: 4px;
+    font-size: 11px;
+}
+
+.env-ui-label {
+    color: var(--text-secondary);
+}
+
+.env-preset-select {
+    background: var(--input-bg);
+    border: 1px solid var(--input-border);
+    border-radius: 3px;
+    color: var(--input-fg);
+    font-size: 11px;
+    height: 22px;
+    max-width: 120px;
+}
+
+.env-lut-label {
+    align-items: center;
+    color: var(--text-secondary);
+    display: inline-flex;
+    gap: 2px;
+}
+
+.object-item {
+    align-items: center;
+    border-radius: 4px;
+    cursor: pointer;
+    display: flex;
+    gap: 8px;
+    justify-content: space-between;
+    padding: 5px 8px;
+}
+
+.object-item:hover {
+    background: var(--hover-bg);
+}
+
+.object-item.selected {
+    background: var(--accent-bg);
+    color: var(--accent-fg);
+}
+
+.object-item-main {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.object-item-meta {
+    color: var(--text-muted);
+    flex: 0 0 auto;
+    font-size: 10px;
+}
+
 #view-toolbar {
     gap: 3px;
     left: 12px;

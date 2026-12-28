@@ -1,0 +1,106 @@
+/**
+ * 星系 3D 预览场景的共享通信协议类型（Extension Host 与 Webview 共用，零 Node/DOM 依赖）。
+ */
+
+export interface SolarResolvedMeshSetting {
+    name: string;
+    index?: number;
+    diffuse?: string;
+    normal?: string;
+    specular?: string;
+    shader?: string;
+}
+
+export interface SolarEntityAttachData {
+    locatorName: string;
+    entityName: string;
+    meshBase64?: string;
+    resolvedMeshSettings: SolarResolvedMeshSetting[];
+    textureMap: Record<string, string>;
+    scale?: number;
+    meshScale?: number;
+    locators: Array<{
+        name: string;
+        position?: [number, number, number];
+        rotation?: [number, number, number];
+        scale?: number;
+    }>;
+    attachData?: SolarEntityAttachData[];
+    gameData?: {
+        bloomFactor?: number;
+        uvAnimationSpeed?: number;
+        uvAnimationDirection?: [number, number];
+        dissolveOnDeath?: number;
+    } | null;
+}
+
+export interface SolarEntityAssetPayload {
+    name: string;
+    pdxmesh?: string;
+    meshBase64?: string;
+    scale?: number;
+    meshScale?: number;
+    resolvedMeshSettings: SolarResolvedMeshSetting[];
+    textureMap: Record<string, string>;
+    locators: Array<{
+        name: string;
+        position?: [number, number, number];
+        rotation?: [number, number, number];
+        scale?: number;
+    }>;
+    attachData?: SolarEntityAttachData[];
+    gameData?: {
+        bloomFactor?: number;
+        uvAnimationSpeed?: number;
+        uvAnimationDirection?: [number, number];
+        dissolveOnDeath?: number;
+    } | null;
+    planetClass?: {
+        key: string;
+        entityScale: number;
+        atmosphereColor?: [number, number, number];
+        atmosphereIntensity?: number;
+        atmosphereWidth?: number;
+    };
+}
+
+export interface SolarMegastructureMeta {
+    key: string;
+    entity?: string;
+    constructionEntity?: string;
+    placeOnPlanetPlane: boolean;
+    entityOffset: [number, number, number];
+    scale?: number;
+}
+
+export interface SolarAmbientObjectMeta {
+    key: string;
+    entity?: string;
+    scale?: number;
+    selectable: boolean;
+    showName: boolean;
+}
+
+export interface SolarSystemObjectDefsPayload {
+    megastructures: Record<string, SolarMegastructureMeta>;
+    ambientObjects: Record<string, SolarAmbientObjectMeta>;
+    /** 星类 key -> worldgfx id */
+    starClassWorlds: Record<string, string>;
+    /** 行星类 key -> 默认实体名与大气/缩放信息 */
+    planetClassEntities: Record<string, {
+        entity?: string;
+        entityScale: number;
+        atmosphereColor?: [number, number, number];
+        atmosphereIntensity?: number;
+        atmosphereWidth?: number;
+    }>;
+}
+
+export interface SolarSystemAssetsMessage {
+    command: 'systemAssets';
+    requestId: number;
+    systemIndex: number;
+    assets: Record<string, SolarEntityAssetPayload>;
+    missingEntities: string[];
+    budgetTruncated: boolean;
+}

@@ -79,6 +79,8 @@ export default [
             indent: false,
         },
         plugins: [
+            resolve({ browser: true }),
+            commonjs(),
             typescript({
                 tsconfig: ".config/tsconfig.webview-solar.json",
                 clean: true,

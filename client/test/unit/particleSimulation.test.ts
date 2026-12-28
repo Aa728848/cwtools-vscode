@@ -1,5 +1,7 @@
 import { expect } from 'chai';
-import { evalCurve } from '../../webview/curveEditor';
+import * as THREE from 'three';
+import { buildEngineCurveLut, evalCurve, sampleEngineCurve } from '../../webview/curveEditor';
+import { particleBlendConfig } from '../../webview/particleRenderer';
 import { ParticleEffectSimulation } from '../../webview/particleSimulation';
 import type { ParticleEffect } from '../../webview/particleTypes';
 
@@ -468,8 +470,11 @@ describe('particle curve and simulation', () => {
         const noForceZ = noForce.systems[0]!.buffer.positions[2] ?? 0;
         const coarseZ = coarseFriction.systems[0]!.buffer.positions[2] ?? 0;
         const fineZ = fineFriction.systems[0]!.buffer.positions[2] ?? 0;
+        // 对齐 4.6 ApplyForces case 3（系数 1.0）：x(1) = v0 * (1 - e^-k) / k ≈ 2.1975
+        const expectedZ = 10 * (1 - Math.exp(-4.5)) / 4.5;
         expect(noForceZ).to.be.greaterThan(9);
-        expect(coarseZ).to.be.lessThan(noForceZ * 0.15);
+        expect(coarseZ).to.be.closeTo(expectedZ, 0.01);
+        expect(coarseZ).to.be.lessThan(noForceZ * 0.25);
         expect(coarseZ).to.be.closeTo(fineZ, 0.001);
     });
 
@@ -564,5 +569,280 @@ describe('particle curve and simulation', () => {
         const buffer = sim.systems[0]!.buffer;
         expect(buffer.count).to.be.greaterThan(0);
         expect(buffer.trailTails[2]).to.be.lessThan(buffer.positions[2] ?? 0);
+    });
+
+    it('samples engine 64-point Catmull-Rom LUT with mirrored endpoints', () => {
+        const points = [{ x: 0, y: 0 }, { x: 0.5, y: 1 }, { x: 1, y: 0 }];
+        const lut = buildEngineCurveLut(points);
+        expect(lut).to.have.length(64);
+        expect(sampleEngineCurve(points, 0)).to.be.closeTo(0, 0.01);
+        expect(sampleEngineCurve(points, 0.5)).to.be.closeTo(1, 0.05);
+        expect(sampleEngineCurve(points, 1)).to.be.closeTo(0, 0.01);
+    });
+
+    it('supports ADD, MUL, ABS curve ops and repeats by end = start + duration', () => {
+        const makeEffect = (op: 'ADD' | 'MUL' | 'ABS', repeat: boolean): ParticleEffect => ({
+            name: `op_${op}`,
+            subsystems: [{
+                name: 's',
+                maxAmount: 1,
+                emitterType: 'point',
+                duration: { value: 0 },
+                life: { value: 2 },
+                emission: { value: 1 },
+                velocity: { value: 0 },
+                size: { value: 3, curve: 'c' },
+            }],
+            animations: [{
+                name: 'c',
+                start: 0.5,
+                duration: 0.5,
+                minValue: 0,
+                maxValue: 2,
+                points: [{ x: 0, y: 0 }, { x: 1, y: 1 }],
+                op,
+                time: 'system',
+                repeat,
+            }],
+            forces: [],
+        });
+
+        const addSim = new ParticleEffectSimulation(makeEffect('ADD', false));
+        const mulSim = new ParticleEffectSimulation(makeEffect('MUL', false));
+        const absSim = new ParticleEffectSimulation(makeEffect('ABS', false));
+        const repSim = new ParticleEffectSimulation(makeEffect('ABS', true));
+        for (let i = 0; i < 15; i++) {
+            addSim.update(0.05);
+            mulSim.update(0.05);
+            absSim.update(0.05);
+            repSim.update(0.05);
+        }
+        // systemAge = 0.75 -> localT = 0.5 -> mapped = 1.0
+        expect(addSim.systems[0]!.buffer.sizes[0]).to.be.closeTo(4, 0.02);
+        expect(mulSim.systems[0]!.buffer.sizes[0]).to.be.closeTo(3, 0.02);
+        expect(absSim.systems[0]!.buffer.sizes[0]).to.be.closeTo(1, 0.02);
+
+        // 再推进 1.0s 至 systemAge = 1.75 -> repeat 按 end = 1.0 取模为 0.75 -> mapped = 1.0
+        for (let i = 0; i < 20; i++) {
+            absSim.update(0.05);
+            repSim.update(0.05);
+        }
+        expect(absSim.systems[0]!.buffer.sizes[0]).to.be.closeTo(2, 0.02);
+        expect(repSim.systems[0]!.buffer.sizes[0]).to.be.closeTo(1, 0.02);
+    });
+
+    it('applies point force without distance falloff and handles vortex yaw=0 vs nonzero', () => {
+        const pointAt = (xDist: number): number => {
+            const sim = new ParticleEffectSimulation({
+                name: 'pt',
+                subsystems: [{
+                    name: 's',
+                    maxAmount: 1,
+                    emitterType: 'point',
+                    position: { x: { value: xDist }, y: { value: 0 }, z: { value: 0 } },
+                    duration: { value: 0 },
+                    life: { value: 1 },
+                    emission: { value: 1 },
+                    velocity: { value: 0 },
+                    force: 'f',
+                }],
+                animations: [],
+                forces: [{ name: 'f', type: 'point', position: [0, 0, 0], amount: { value: 10 } }],
+            });
+            sim.update(0.05);
+            return (sim.systems[0]!.buffer.positions[2] ?? 0) - (-xDist);
+        };
+        // 距离 2 与距离 20 施加完全相同的单位径向加速度（无 1/r 衰减）
+        expect(pointAt(2)).to.be.closeTo(pointAt(20), 0.001);
+
+        const vortexTest = (yaw: number): [number, number] => {
+            const sim = new ParticleEffectSimulation({
+                name: 'vx',
+                subsystems: [{
+                    name: 's',
+                    maxAmount: 1,
+                    emitterType: 'point',
+                    position: { x: { value: 2 }, y: { value: 0 }, z: { value: 0 } },
+                    duration: { value: 0 },
+                    life: { value: 1 },
+                    emission: { value: 1 },
+                    velocity: { value: 0 },
+                    force: 'v',
+                }],
+                animations: [],
+                forces: [{ name: 'v', type: 'vortex', position: [0, 0, 0], direction: [0, 1, 0], yaw, amount: { value: 10 } }],
+            });
+            sim.update(0.05);
+            return [sim.systems[0]!.buffer.positions[0] ?? 0, (sim.systems[0]!.buffer.positions[2] ?? 0) + 2];
+        };
+        const [radX, radZ] = vortexTest(0);
+        expect(Math.abs(radX)).to.be.lessThan(0.0001);
+        expect(radZ).to.be.lessThan(0);
+
+        const [swirlX, swirlZ] = vortexTest(90);
+        expect(Math.abs(swirlX)).to.be.greaterThan(0.01);
+        expect(Math.abs(swirlZ)).to.be.lessThan(0.0001);
+    });
+
+    it('keeps spin radius bounded across multiple steps and turbulence deterministic', () => {
+        const spinSim = new ParticleEffectSimulation({
+            name: 'spin_stable',
+            subsystems: [{
+                name: 's',
+                maxAmount: 1,
+                emitterType: 'point',
+                position: { x: { value: 2 }, y: { value: 0 }, z: { value: 0 } },
+                duration: { value: 0 },
+                life: { value: 2 },
+                emission: { value: 1 },
+                velocity: { value: 0 },
+                force: 'sp',
+            }],
+            animations: [],
+            forces: [{ name: 'sp', type: 'spin', position: [0, 0, 0], direction: [0, 1, 0], amount: { value: 2 } }],
+        });
+        for (let i = 0; i < 20; i++) spinSim.update(0.05);
+        const sx = spinSim.systems[0]!.buffer.positions[0] ?? 0;
+        const sz = spinSim.systems[0]!.buffer.positions[2] ?? 0;
+        expect(Math.hypot(sx, sz)).to.be.closeTo(2, 0.25);
+
+        const makeTurb = () => new ParticleEffectSimulation({
+            name: 'turb',
+            subsystems: [{
+                name: 's',
+                maxAmount: 1,
+                emitterType: 'point',
+                position: { x: { value: 1.2 }, y: { value: 0.4 }, z: { value: -0.7 } },
+                duration: { value: 0 },
+                life: { value: 1 },
+                emission: { value: 1 },
+                velocity: { value: 0 },
+                force: 't',
+            }],
+            animations: [],
+            forces: [{ name: 't', type: 'turbulence', amount: { value: 5 } }],
+        });
+        const t1 = makeTurb();
+        const t2 = makeTurb();
+        for (let i = 0; i < 5; i++) {
+            t1.update(0.05);
+            t2.update(0.05);
+        }
+        expect(Array.from(t1.systems[0]!.buffer.positions.slice(0, 3)))
+            .to.deep.equal(Array.from(t2.systems[0]!.buffer.positions.slice(0, 3)));
+    });
+
+    it('supports emitter_yaw, pulse gating, local_force=false, and nested childsystems', () => {
+        const yawSim = new ParticleEffectSimulation({
+            name: 'emit_yaw',
+            subsystems: [{
+                name: 's',
+                maxAmount: 1,
+                emitterType: 'point',
+                emitterYaw: { value: 90 },
+                duration: { value: 0 },
+                life: { value: 1 },
+                emission: { value: 1 },
+                velocity: { value: 10 },
+            }],
+            animations: [],
+            forces: [],
+        });
+        yawSim.update(0.05);
+        expect(yawSim.systems[0]!.buffer.positions[0]).to.be.closeTo(0.5, 0.01);
+        expect(Math.abs(yawSim.systems[0]!.buffer.positions[2] ?? 0)).to.be.lessThan(0.01);
+
+        const pulseSim = new ParticleEffectSimulation({
+            name: 'pulse',
+            subsystems: [{
+                name: 's',
+                maxAmount: 20,
+                emitterType: 'point',
+                duration: { value: -1 },
+                emissionPulseDuration: { value: 0.1 },
+                emissionPulseSilence: { value: 0.2 },
+                life: { value: 5 },
+                emission: { value: 20 },
+                velocity: { value: 0 },
+            }],
+            animations: [],
+            forces: [],
+        });
+        pulseSim.update(0.05);
+        pulseSim.update(0.05);
+        pulseSim.update(0.05);
+        const countAtSilenceStart = pulseSim.systems[0]!.buffer.count;
+        pulseSim.update(0.05);
+        pulseSim.update(0.05);
+        expect(pulseSim.systems[0]!.buffer.count).to.equal(countAtSilenceStart);
+
+        const worldForceSim = new ParticleEffectSimulation({
+            name: 'world_force',
+            subsystems: [{
+                name: 's',
+                maxAmount: 1,
+                emitterType: 'point',
+                localSpace: false,
+                duration: { value: 0 },
+                life: { value: 1 },
+                emission: { value: 1 },
+                velocity: { value: 0 },
+                force: 'pt',
+            }],
+            animations: [],
+            forces: [{ name: 'pt', type: 'point', position: [0, 0, 0], localForce: false, amount: { value: 10 } }],
+        });
+        worldForceSim.spawnTransform = new THREE.Matrix4().makeTranslation(5, 0, 0);
+        worldForceSim.update(0.05);
+        // 力场固定在世界原点，粒子在 x=+5 应沿 +X 被排斥
+        expect(worldForceSim.systems[0]!.buffer.positions[0]).to.be.greaterThan(5);
+
+        const nestedSim = new ParticleEffectSimulation({
+            name: 'nested',
+            subsystems: [{
+                name: 'root',
+                maxAmount: 1,
+                emitterType: 'point',
+                duration: { value: 0 },
+                life: { value: 2 },
+                emission: { value: 1 },
+                childsystems: [{
+                    name: 'mid',
+                    maxAmount: 1,
+                    emitterType: 'point',
+                    duration: { value: 0 },
+                    life: { value: 2 },
+                    emission: { value: 1 },
+                    childsystems: [{
+                        name: 'leaf',
+                        maxAmount: 1,
+                        emitterType: 'point',
+                        duration: { value: 0 },
+                        life: { value: 2 },
+                        emission: { value: 1 },
+                    }],
+                }],
+            }],
+            animations: [],
+            forces: [],
+        });
+        expect(nestedSim.renderSystems).to.have.length(3);
+    });
+
+    it('maps particle shader names to engine blend states', () => {
+        const preAlpha = particleBlendConfig('ParticlePreAlphaBlend');
+        expect(preAlpha.blending).to.equal(THREE.CustomBlending);
+        expect(preAlpha.blendSrc).to.equal(THREE.OneFactor);
+        expect(preAlpha.blendDst).to.equal(THREE.OneMinusSrcAlphaFactor);
+        expect(preAlpha.premultiplied).to.equal(true);
+
+        const trailAlpha = particleBlendConfig('ParticleAlphaBlendTrail');
+        expect(trailAlpha.blending).to.equal(THREE.AdditiveBlending);
+
+        const normalAlpha = particleBlendConfig('ParticleAlphaBlend');
+        expect(normalAlpha.blending).to.equal(THREE.NormalBlending);
+
+        const additive = particleBlendConfig('ParticleAdditive');
+        expect(additive.blending).to.equal(THREE.AdditiveBlending);
     });
 });

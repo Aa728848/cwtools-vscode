@@ -1,49 +1,29 @@
 /**
- * PdxMeshAstralRift material -- Round 5.
+ * PdxMeshAstralRift 材质注入 — 对齐 `gfx/FX/pdxmesh_astral_rift.fxh:30-88`。
  *
- * Unlike Round 3 (procedural) and Round 4 (procedural), AstralRift is a
- * *lit* PBR material with a single sparkle injection. The engine source
- * (`gfx/FX/pdxmesh_astral_rift.fxh:30-90`) builds up `LightingProperties`,
- * runs the standard `CalculateSystemPointLight` / `CalculatePointLights` /
- * `ComposeLight` pipeline, then adds:
- *
- *   - line 52-53: sparkle via `tex2D(CustomTexture, vUV1 + UVAnimationTime * SparkleUVAnimationSpeed)`
- *   - line 86: `lerp(Color, Diffuse.rgb, Emissive)` where `Emissive = NormalMapSampled.b`
- *
- * The standard PBR pipeline is exactly what `MeshStandardMaterial` already
- * gives us, so the lit half is reused. The only fragment patch needed is the
- * sparkle additive on `diffuseColor` *before* lighting -- the only thing the
- * standard material's shader does not already do. (The `Emissive` lerp is
- * omitted for now; if a vanilla AstralRift entity reads as visibly flatter
- * than in-game, that is the place to lift the `lerp(Color, Diffuse.rgb, Emissive)`
- * step into an `<aomap_fragment>`-shaped post-lighting patch.)
- *
- * Engine uniforms needed: `SparkleIntensity`, `SparkleUVAnimationSpeed`,
- * `UVAnimationTime`, `BloomFactor` (CB slot AstralRiftConstants). Of these, the
- * first three ride the global shader-time clock so play/pause freezes the
- * sparkle alongside flow-map scroll, WPO displacement, and the ExtraD UV
- * animation.
- *
- * The `CustomTexture` sampler (slot 11) is bound by the engine at runtime.
- * The host has no field for it; we ship a procedural 1x1 white default so a
- * vanilla AstralRift mesh with no dissolve overlay stays at the sparkle
- * level the empty texture allows -- matching the engine's "no overlay"
- * default.
+ * - 修复原 `uSparkleUVAnimationSpeed` / `uSparkleUvAnimationSpeed` 大小写不一致导致的闪光静止 bug；
+ * - 优先使用顶点第二套 UV（`uv1`），缺失时回退到 `vMapUv`；
+ * - 补齐原版 `Color = lerp(Color, Diffuse.rgb, Emissive)` 自发光插值（`NormalMap.b` 遮罩）；
+ * - 支持传入外部 `customTexture`，未提供时复用共享 1×1 白色兜底贴图。
  */
-
 import * as THREE from 'three';
 import { registerAnimatables } from '../shaderAnimation';
 
 export interface AstralRiftUniforms {
-    /** game_data.sparkle_intensity; the engine default is 1.0. */
+    /** `game_data.sparkle_intensity`，原版默认 1.0 */
     sparkleIntensity: { value: number };
-    /** game_data.sparkle_uv_animation_speed; the engine default is 0.0 (static). */
+    /** `game_data.sparkle_uv_animation_speed`，原版默认 0.0 */
     sparkleUvAnimationSpeed: { value: number };
-    /** game_data.uv_animation_time, sampled each frame. */
+    /** 全局着色器时间时钟（秒） */
     uvAnimationTime: { value: number };
 }
 
-// 懒加载共享兜底贴图，避免重复创建泄漏显存
+export interface AstralRiftOptions {
+    /** 可选的外部 `CustomTexture` 闪光遮罩贴图 */
+    customTexture?: THREE.Texture | null;
+}
+
+// 懒加载共享 1×1 白色兜底贴图，避免重复创建泄露显存
 let sharedWhiteFallback: THREE.DataTexture | null = null;
 
 function makeWhiteTexture(): THREE.DataTexture {
@@ -57,42 +37,56 @@ function makeWhiteTexture(): THREE.DataTexture {
     return sharedWhiteFallback;
 }
 
+const VERTEX_PREAMBLE = /* glsl */ `
+#ifdef USE_UV1
+    varying vec2 vPdxAstralUv1;
+#endif
+`;
+
+const VERTEX_BODY = /* glsl */ `
+#ifdef USE_UV1
+    vPdxAstralUv1 = uv1;
+#endif
+`;
+
 const FRAGMENT_PREAMBLE = /* glsl */ `
 uniform sampler2D uSparkleCustomTexture;
 uniform float uSparkleIntensity;
 uniform float uSparkleUVAnimationSpeed;
 uniform float uSparkleTime;
+#ifdef USE_UV1
+    varying vec2 vPdxAstralUv1;
+#endif
 `;
 
-/**
- * The patch itself: a statement block, not a translation unit.
- *
- * It used to be prepended to the whole fragment shader, which put `diffuseColor` and `vMapUv`
- * at global scope -- a syntax error on the first real compile (the injection had never run on
- * three r184 because the old `<output_fragment>` token no longer exists). It belongs directly
- * after `<color_fragment>`, inside `main`.
- */
-const FRAGMENT_BLOCK = /* glsl */ `
+const FRAGMENT_SPARKLE_BLOCK = /* glsl */ `
 {
-    vec4 sparkleEffect = texture2D(uSparkleCustomTexture, vMapUv + uSparkleUVAnimationSpeed * uSparkleTime);
+    #ifdef USE_UV1
+        vec2 astralUv1 = vPdxAstralUv1;
+    #else
+        vec2 astralUv1 = vMapUv;
+    #endif
+    vec4 sparkleEffect = texture2D(uSparkleCustomTexture, astralUv1 + uSparkleUVAnimationSpeed * uSparkleTime);
     diffuseColor.rgb += sparkleEffect.rgb * sparkleEffect.a * uSparkleIntensity;
 }
 `;
 
-/**
- * Install the AstralRift sparkle injection on a `MeshStandardMaterial`. The
- * host is expected to have built the material with `map` (the engine's
- * `DiffuseMap`), `normalMap` (the engine's `NormalMap` -- `.b` channel is
- * Emissive in the engine but we do not consume it in this round), and
- * `roughnessMap` / `metalnessMap` packed into `SpecularMap` per the engine
- * convention. The patch adds the sparkle additive on `diffuseColor`; everything
- * else stays on three.js's PBR pipeline.
- *
- * The `uvAnimationTime` holder is registered with the global shader-time clock
- * so play/pause freezes the sparkle stream alongside flow-map scroll, WPO
- * displacement, and the ExtraD UV animation.
- */
-export function installAstralRiftMaterial(mat: THREE.MeshStandardMaterial): AstralRiftUniforms {
+// 对齐 pdxmesh_astral_rift.fxh:86：Color = lerp(Color, Diffuse.rgb, Emissive)
+const FRAGMENT_EMISSIVE_LERP_BLOCK = /* glsl */ `
+#include <opaque_fragment>
+#if defined(USE_NORMALMAP) && defined(USE_MAP)
+{
+    float astralEmissive = texture2D(normalMap, vNormalMapUv).b;
+    vec3 astralBase = texture2D(map, vMapUv).rgb;
+    outgoingLight = mix(outgoingLight, astralBase, clamp(astralEmissive, 0.0, 1.0));
+}
+#endif
+`;
+
+export function installAstralRiftMaterial(
+    mat: THREE.MeshStandardMaterial,
+    options: AstralRiftOptions = {},
+): AstralRiftUniforms {
     const uniforms: AstralRiftUniforms = {
         sparkleIntensity: { value: 1.0 },
         sparkleUvAnimationSpeed: { value: 0.0 },
@@ -103,24 +97,32 @@ export function installAstralRiftMaterial(mat: THREE.MeshStandardMaterial): Astr
     mat.onBeforeCompile = (shader, renderer) => {
         if (typeof previous === 'function') previous.call(mat, shader, renderer);
 
-        shader.uniforms.uSparkleCustomTexture = { value: makeWhiteTexture() };
+        shader.uniforms.uSparkleCustomTexture = { value: options.customTexture ?? makeWhiteTexture() };
         shader.uniforms.uSparkleIntensity = uniforms.sparkleIntensity;
-        shader.uniforms.uSparkleUvAnimationSpeed = uniforms.sparkleUvAnimationSpeed;
-        // The fragment patch uses `uSparkleTime` (the registered holder); bind
-        // both names so the call sites can stay consistent with the rest of
-        // the procedural shader family.
+        // 统一使用与 GLSL 完全一致的大写 UV 命名，修复原大小写不匹配导致动画速度恒为 0 的缺陷
+        shader.uniforms.uSparkleUVAnimationSpeed = uniforms.sparkleUvAnimationSpeed;
         shader.uniforms.uSparkleTime = uniforms.uvAnimationTime;
+
+        shader.vertexShader = VERTEX_PREAMBLE + shader.vertexShader;
+        shader.vertexShader = shader.vertexShader.replace(
+            '#include <uv_vertex>',
+            '#include <uv_vertex>\n' + VERTEX_BODY,
+        );
 
         shader.fragmentShader = FRAGMENT_PREAMBLE + shader.fragmentShader;
         shader.fragmentShader = shader.fragmentShader.replace(
             '#include <color_fragment>',
-            `#include <color_fragment>\n${FRAGMENT_BLOCK}`,
+            '#include <color_fragment>\n' + FRAGMENT_SPARKLE_BLOCK,
+        );
+        shader.fragmentShader = shader.fragmentShader.replace(
+            '#include <opaque_fragment>',
+            FRAGMENT_EMISSIVE_LERP_BLOCK,
         );
     };
 
+    mat.customProgramCacheKey = () => 'pdx-astral-rift-v2';
     const animatable = { time: uniforms.uvAnimationTime };
-    registerAnimatables(animatable);
     mat.userData.pdxAnimatable = animatable;
-
+    registerAnimatables(animatable);
     return uniforms;
 }

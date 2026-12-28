@@ -10,7 +10,7 @@ import { ParticleEffectSimulation } from './particleSimulation';
 import { ParticleRenderer } from './particleRenderer';
 import { CurveEditor } from './curveEditor';
 import { createDefaultCurve, createDefaultForce, createDefaultSubsystem, ParticleInspector } from './inspector';
-import { SkyboxEnvironment } from './skyboxEnvironment';
+import { SkyboxEnvironment, computeWorldBloomParams } from './skyboxEnvironment';
 import { EnvironmentUi, DEFAULT_ENV_STATE, type EnvironmentUiState } from './environmentUi';
 import type { EnvironmentsMessage } from './environmentTypes';
 
@@ -180,7 +180,12 @@ function initThree(): void {
     envUi = new EnvironmentUi(isChinese, state => {
         persistEnvState(state);
         envController?.setLutEnabled(state.lutEnabled);
-        void envController?.applyPreset(state.presetId, state.backgroundIndex);
+        void envController?.applyPreset(state.presetId, state.backgroundIndex).then(() => {
+            const bp = computeWorldBloomParams(envController?.currentPreset);
+            bloomPass.strength = bp.strength;
+            bloomPass.radius = bp.radius;
+            bloomPass.threshold = bp.threshold;
+        });
     });
     document.getElementById('playbar')?.appendChild(envUi.root);
     vscode.postMessage({ command: 'requestEnvironments' });

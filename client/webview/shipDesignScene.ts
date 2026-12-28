@@ -8,7 +8,8 @@ import {
 } from './entityModelRuntime';
 import { advanceShaderTime, hasAnimatables } from './shaderAnimation';
 import type { EnvironmentPreset } from './environmentTypes';
-import { parsePdxMesh } from './pdxMeshParser';
+import { parsePdxMesh, parsePdxAnim } from './pdxMeshParser';
+import { buildBoneNameMap, pdxAnimToClip } from './pdxAnimClip';
 import {
     ShipAssemblyQueue, buildShipLocatorAnchors, mountShipAttachment, planShipAssembly,
     type ShipAssemblyNode, type ShipEntityAnchors,
@@ -45,6 +46,7 @@ interface SceneNode {
     settled: boolean;
     meshes: ShipMesh[];
     axes: THREE.AxesHelper[];
+    mixers: THREE.AnimationMixer[];
 }
 
 type MeshBuffers = ReadonlyMap<ShipDesignEntityAssetData, ArrayBuffer>;
@@ -136,6 +138,8 @@ export function createShipDesignScene(container: HTMLElement, callbacks: ShipDes
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(42, 1, 0.01, 5000);
@@ -146,6 +150,8 @@ export function createShipDesignScene(container: HTMLElement, callbacks: ShipDes
     const defaults = new THREE.Group();
     const key = new THREE.DirectionalLight(0xffffff, 2.2);
     key.position.set(4, 6, 3);
+    key.castShadow = true;
+    key.shadow.mapSize.set(1024, 1024);
     const fill = new THREE.DirectionalLight(0xffffff, 1.3);
     fill.position.set(-3, 2, -4);
     defaults.add(new THREE.HemisphereLight(0xffffff, 0x969696, 1.3), key, fill);
@@ -255,6 +261,8 @@ export function createShipDesignScene(container: HTMLElement, callbacks: ShipDes
     const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
     let lastFrameTime = performance.now();
 
+    const mixers: THREE.AnimationMixer[] = [];
+
     function requestFrame(): void {
         if (disposed || contextLost || frame !== undefined) return;
         frame = requestAnimationFrame((now) => {
@@ -262,6 +270,9 @@ export function createShipDesignScene(container: HTMLElement, callbacks: ShipDes
             const dt = Math.min(0.1, Math.max(0, (now - lastFrameTime) / 1000));
             lastFrameTime = now;
             if (!reducedMotion && hasAnimatables()) advanceShaderTime(dt);
+            if (!reducedMotion && mixers.length > 0) {
+                for (const m of mixers) m.update(dt);
+            }
             if (fitPending) {
                 fitPending = false;
                 if (autoFit) fitCamera();
@@ -269,8 +280,8 @@ export function createShipDesignScene(container: HTMLElement, callbacks: ShipDes
             if (!environment.renderFrame(dt)) {
                 renderer.render(scene, camera);
             }
-            // 有动态着色器（如高维/星界裂隙特效）且用户未开启减弱动画时继续驱动帧
-            if (!reducedMotion && hasAnimatables()) requestFrame();
+            // 有动态着色器或骨骼动画且用户未开启减弱动画时继续驱动帧
+            if (!reducedMotion && (hasAnimatables() || mixers.length > 0)) requestFrame();
         });
     }
 
@@ -412,7 +423,7 @@ export function createShipDesignScene(container: HTMLElement, callbacks: ShipDes
         }
 
         const resolvedMeshSettings = meshSettings(asset);
-        const materialData = { resolvedMeshSettings, textureMap: asset.textureMap };
+        const materialData = { resolvedMeshSettings, textureMap: asset.textureMap, gameData: asset.gameData ?? null };
         let meshIndex = 0;
         for (const shape of parsed?.shapes ?? []) {
             for (const [index, subMesh] of shape.meshes.entries()) {
@@ -421,6 +432,8 @@ export function createShipDesignScene(container: HTMLElement, callbacks: ShipDes
                 if (textures.shaderCategory === 'invisible' || subMesh.positions.length === 0) continue;
                 const mesh = new THREE.Mesh(buildGeometry(subMesh), createPlaceholderMaterial(textures, false));
                 mesh.name = subMesh.name;
+                mesh.castShadow = textures.shaderCategory === 'pbr' || textures.shaderCategory === 'shipFx';
+                mesh.receiveShadow = true;
                 mesh.userData.sectionId = owner.sectionId;
                 mesh.userData.slotId = owner.slotId;
                 entity.add(mesh);
@@ -430,6 +443,41 @@ export function createShipDesignScene(container: HTMLElement, callbacks: ShipDes
                 if (textures.shaderCategory !== 'pbr' || textures.diffuse || textures.normal || textures.specular) {
                     materialJobs.push({ mesh, textures });
                 }
+            }
+        }
+        // 自动加载并播放舰船区段默认/待机骨骼动画（遵守 reducedMotion）
+        if (!reducedMotion && built && asset.animations && asset.animations.length > 0) {
+            const preferred = asset.animations.find(a => asset.defaultState && a.stateName?.toLowerCase() === asset.defaultState.toLowerCase())
+                ?? asset.animations.find(a => a.stateName?.toLowerCase() === 'idle')
+                ?? asset.animations[0];
+            if (preferred) {
+                const nodeEpoch = epoch;
+                const loadAnim = async () => {
+                    try {
+                        let animBuf: ArrayBuffer | undefined;
+                        if (preferred.animBase64) animBuf = decodeModelBase64(preferred.animBase64);
+                        else if (preferred.animUri) {
+                            const res = await fetch(preferred.animUri, { signal: lifetime.signal });
+                            if (res.ok) animBuf = await res.arrayBuffer();
+                        }
+                        if (!animBuf || disposed || nodeEpoch !== epoch || !entity.parent) return;
+                        const parsedAnim = parsePdxAnim(animBuf);
+                        const boneMap = buildBoneNameMap(parsedAnim, built.orderedBones);
+                        const clip = pdxAnimToClip(parsedAnim, preferred.animName, boneMap);
+                        const mixer = new THREE.AnimationMixer(entity);
+                        const action = mixer.clipAction(clip);
+                        if (typeof preferred.playbackRate === 'number' && Number.isFinite(preferred.playbackRate)) {
+                            action.timeScale = preferred.playbackRate;
+                        }
+                        action.play();
+                        mixers.push(mixer);
+                        sink.mixers.push(mixer);
+                        requestFrame();
+                    } catch {
+                        // 单个动画失败不影响静态模型展示
+                    }
+                };
+                void loadAnim();
             }
         }
         const anchors = buildShipLocatorAnchors(entity, parsed?.locators ?? [], asset.locators, joints, (locator, joint) => {
@@ -509,6 +557,8 @@ export function createShipDesignScene(container: HTMLElement, callbacks: ShipDes
         lastMeshCount = 0;
         for (const helper of axes) helper.dispose();
         axes.length = 0;
+        for (const mixer of mixers) mixer.stopAllAction();
+        mixers.length = 0;
         assembly.clear();
         nodes.clear();
         modelWarnings.clear();
@@ -518,7 +568,13 @@ export function createShipDesignScene(container: HTMLElement, callbacks: ShipDes
     function retireNodes(removed: readonly SceneNode[]): void {
         if (!removed.length) return;
         const retiredAxes = new Set<THREE.AxesHelper>();
+        const retiredMixers = new Set<THREE.AnimationMixer>();
         for (const node of removed) {
+            for (const mixer of node.mixers) {
+                retiredMixers.add(mixer);
+                mixer.stopAllAction();
+                mixer.uncacheRoot(node.entity);
+            }
             for (const mesh of node.meshes) {
                 retired.add(mesh);
                 disposeMesh(mesh);
@@ -533,6 +589,10 @@ export function createShipDesignScene(container: HTMLElement, callbacks: ShipDes
         meshes.splice(0, meshes.length, ...keptMeshes);
         const keptAxes = axes.filter(helper => !retiredAxes.has(helper));
         axes.splice(0, axes.length, ...keptAxes);
+        if (retiredMixers.size > 0) {
+            const keptMixers = mixers.filter(m => !retiredMixers.has(m));
+            mixers.splice(0, mixers.length, ...keptMixers);
+        }
         materialJobs = materialJobs.filter(job => !retired.has(job.mesh));
         lastMeshCount = meshes.length;
     }
@@ -546,7 +606,7 @@ export function createShipDesignScene(container: HTMLElement, callbacks: ShipDes
         mount.add(entity);
         const parent = parentId === undefined ? undefined : nodes.get(parentId);
         (parent?.entity ?? assembly).add(mount);
-        const node: SceneNode = { mount, entity, key, settled: false, meshes: [], axes: [] };
+        const node: SceneNode = { mount, entity, key, settled: false, meshes: [], axes: [], mixers: [] };
         nodes.set(model.id, node);
         if (invalidParent) warn(text('Parent node is unavailable for ', '缺少父节点 ') + entity.name + '.');
         for (const warning of model.warnings) warn(warning);

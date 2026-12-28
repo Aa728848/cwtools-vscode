@@ -42,6 +42,14 @@ export interface EnvironmentPreset {
     systemBackLightHsv?: [number, number, number];
     tonemapMiddleGrey?: number;
     tonemapWhiteLuminance?: number;
+    /** Bloom / HDR parameters parsed from worldgfx gfx_settings */
+    brightThreshold?: number;
+    bloomWidth?: number;
+    bloomScale?: number;
+    emissiveBloomStrength?: number;
+    hdrMinAdjustment?: number;
+    hdrMaxAdjustment?: number;
+    hdrAdjustmentSpeed?: number;
     /** Star surface colours, sRGB 0-1, from the star class's `lava_*` fields. */
     lavaBrightColor?: [number, number, number];
     lavaBrightIntensity?: number;

@@ -15,6 +15,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { hsvToRgb, type EnvironmentPreset } from './environmentTypes';
 import { environmentMapUniform } from './environmentCube';
 
@@ -37,6 +38,27 @@ interface WorkerDecodeResult {
 const SKYBOX_CACHE_MAX = 2;
 const ENVMAP_CACHE_MAX = 2;
 const LUT_CACHE_MAX = 4;
+
+/** 将 `worldgfx` 泛光参数安全映射为 Three.js `UnrealBloomPass` 参数（保留合理钳制防止过曝泛白） */
+export function computeWorldBloomParams(preset?: EnvironmentPreset | null): {
+    strength: number;
+    radius: number;
+    threshold: number;
+} {
+    const rawScale = preset?.bloomScale;
+    const rawWidth = preset?.bloomWidth;
+    const rawThresh = preset?.brightThreshold;
+    const strength = typeof rawScale === 'number' && Number.isFinite(rawScale)
+        ? Math.min(0.65, Math.max(0, rawScale * 0.34))
+        : 0.32;
+    const radius = typeof rawWidth === 'number' && Number.isFinite(rawWidth)
+        ? Math.min(0.9, Math.max(0.05, rawWidth * 0.14))
+        : 0.28;
+    const threshold = typeof rawThresh === 'number' && Number.isFinite(rawThresh)
+        ? Math.min(1.5, Math.max(0.2, rawThresh * 0.78))
+        : 0.72;
+    return { strength, radius, threshold };
+}
 /** Brightness scale for the camera light rig (PDX light value → three intensity multiplier) */
 const CAM_LIGHT_SCALE = 2.2;
 const RIM_LIGHT_SCALE = 1.6;
@@ -157,9 +179,12 @@ export class SkyboxEnvironment {
     private readonly lut3DCache = new Map<string, THREE.Data3DTexture>();
 
     private lutEnabled = true;
+    private bloomEnabled = true;
     private lutPass: ShaderPass | null = null;
+    private bloomPass: UnrealBloomPass | null = null;
     private ownComposer: EffectComposer | null = null;
     private insertedIntoExternal = false;
+    private defaultExposure: number | null = null;
 
     /** envMapIntensity applied to PBR materials; panels read this when creating materials */
     public envMapIntensity = 0.4;
@@ -197,6 +222,14 @@ export class SkyboxEnvironment {
 
     setLutEnabled(enabled: boolean): void {
         this.lutEnabled = enabled;
+        const cur = this.current;
+        if (cur) {
+            void this.applyPreset(cur.preset.id, cur.backgroundIndex);
+        }
+    }
+
+    setBloomEnabled(enabled: boolean): void {
+        this.bloomEnabled = enabled;
         const cur = this.current;
         if (cur) {
             void this.applyPreset(cur.preset.id, cur.backgroundIndex);
@@ -294,11 +327,22 @@ export class SkyboxEnvironment {
             }
         }
 
-        if (this.lutEnabled && preset.colorLutUri) {
+        if (this.defaultExposure === null) {
+            this.defaultExposure = this.renderer.toneMappingExposure;
+        }
+        if (typeof preset.tonemapMiddleGrey === 'number' && Number.isFinite(preset.tonemapMiddleGrey)) {
+            // 将 worldgfx 的 tonemap_middlegrey（默认约 0.14）温和映射到 ACES 曝光区间
+            const ratio = Math.max(0.55, Math.min(1.65, preset.tonemapMiddleGrey / 0.14));
+            this.renderer.toneMappingExposure = this.defaultExposure * ratio;
+        }
+
+        const wantBloom = this.bloomEnabled && !this.externalComposer && typeof preset.bloomScale === 'number' && preset.bloomScale > 0;
+        const wantLut = this.lutEnabled && !!preset.colorLutUri;
+        if (wantLut || wantBloom) {
             try {
-                await this.enableLutPass(preset.colorLutUri);
+                await this.enablePostPasses(wantLut ? preset.colorLutUri : undefined, wantBloom ? preset : null);
             } catch (error) {
-                this.log(`Color LUT failed: ${error instanceof Error ? error.message : error}`, 'warn');
+                this.log(`Post-process failed: ${error instanceof Error ? error.message : error}`, 'warn');
             }
         }
     }
@@ -401,30 +445,46 @@ export class SkyboxEnvironment {
         return pixels;
     }
 
-    private async enableLutPass(lutUri: string): Promise<void> {
-        let lutTex = this.lut3DCache.get(lutUri);
-        if (!lutTex) {
-            const strip = await this.fetchLutStrip(lutUri);
-            lutTex = buildLut3DTexture(strip);
-            lruSet(this.lut3DCache, lutUri, lutTex, LUT_CACHE_MAX, t => t.dispose());
+    private async enablePostPasses(lutUri: string | undefined, bloomPreset: EnvironmentPreset | null): Promise<void> {
+        let lutTex: THREE.Data3DTexture | undefined;
+        if (lutUri) {
+            lutTex = this.lut3DCache.get(lutUri);
+            if (!lutTex) {
+                const strip = await this.fetchLutStrip(lutUri);
+                lutTex = buildLut3DTexture(strip);
+                lruSet(this.lut3DCache, lutUri, lutTex, LUT_CACHE_MAX, t => t.dispose());
+            }
         }
-
-        const pass = new ShaderPass(LutGradeShader);
-        (pass.uniforms['lutMap'] as { value: THREE.Data3DTexture }).value = lutTex;
-        this.lutPass = pass;
 
         if (this.externalComposer) {
-            this.externalComposer.addPass(pass);
-            this.insertedIntoExternal = true;
-        } else {
-            const composer = new EffectComposer(this.renderer);
-            composer.addPass(new RenderPass(this.scene, this.camera));
-            composer.addPass(new OutputPass());
-            composer.addPass(pass);
-            this.ownComposer = composer;
-            const size = this.renderer.getSize(new THREE.Vector2());
-            composer.setSize(size.x, size.y);
+            if (lutTex) {
+                const pass = new ShaderPass(LutGradeShader);
+                (pass.uniforms['lutMap'] as { value: THREE.Data3DTexture }).value = lutTex;
+                this.lutPass = pass;
+                this.externalComposer.addPass(pass);
+                this.insertedIntoExternal = true;
+            }
+            return;
         }
+
+        const size = this.renderer.getSize(new THREE.Vector2());
+        const composer = new EffectComposer(this.renderer);
+        composer.addPass(new RenderPass(this.scene, this.camera));
+        if (bloomPreset) {
+            const { strength, radius, threshold } = computeWorldBloomParams(bloomPreset);
+            const bloom = new UnrealBloomPass(new THREE.Vector2(Math.max(1, size.x), Math.max(1, size.y)), strength, radius, threshold);
+            composer.addPass(bloom);
+            this.bloomPass = bloom;
+        }
+        composer.addPass(new OutputPass());
+        if (lutTex) {
+            const pass = new ShaderPass(LutGradeShader);
+            (pass.uniforms['lutMap'] as { value: THREE.Data3DTexture }).value = lutTex;
+            composer.addPass(pass);
+            this.lutPass = pass;
+        }
+        this.ownComposer = composer;
+        composer.setSize(size.x, size.y);
     }
 
     private removeLutPass(): void {
@@ -436,6 +496,10 @@ export class SkyboxEnvironment {
             }
             this.lutPass.dispose();
             this.lutPass = null;
+        }
+        if (this.bloomPass) {
+            this.bloomPass.dispose();
+            this.bloomPass = null;
         }
         this.ownComposer?.dispose();
         this.ownComposer = null;
@@ -522,6 +586,9 @@ export class SkyboxEnvironment {
         this.environmentRT?.dispose();
         this.environmentRT = null;
         this.scene.environment = null;
+        if (this.defaultExposure !== null) {
+            this.renderer.toneMappingExposure = this.defaultExposure;
+        }
         this.removeLutPass();
     }
 

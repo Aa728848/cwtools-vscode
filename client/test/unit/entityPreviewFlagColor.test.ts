@@ -15,18 +15,17 @@ describe('entity preview flag color', () => {
         }
     });
 
-    it('uses SpecularMap.R as a neutral-at-black multiplier for diffuse and reflections', () => {
+    it('tints diffuse albedo in gamma space via SpecularMap.R without darkening specular reflections', () => {
         expect(pdxFlagColorLightingFragment).to.include('texture2D(roughnessMap, vRoughnessMapUv).r');
-        expect(pdxFlagColorLightingFragment).to.include('mix(vec3(1.0), pdxFlagColor, pdxFlagMask)');
-        expect(pdxFlagColorLightingFragment).to.include('reflectedLight.directDiffuse *= pdxFlagMultiplier');
-        expect(pdxFlagColorLightingFragment).to.include('reflectedLight.indirectDiffuse *= pdxFlagMultiplier');
-        expect(pdxFlagColorLightingFragment).to.include('reflectedLight.directSpecular *= pdxFlagMultiplier');
-        expect(pdxFlagColorLightingFragment).to.include('reflectedLight.indirectSpecular *= pdxFlagMultiplier');
+        expect(pdxFlagColorLightingFragment).to.include('#include <metalnessmap_fragment>');
+        expect(pdxFlagColorLightingFragment).to.include('mix(pdxGammaColor, pdxGammaColor * (pdxFlagMask * pdxFlagColor), pdxFlagMask)');
+        expect(pdxFlagColorLightingFragment).to.include('diffuseColor.rgb = pow(max(pdxTintedGamma, vec3(0.0)), vec3(2.2))');
+        expect(pdxFlagColorLightingFragment).to.not.include('reflectedLight.directSpecular *=');
     });
 
     it('updates a shared shader uniform without rebuilding model materials', () => {
         expect(webview).to.include('shader.uniforms.pdxFlagColor = flagColorUniform');
-        expect(webview).to.include("'#include <lights_fragment_end>', pdxFlagColorLightingFragment");
+        expect(webview).to.include("'#include <metalnessmap_fragment>', pdxFlagColorLightingFragment");
         expect(webview).to.include('flagColorUniform.value.setHex(FLAG_COLOR_PRESETS[preset])');
     });
 });

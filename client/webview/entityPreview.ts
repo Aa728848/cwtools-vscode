@@ -521,6 +521,8 @@ function initThree() {
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.2;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     canvasContainer.appendChild(renderer.domElement);
 
     // Scene
@@ -576,6 +578,8 @@ function initThree() {
 
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.1);
     dirLight.position.set(5, 10, 7);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.set(1024, 1024);
     scene.add(dirLight);
 
     const fillLight = new THREE.DirectionalLight(0xaabbdd, 0.45);
@@ -2508,12 +2512,13 @@ function upgradeSubmeshMaterial(mesh: THREE.Mesh, textures: ResolvedTextures): P
                 ? { color: info.atmosphereColor, intensity: info.atmosphereIntensity }
                 : null;
         },
+        primaryColor: () => flagColorUniform.value,
         customizeShader(shader, hasSpecAtCompile) {
             shader.uniforms.pdxFlagColor = flagColorUniform;
             shader.fragmentShader = 'uniform vec3 pdxFlagColor;\n' + shader.fragmentShader;
             if (hasSpecAtCompile) {
                 shader.fragmentShader = shader.fragmentShader.replace(
-                    '#include <lights_fragment_end>', pdxFlagColorLightingFragment);
+                    '#include <metalnessmap_fragment>', pdxFlagColorLightingFragment);
             }
         },
     });

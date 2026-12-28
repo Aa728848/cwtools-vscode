@@ -43,7 +43,7 @@ describe('PdxMeshExtraDimensionalShip material', () => {
 
     it('separates additive vs alphaBlend shaders and guards WebGL2/fragment-hook regressions', () => {
         expect(classifyShader('PdxMeshAlphaAdditive')).to.equal('additive');
-        expect(classifyShader('PdxMeshHologramWPO')).to.equal('additive');
+        expect(classifyShader('PdxMeshHologramWPO')).to.equal('wpo');
         expect(classifyShader('PdxMeshAlphaBlend')).to.equal('alphaBlend');
         expect(classifyShader('PdxMeshSimple')).to.equal('alphaBlend');
         expect(webview).to.include('upgradeAdditiveOrAlphaMaterial');

@@ -3,10 +3,14 @@ import { isRange } from './particleTypes';
 import { sampleEngineCurve } from './curveEditor';
 import * as THREE from 'three';
 
+export const TRAIL_HISTORY_POINTS = 8;
+
 export interface ParticleInstanceData {
     count: number;
     positions: Float32Array;
     trailTails: Float32Array;
+    /** 仅 `trail = true` 系统填充：每个实例保留 `TRAIL_HISTORY_POINTS` 个历史三维坐标（最新在索引 0） */
+    trailHistory: Float32Array;
     sizes: Float32Array;
     rotations: Float32Array;
     rights: Float32Array;
@@ -95,10 +99,10 @@ function turbNoise3(x: number, y: number, z: number): number {
     return y0 + (y1 - y0) * fz;
 }
 
-function sampleTurbulenceVector(x: number, y: number, z: number, timeOffset: number): [number, number, number] {
-    const sx = x + timeOffset;
-    const sy = y + timeOffset;
-    const sz = z + timeOffset;
+function sampleTurbulenceVector(x: number, y: number, z: number, timeOffset: number, divisionScale = 1.0): [number, number, number] {
+    const sx = x * divisionScale + timeOffset;
+    const sy = y * divisionScale + timeOffset;
+    const sz = z * divisionScale + timeOffset;
     const vx = turbNoise3(sx, sy, sz);
     const vy = turbNoise3(sy + 31.416, sz - 47.853, sx + 12.793);
     const vz = turbNoise3(sz - 233.145, sx - 113.408, sy - 185.31);
@@ -118,6 +122,18 @@ function scalarValueAt(
     if (!value) return fallback;
     if (isRange(value)) {
         const base = animatedValue(value.a, progress, curves, context);
+        if (value.extras && value.extras.length > 0) {
+            // 原版极少数 3-4 值区间（如 `{ a b c }`）：按全部候选值的数值包络均匀采样
+            let minV = base;
+            let maxV = animatedValue(value.b, progress, curves, context);
+            if (maxV < minV) { const tmp = minV; minV = maxV; maxV = tmp; }
+            for (const extra of value.extras) {
+                const ev = animatedValue(extra, progress, curves, context);
+                if (ev < minV) minV = ev;
+                if (ev > maxV) maxV = ev;
+            }
+            return minV + seeded(seed, 11) * (maxV - minV);
+        }
         const variance = Math.abs(animatedValue(value.b, progress, curves, context));
         return base + (seeded(seed, 11) * 2 - 1) * variance;
     }
@@ -125,11 +141,22 @@ function scalarValueAt(
 }
 
 function animatedValue(value: AnimatedValue, progress: number, curves: Map<string, AnimationCurve>, context?: AnimationSampleContext): number {
+    // 对齐反编译 EvaluateCurves（stellaris_4.6_source.cpp:8663721）：先求基础值与主曲线，再按顺序叠加 suffixes 多条曲线
     const primaryCurve = value.raw && !isNumericCellText(value.raw) ? curves.get(value.raw) : undefined;
-    if (primaryCurve) return animationCurveValue(primaryCurve, 0, progress, context);
-    const curve = value.curve ? curves.get(value.curve) : undefined;
-    if (!curve) return value.value;
-    return animationCurveValue(curve, value.value, progress, context);
+    let current = primaryCurve
+        ? animationCurveValue(primaryCurve, 0, progress, context)
+        : value.value;
+    if (!primaryCurve && value.curve) {
+        const curve = curves.get(value.curve);
+        if (curve) current = animationCurveValue(curve, current, progress, context);
+    }
+    if (value.suffixes && value.suffixes.length > 0) {
+        for (const suffixName of value.suffixes) {
+            const extraCurve = curves.get(suffixName);
+            if (extraCurve) current = animationCurveValue(extraCurve, current, progress, context);
+        }
+    }
+    return current;
 }
 
 function isNumericCellText(text: string): boolean {
@@ -245,11 +272,12 @@ function forceReferenceNames(value: string | undefined): string[] {
         .filter(Boolean);
 }
 
-function makeBuffer(capacity: number): ParticleInstanceData {
+function makeBuffer(capacity: number, hasTrail = false): ParticleInstanceData {
     return {
         count: 0,
         positions: new Float32Array(capacity * 3),
         trailTails: new Float32Array(capacity * 3),
+        trailHistory: new Float32Array(hasTrail ? capacity * TRAIL_HISTORY_POINTS * 3 : 0),
         sizes: new Float32Array(capacity),
         rotations: new Float32Array(capacity),
         rights: new Float32Array(capacity * 3),
@@ -338,6 +366,8 @@ export class ParticleSystemSim {
     private readonly prevPx: Float32Array;
     private readonly prevPy: Float32Array;
     private readonly prevPz: Float32Array;
+    /** 环形历史轨迹缓存（仅 `trail = true` 时分配，避免拖尾退化为单段直线） */
+    private readonly historyPos: Float32Array;
     private readonly vx: Float32Array;
     private readonly vy: Float32Array;
     private readonly vz: Float32Array;
@@ -392,9 +422,10 @@ export class ParticleSystemSim {
     ) {
         this.subsystem = subsystem;
         // 对齐 ParticleGetDefaultSubsystem（max_amount 默认 100）及 SetupParticleSubsystems（hide 置 0）
+        // 注：原版全部 gfx/particles/*.asset 中 slave_particles 均为 0，4.6 反编译源码亦无独立运行分支，保留字段仅兼容序列化
         const rawCapacity = subsystem.hide ? 0 : (capacityOverride ?? subsystem.maxAmount ?? DEFAULT_MAX_AMOUNT);
         this.capacity = Math.max(1, Math.min(2048, rawCapacity || 1));
-        this.buffer = makeBuffer(this.capacity);
+        this.buffer = makeBuffer(this.capacity, !!subsystem.trail);
         this.spatialScale = Math.max(0.001, Math.abs(spatialScale));
         this.parentAnchors = parentAnchors;
         this.rigidToParent = parentAnchors !== null && subsystem.localSpace === true;
@@ -417,6 +448,7 @@ export class ParticleSystemSim {
         this.prevPx = new Float32Array(this.capacity);
         this.prevPy = new Float32Array(this.capacity);
         this.prevPz = new Float32Array(this.capacity);
+        this.historyPos = new Float32Array(subsystem.trail ? this.capacity * TRAIL_HISTORY_POINTS * 3 : 0);
         this.vx = new Float32Array(this.capacity);
         this.vy = new Float32Array(this.capacity);
         this.vz = new Float32Array(this.capacity);
@@ -657,6 +689,14 @@ export class ParticleSystemSim {
         this.prevPx[index] = px;
         this.prevPy[index] = py;
         this.prevPz[index] = pz;
+        if (this.subsystem.trail) {
+            const base = index * TRAIL_HISTORY_POINTS * 3;
+            for (let k = 0; k < TRAIL_HISTORY_POINTS; k++) {
+                this.historyPos[base + k * 3] = px;
+                this.historyPos[base + k * 3 + 1] = py;
+                this.historyPos[base + k * 3 + 2] = pz;
+            }
+        }
         this.vx[index] = vx;
         this.vy[index] = vy;
         this.vz[index] = vz;
@@ -900,9 +940,13 @@ export class ParticleSystemSim {
                             fz += ddz * scaleBack;
                         }
                     } else if (type === 'turbulence') {
-                        // case 4: SParticleTurbulence::Turbulence 确定性 3D 梯度噪声向量场
+                        // case 4: SParticleTurbulence::Turbulence 确定性 3D 梯度噪声向量场；
+                        // 若指定了 division（如原版常见的 16），按温和比例微调噪声空间采样频率
                         const amount = scalarValueAt(force.amount, 1, progress, seed, this.curves, context);
-                        const tVec = sampleTurbulenceVector(px, py, pz, this.systemAge);
+                        const div = typeof force.division === 'number' && Number.isFinite(force.division) && force.division > 0
+                            ? Math.max(0.25, Math.min(4.0, force.division / 16))
+                            : 1.0;
+                        const tVec = sampleTurbulenceVector(px, py, pz, this.systemAge, div);
                         fx += tVec[0] * amount;
                         fy += tVec[1] * amount;
                         fz += tVec[2] * amount;
@@ -919,6 +963,17 @@ export class ParticleSystemSim {
                 this.pz[i] = pz + nextVz * dt;
             }
             this.rot[i] = (this.rot[i] ?? 0) + (this.rotSpeed[i] ?? 0) * dt;
+            if (this.subsystem.trail) {
+                const base = i * TRAIL_HISTORY_POINTS * 3;
+                for (let k = TRAIL_HISTORY_POINTS - 1; k > 0; k--) {
+                    this.historyPos[base + k * 3] = this.historyPos[base + (k - 1) * 3]!;
+                    this.historyPos[base + k * 3 + 1] = this.historyPos[base + (k - 1) * 3 + 1]!;
+                    this.historyPos[base + k * 3 + 2] = this.historyPos[base + (k - 1) * 3 + 2]!;
+                }
+                this.historyPos[base] = this.px[i] ?? 0;
+                this.historyPos[base + 1] = this.py[i] ?? 0;
+                this.historyPos[base + 2] = this.pz[i] ?? 0;
+            }
         }
     }
 
@@ -1016,6 +1071,15 @@ export class ParticleSystemSim {
             this.buffer.trailTails[offset + 1] = py;
             this.buffer.trailTails[offset + 2] = pz;
             return;
+        }
+
+        // 将多段历史轨迹写入输出缓冲供 Ribbon 拖尾渲染（最新在 slot 0，最老在 slot N-1）
+        const srcBase = particleIndex * TRAIL_HISTORY_POINTS * 3;
+        const dstBase = outputIndex * TRAIL_HISTORY_POINTS * 3;
+        for (let k = 0; k < TRAIL_HISTORY_POINTS; k++) {
+            this.buffer.trailHistory[dstBase + k * 3] = this.historyPos[srcBase + k * 3]! + ax;
+            this.buffer.trailHistory[dstBase + k * 3 + 1] = this.historyPos[srcBase + k * 3 + 1]! + ay;
+            this.buffer.trailHistory[dstBase + k * 3 + 2] = this.historyPos[srcBase + k * 3 + 2]! + az;
         }
 
         const speed = Math.hypot(this.vx[particleIndex] ?? 0, this.vy[particleIndex] ?? 0, this.vz[particleIndex] ?? 0);

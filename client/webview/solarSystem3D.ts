@@ -12,6 +12,7 @@ import {
     applyLocatorTransform,
     applyScriptLocatorTransform,
     buildGeometry,
+    buildSkeletonFromParsedBones,
     createPlaceholderMaterial,
     decodeModelBase64,
     disposeEntityMaterial,
@@ -20,7 +21,11 @@ import {
     type ResolvedMeshSetting,
 } from './entityModelRuntime';
 import { advanceShaderTime, hasAnimatables } from './shaderAnimation';
-import { parsePdxMesh, type ParsedMeshFile } from './pdxMeshParser';
+import { parsePdxMesh, parsePdxAnim, type ParsedMeshFile } from './pdxMeshParser';
+import { buildBoneNameMap, pdxAnimToClip } from './pdxAnimClip';
+import { ParticleEffectSimulation } from './particleSimulation';
+import { ParticleRenderer } from './particleRenderer';
+import type { ParticleEffect, ParticleTexturePayload } from './particleTypes';
 import { SkyboxEnvironment } from './skyboxEnvironment';
 import type { EnvironmentPreset } from './environmentTypes';
 import type {
@@ -86,6 +91,25 @@ export interface Solar3DAmbientObject {
     positionSource: string;
 }
 
+export interface Solar3DStarbase {
+    name?: string;
+    size?: string;
+    owner?: string;
+    line: number;
+    resolvedX: number;
+    resolvedY: number;
+}
+
+export interface Solar3DFleet {
+    name?: string;
+    owner?: string;
+    shipDesigns: string[];
+    shipCount: number;
+    line: number;
+    resolvedX: number;
+    resolvedY: number;
+}
+
 export interface Solar3DSystem {
     key: string;
     displayName?: string;
@@ -97,6 +121,9 @@ export interface Solar3DSystem {
     bodies: Solar3DCelestialBody[];
     megastructures: Solar3DMegastructure[];
     ambientObjects: Solar3DAmbientObject[];
+    starbases?: Solar3DStarbase[];
+    fleets?: Solar3DFleet[];
+    effectHints?: Array<{ kind: string; summary: string; line: number }>;
 }
 
 export type Solar3DSelection =
@@ -185,7 +212,9 @@ export class SolarSystem3DView {
     private ambientGroup = new THREE.Group();
     private bodyGroup = new THREE.Group();
     private beltGroup = new THREE.Group();
+    private tacticalGroup = new THREE.Group();
     private selectionRing: THREE.Mesh;
+    private starPointLight: THREE.PointLight;
 
     private textureCache = new EntityTextureCache();
     private parsedMeshCache = new Map<string, ParsedMeshFile | null>();
@@ -196,7 +225,14 @@ export class SolarSystem3DView {
     private currentSystem: Solar3DSystem | null = null;
     private currentObjectDefs: SolarSystemObjectDefsPayload | null = null;
     private currentAssets: Record<string, SolarEntityAssetPayload> = {};
+    private currentParticleEffects: Record<string, ParticleEffect> = {};
+    private currentParticleTextures: Record<string, ParticleTexturePayload> = {};
     private currentSelection: Solar3DSelection = null;
+
+    private mixers: THREE.AnimationMixer[] = [];
+    private activeParticles: Array<{ sim: ParticleEffectSimulation; renderer: ParticleRenderer; anchor: THREE.Object3D }> = [];
+    private megastructureStage: 'completed' | 'construction' = 'completed';
+    private starLightEnabled = true;
 
     private showLabels = true;
     private showOrbits = true;
@@ -239,8 +275,15 @@ export class SolarSystem3DView {
         this.defaultLights.add(hemi, key, fill);
         this.scene.add(this.defaultLights);
 
-        this.rootGroup.add(this.boundaryGroup, this.orbitGroup, this.beltGroup, this.bodyGroup, this.megaGroup, this.ambientGroup);
+        this.rootGroup.add(this.boundaryGroup, this.orbitGroup, this.beltGroup, this.bodyGroup, this.megaGroup, this.ambientGroup, this.tacticalGroup);
         this.scene.add(this.rootGroup);
+
+        // 恒星中心点光源：关闭物理距离平方衰减（decay = 0）以在星系尺度上清晰塑造行星昼夜面
+        this.starPointLight = new THREE.PointLight(0xfff4d6, 2.4, 0, 0);
+        this.starPointLight.position.set(0, 0, 0);
+        this.starPointLight.castShadow = true;
+        this.starPointLight.shadow.mapSize.set(1024, 1024);
+        this.scene.add(this.starPointLight);
 
         const selGeo = new THREE.RingGeometry(1.15, 1.38, 48);
         selGeo.rotateX(-Math.PI / 2);
@@ -265,6 +308,8 @@ export class SolarSystem3DView {
             renderer.outputColorSpace = THREE.SRGBColorSpace;
             renderer.toneMapping = THREE.ACESFilmicToneMapping;
             renderer.toneMappingExposure = 1.05;
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
             renderer.domElement.style.cssText = 'width:100%;height:100%;display:block;touch-action:none;';
             this.host.appendChild(renderer.domElement);
             this.renderer = renderer;
@@ -338,14 +383,22 @@ export class SolarSystem3DView {
         showAmbients?: boolean;
         showBoundaries?: boolean;
         readableScale?: boolean;
+        megastructureStage?: 'completed' | 'construction';
+        starLightEnabled?: boolean;
     }): void {
-        const rebuildNeeded = flags.readableScale !== undefined && flags.readableScale !== this.readableScale;
+        const rebuildNeeded = (flags.readableScale !== undefined && flags.readableScale !== this.readableScale)
+            || (flags.megastructureStage !== undefined && flags.megastructureStage !== this.megastructureStage);
         if (flags.showLabels !== undefined) this.showLabels = flags.showLabels;
         if (flags.showOrbits !== undefined) this.showOrbits = flags.showOrbits;
         if (flags.showMegastructures !== undefined) this.showMegastructures = flags.showMegastructures;
         if (flags.showAmbients !== undefined) this.showAmbients = flags.showAmbients;
         if (flags.showBoundaries !== undefined) this.showBoundaries = flags.showBoundaries;
         if (flags.readableScale !== undefined) this.readableScale = flags.readableScale;
+        if (flags.megastructureStage !== undefined) this.megastructureStage = flags.megastructureStage;
+        if (flags.starLightEnabled !== undefined) {
+            this.starLightEnabled = flags.starLightEnabled;
+            this.starPointLight.visible = this.starLightEnabled;
+        }
 
         this.orbitGroup.visible = this.showOrbits;
         this.megaGroup.visible = this.showMegastructures;
@@ -364,16 +417,26 @@ export class SolarSystem3DView {
         objectDefs: SolarSystemObjectDefsPayload | null,
         assets: Record<string, SolarEntityAssetPayload>,
         fitCamera = true,
+        particleEffects?: Record<string, ParticleEffect>,
+        particleTextures?: Record<string, ParticleTexturePayload>,
     ): void {
         this.currentSystem = system;
         this.currentObjectDefs = objectDefs;
         this.currentAssets = assets;
+        if (particleEffects) this.currentParticleEffects = particleEffects;
+        if (particleTextures) this.currentParticleTextures = particleTextures;
         this.rebuildScene(fitCamera);
         void this.applySystemEnvironment();
     }
 
-    updateAssets(assets: Record<string, SolarEntityAssetPayload>): void {
+    updateAssets(
+        assets: Record<string, SolarEntityAssetPayload>,
+        particleEffects?: Record<string, ParticleEffect>,
+        particleTextures?: Record<string, ParticleTexturePayload>,
+    ): void {
         this.currentAssets = assets;
+        this.currentParticleEffects = particleEffects ?? {};
+        this.currentParticleTextures = particleTextures ?? {};
         if (this.currentSystem) this.rebuildScene(false);
     }
 
@@ -483,6 +546,19 @@ export class SolarSystem3DView {
                 advanceShaderTime(dt);
                 this.needsRender = true;
             }
+            if (!this.reducedMotion && this.mixers.length > 0) {
+                for (const m of this.mixers) m.update(dt);
+                this.needsRender = true;
+            }
+            if (!this.reducedMotion && this.activeParticles.length > 0) {
+                this.rootGroup.updateMatrixWorld(true);
+                for (const entry of this.activeParticles) {
+                    entry.sim.spawnTransform = entry.anchor.matrixWorld;
+                    entry.sim.update(dt);
+                    entry.renderer.update(this.camera, entry.anchor.matrixWorld);
+                }
+                this.needsRender = true;
+            }
             if (this.controls?.enableDamping) {
                 if (this.controls.update()) this.needsRender = true;
             }
@@ -521,12 +597,17 @@ export class SolarSystem3DView {
     }
 
     private clearSceneGroups(): void {
+        for (const m of this.mixers) m.stopAllAction();
+        this.mixers = [];
+        for (const p of this.activeParticles) p.renderer.dispose();
+        this.activeParticles = [];
         this.clearGroup(this.boundaryGroup);
         this.clearGroup(this.orbitGroup);
         this.clearGroup(this.beltGroup);
         this.clearGroup(this.bodyGroup);
         this.clearGroup(this.megaGroup);
         this.clearGroup(this.ambientGroup);
+        this.clearGroup(this.tacticalGroup);
         this.labels = [];
         this.pickables.clear();
         this.selectionCoords.clear();
@@ -609,6 +690,7 @@ export class SolarSystem3DView {
         asset: SolarEntityAssetPayload | SolarEntityAttachData,
         epoch: number,
         planetMeta?: SolarEntityAssetPayload['planetClass'],
+        sunDir?: THREE.Vector3,
     ): THREE.Group | null {
         const parsed = this.getParsedMesh(asset);
         if (!parsed || !parsed.shapes?.length) return null;
@@ -616,6 +698,15 @@ export class SolarSystem3DView {
         const group = new THREE.Group();
         const totalScale = (asset.scale ?? 1) * (asset.meshScale ?? 1);
         group.scale.setScalar(Number.isFinite(totalScale) && totalScale > 0 ? totalScale : 1);
+
+        // 构建骨骼（仅用于播放 `.anim` 动画）
+        const skeleton = parsed.shapes.find(s => s.skeleton.length)?.skeleton;
+        const builtSkel = skeleton ? buildSkeletonFromParsedBones(skeleton) : undefined;
+        if (builtSkel) {
+            for (const bone of builtSkel.orderedBones) {
+                if (!bone.parent) group.add(bone);
+            }
+        }
 
         const settings: ResolvedMeshSetting[] = asset.resolvedMeshSettings ?? [];
         const textureMap = asset.textureMap ?? {};
@@ -643,6 +734,8 @@ export class SolarSystem3DView {
                 );
                 const placeholder = createPlaceholderMaterial(textures, false);
                 const mesh = new THREE.Mesh(geo, placeholder);
+                mesh.castShadow = !planetMeta && textures.shaderCategory !== 'star' && textures.shaderCategory !== 'atmosphere';
+                mesh.receiveShadow = textures.shaderCategory !== 'star';
                 group.add(mesh);
                 void upgradeSubmeshMaterial(mesh, textures, {
                     textureCache: this.textureCache,
@@ -654,10 +747,59 @@ export class SolarSystem3DView {
                     atmosphere: () => planetMeta ? {
                         color: planetMeta.atmosphereColor,
                         intensity: planetMeta.atmosphereIntensity,
+                        width: planetMeta.atmosphereWidth,
                     } : null,
+                    sunDirection: () => sunDir ?? null,
                 }).then(() => {
                     if (!this.disposed && epoch === this.meshEpoch) this.needsRender = true;
                 });
+            }
+        }
+
+        // 自动播放默认/待机骨骼动画（遵守 reducedMotion）
+        const fullAsset = asset as SolarEntityAssetPayload;
+        if (!this.reducedMotion && builtSkel && fullAsset.animations && fullAsset.animations.length > 0) {
+            const animEntry = fullAsset.animations.find(a => fullAsset.defaultState && a.stateName?.toLowerCase() === fullAsset.defaultState.toLowerCase())
+                ?? fullAsset.animations.find(a => a.stateName?.toLowerCase() === 'idle')
+                ?? fullAsset.animations[0];
+            if (animEntry?.animBase64) {
+                try {
+                    const parsedAnim = parsePdxAnim(decodeModelBase64(animEntry.animBase64));
+                    const clip = pdxAnimToClip(parsedAnim, animEntry.animName, buildBoneNameMap(parsedAnim, builtSkel.orderedBones));
+                    const mixer = new THREE.AnimationMixer(group);
+                    const action = mixer.clipAction(clip);
+                    if (typeof animEntry.playbackRate === 'number' && Number.isFinite(animEntry.playbackRate)) {
+                        action.timeScale = animEntry.playbackRate;
+                    }
+                    action.play();
+                    this.mixers.push(mixer);
+                } catch {
+                    // 单个动画失败不影响模型静态展示
+                }
+            }
+        }
+
+        // 挂载默认状态粒子特效（上限 24 个并发实例防止星系掉帧）
+        if (!this.reducedMotion && fullAsset.particleEvents && fullAsset.particleEvents.length > 0 && this.activeParticles.length < 24) {
+            for (const ev of fullAsset.particleEvents) {
+                if (this.activeParticles.length >= 24) break;
+                const effect = this.currentParticleEffects[ev.particle];
+                if (!effect) continue;
+                const anchor = new THREE.Object3D();
+                if (ev.locator) {
+                    const scriptLoc = asset.locators?.find(l => l.name.toLowerCase() === ev.locator!.toLowerCase());
+                    if (scriptLoc) {
+                        applyScriptLocatorTransform(anchor, scriptLoc, true);
+                    } else {
+                        const meshLoc = parsed.locators.find(l => l.name.toLowerCase() === ev.locator!.toLowerCase());
+                        if (meshLoc) applyLocatorTransform(anchor, meshLoc, true);
+                    }
+                }
+                group.add(anchor);
+                const sim = new ParticleEffectSimulation(effect);
+                const pr = new ParticleRenderer(this.scene);
+                pr.setSystems(sim.renderSystems, this.currentParticleTextures);
+                this.activeParticles.push({ sim, renderer: pr, anchor });
             }
         }
 
@@ -687,14 +829,47 @@ export class SolarSystem3DView {
         const s = this.scaleFactor();
         let realMeshCount = 0;
 
-        // 1. 边界圈（inner_radius / outer_radius / 500 上限 / 600 警告线）
+        // 0. 根据主星颜色更新恒星中心点光源
+        const starBody = sys.bodies.find(b => b.bodyType === 'star');
+        const starColorHex = starBody
+            ? this.opts.getColor(starBody.planetClass, 'star', sys.starClass)
+            : '#fff4d6';
+        this.starPointLight.color.set(starColorHex);
+        this.starPointLight.visible = this.starLightEnabled && sys.starClass !== 'sc_black_hole';
+
+        // 1. 边界圈（inner_radius / outer_radius / 500 上限 / 600 警告线）与四向超空间航道出入口参考标记
         this.boundaryGroup.add(makeCircleLine(sys.innerRadius * s, 0x4fc3f7, 0.35, true));
         this.boundaryGroup.add(makeCircleLine(sys.outerRadius * s, 0xffb74d, 0.28, true));
         this.boundaryGroup.add(makeCircleLine(MAX_ORBIT_LIMIT * s, 0xef5350, 0.45, true));
         this.boundaryGroup.add(makeCircleLine(sys.warningRadius * s, 0xb71c1c, 0.3, true));
+        const edgeR = sys.outerRadius * s;
+        for (const angleDeg of [0, 90, 180, 270]) {
+            const rad = (angleDeg * Math.PI) / 180;
+            const arrow = new THREE.Mesh(
+                new THREE.ConeGeometry(2.6, 8, 4),
+                new THREE.MeshBasicMaterial({ color: 0x4fc3f7, transparent: true, opacity: 0.42 }),
+            );
+            arrow.position.set(Math.cos(rad) * edgeR, 0, Math.sin(rad) * edgeR);
+            arrow.rotation.z = -Math.PI / 2;
+            arrow.rotation.y = -rad;
+            this.boundaryGroup.add(arrow);
+        }
         this.boundaryGroup.visible = this.showBoundaries;
 
-        // 2. 小行星带（InstancedMesh）
+        // 2. 小行星带（优先使用真实小行星 .mesh 几何，缺失时回退十二面体）
+        const extractAsteroidGeo = (entityName: string): THREE.BufferGeometry | null => {
+            const asset = this.currentAssets[entityName];
+            const parsed = asset ? this.getParsedMesh(asset) : null;
+            const sub = parsed?.shapes?.[0]?.meshes?.[0];
+            if (!sub || sub.positions.length === 0) return null;
+            const g = buildGeometry(sub, 0.4);
+            g.computeBoundingSphere();
+            const rad = g.boundingSphere?.radius ?? 1;
+            if (rad > 0.001 && Number.isFinite(rad)) g.scale(0.8 / rad, 0.8 / rad, 0.8 / rad);
+            return g;
+        };
+        const rockyGeo = extractAsteroidGeo('asteroid_01_entity');
+        const icyGeo = extractAsteroidGeo('icy_asteroid_01_entity');
         for (let bi = 0; bi < sys.asteroidBelts.length; bi++) {
             const belt = sys.asteroidBelts[bi]!;
             const r = belt.radius * s;
@@ -703,7 +878,8 @@ export class SolarSystem3DView {
             this.orbitGroup.add(makeCircleLine(r, icy ? 0x8cb4dc : 0xa08c64, 0.22, true));
             const rand = mulberry32(Math.round(belt.radius) * 7919 + bi * 104729 + 1);
             const count = Math.max(120, Math.min(480, Math.round(belt.radius * 1.8)));
-            const geo = new THREE.DodecahedronGeometry(0.65, 0);
+            const baseGeo = icy ? (icyGeo ?? rockyGeo) : rockyGeo;
+            const geo = baseGeo ? baseGeo.clone() : new THREE.DodecahedronGeometry(0.65, 0);
             const mat = new THREE.MeshStandardMaterial({
                 color: icy ? 0x9ec8e6 : 0xa89274,
                 roughness: 0.9,
@@ -725,6 +901,8 @@ export class SolarSystem3DView {
             inst.instanceMatrix.needsUpdate = true;
             this.beltGroup.add(inst);
         }
+        rockyGeo?.dispose();
+        icyGeo?.dispose();
 
         // 3. 天体树（恒星、行星、卫星、伴星、环世界）
         const placeBodies = (bodies: Solar3DCelestialBody[], parentX: number, parentZ: number) => {
@@ -773,7 +951,11 @@ export class SolarSystem3DView {
                 const pcInfo = this.currentObjectDefs?.planetClassEntities[body.planetClass];
                 const entityName = body.entity || pcInfo?.entity;
                 const asset = entityName ? this.currentAssets[entityName] : undefined;
-                const loadedGroup = asset ? this.buildAssetGroup(asset, epoch, asset.planetClass ?? (pcInfo ? { key: body.planetClass, ...pcInfo } : undefined)) : null;
+                // 计算从天体指向主星中心的光照方向（供行星昼夜面大气散射和夜间城市灯使用）
+                const sunDir = new THREE.Vector3(-wx, 0, -wz);
+                if (sunDir.lengthSq() > 0.001) sunDir.normalize();
+                else sunDir.set(0, 1, 0);
+                const loadedGroup = asset ? this.buildAssetGroup(asset, epoch, asset.planetClass ?? (pcInfo ? { key: body.planetClass, ...pcInfo } : undefined), sunDir) : null;
 
                 const holder = new THREE.Group();
                 holder.position.set(wx, 0, wz);
@@ -841,14 +1023,31 @@ export class SolarSystem3DView {
                     'body',
                 );
 
-                // count > 1 其余实例
+                // count > 1 其余实例：有真实模型时优先克隆真实网格，否则使用半透明小球占位
                 if (body.extraInstances) {
                     for (const extra of body.extraInstances) {
                         const eOff = orbitalOffsetXZ(extra.orbitRadius * s, extra.orbitAngle);
+                        const ex = parentX + eOff.x;
+                        const ez = parentZ + eOff.z;
+                        if (asset) {
+                            const extraSun = new THREE.Vector3(-ex, 0, -ez);
+                            if (extraSun.lengthSq() > 0.001) extraSun.normalize();
+                            const extraGroup = this.buildAssetGroup(asset, epoch, asset.planetClass ?? (pcInfo ? { key: body.planetClass, ...pcInfo } : undefined), extraSun);
+                            if (extraGroup) {
+                                const eBox = new THREE.Box3().setFromObject(extraGroup);
+                                const eSphere = eBox.getBoundingSphere(new THREE.Sphere());
+                                if (eSphere.radius > 0.001 && Number.isFinite(eSphere.radius)) {
+                                    extraGroup.scale.multiplyScalar((radius * 0.85) / eSphere.radius);
+                                }
+                                extraGroup.position.set(ex, 0, ez);
+                                this.bodyGroup.add(extraGroup);
+                                continue;
+                            }
+                        }
                         const gGeo = new THREE.SphereGeometry(radius * 0.72, 14, 10);
                         const gMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(colorHex), transparent: true, opacity: 0.42 });
                         const ghost = new THREE.Mesh(gGeo, gMat);
-                        ghost.position.set(parentX + eOff.x, 0, parentZ + eOff.z);
+                        ghost.position.set(ex, 0, ez);
                         this.bodyGroup.add(ghost);
                     }
                 }
@@ -859,19 +1058,29 @@ export class SolarSystem3DView {
         };
         placeBodies(sys.bodies, 0, 0);
 
-        // 4. 巨型结构（megastructures）
+        // 4. 巨型结构（megastructures）：支持完成/建造阶段切换、place_entity_on_planet_plane 与真实比例
         for (const mega of sys.megastructures) {
             const def = this.currentObjectDefs?.megastructures[mega.type];
-            const entName = def?.entity || def?.constructionEntity;
+            const entName = this.megastructureStage === 'construction'
+                ? (def?.constructionEntity || def?.entity)
+                : (def?.entity || def?.constructionEntity);
             const asset = entName ? this.currentAssets[entName] : undefined;
             const off = def?.entityOffset ?? [0, 0, 0];
             const mx = mega.resolvedX * s + off[0];
             const mz = mega.resolvedY * s + off[1];
-            const my = off[2];
+            // 遵守 place_entity_on_planet_plane：默认放置于行星平面（y=0），设为 no 时保留三维垂直偏移
+            const my = def?.placeOnPlanetPlane === false ? off[2] : 0;
 
             const holder = new THREE.Group();
             holder.position.set(mx, my, mz);
             holder.rotation.y = -(mega.resolvedAngleDeg * Math.PI) / 180;
+            if (Math.abs(my) > 0.1) {
+                const guideGeo = new THREE.BufferGeometry().setFromPoints([
+                    new THREE.Vector3(mx, 0, mz),
+                    new THREE.Vector3(mx, my, mz),
+                ]);
+                this.megaGroup.add(new THREE.Line(guideGeo, new THREE.LineDashedMaterial({ color: 0xffb74d, transparent: true, opacity: 0.5, dashSize: 2, gapSize: 2 })));
+            }
 
             const loaded = asset ? this.buildAssetGroup(asset, epoch) : null;
             let hitRadius = 8;
@@ -882,12 +1091,16 @@ export class SolarSystem3DView {
                 const box = new THREE.Box3().setFromObject(loaded);
                 const sphere = box.getBoundingSphere(new THREE.Sphere());
                 if (sphere.radius > 0.001 && Number.isFinite(sphere.radius)) {
-                    // 防止极大或极小巨构模型淹没星系视野
-                    const clamped = Math.max(4, Math.min(48, sphere.radius));
-                    if (sphere.radius > 48 || sphere.radius < 2) {
-                        loaded.scale.multiplyScalar(clamped / sphere.radius);
+                    if (this.readableScale) {
+                        // 可读比例模式：钳制过大或过小巨构模型，防止淹没星系视野
+                        const clamped = Math.max(4, Math.min(48, sphere.radius));
+                        if (sphere.radius > 48 || sphere.radius < 2) {
+                            loaded.scale.multiplyScalar(clamped / sphere.radius);
+                        }
+                        hitRadius = clamped;
+                    } else {
+                        hitRadius = Math.max(1, sphere.radius);
                     }
-                    hitRadius = clamped;
                 }
                 holder.add(loaded);
             } else {
@@ -938,11 +1151,15 @@ export class SolarSystem3DView {
                     const box = new THREE.Box3().setFromObject(loaded);
                     const sphere = box.getBoundingSphere(new THREE.Sphere());
                     if (sphere.radius > 0.001 && Number.isFinite(sphere.radius)) {
-                        const clamped = Math.max(2, Math.min(26, sphere.radius));
-                        if (sphere.radius > 26 || sphere.radius < 1) {
-                            loaded.scale.multiplyScalar(clamped / sphere.radius);
+                        if (this.readableScale) {
+                            const clamped = Math.max(2, Math.min(26, sphere.radius));
+                            if (sphere.radius > 26 || sphere.radius < 1) {
+                                loaded.scale.multiplyScalar(clamped / sphere.radius);
+                            }
+                            hitRadius = clamped;
+                        } else {
+                            hitRadius = Math.max(0.5, sphere.radius);
                         }
-                        hitRadius = clamped;
                     }
                     holder.add(loaded);
                 } else {
@@ -962,6 +1179,35 @@ export class SolarSystem3DView {
                     );
                 }
             }
+        }
+
+        // 6. 星基（starbases）与初始舰队（fleets）可视化标记
+        for (const sb of sys.starbases ?? []) {
+            const sx = sb.resolvedX * s;
+            const sz = sb.resolvedY * s;
+            const holder = new THREE.Group();
+            holder.position.set(sx, 6, sz);
+            const core = new THREE.Mesh(
+                new THREE.OctahedronGeometry(3.2, 0),
+                new THREE.MeshStandardMaterial({ color: 0x4dd0e1, emissive: 0x004d5c, roughness: 0.35, metalness: 0.65 }),
+            );
+            holder.add(core);
+            this.tacticalGroup.add(holder);
+            this.addLabel(`★ ${sb.name || sb.size || 'Starbase'}`, new THREE.Vector3(sx, 11, sz), 'megastructure');
+        }
+        for (const fl of sys.fleets ?? []) {
+            const fx = fl.resolvedX * s;
+            const fz = fl.resolvedY * s;
+            const holder = new THREE.Group();
+            holder.position.set(fx, 4, fz);
+            const cone = new THREE.Mesh(
+                new THREE.ConeGeometry(2.2, 5.2, 3),
+                new THREE.MeshStandardMaterial({ color: 0xff8a65, emissive: 0x4e2010, roughness: 0.45, metalness: 0.55 }),
+            );
+            cone.rotation.x = Math.PI / 2;
+            holder.add(cone);
+            this.tacticalGroup.add(holder);
+            this.addLabel(`▲ ${fl.name || fl.shipDesigns[0] || 'Fleet'}${fl.shipCount > 1 ? ` (${fl.shipCount})` : ''}`, new THREE.Vector3(fx, 8.5, fz), 'ambient');
         }
 
         this.orbitGroup.visible = this.showOrbits;

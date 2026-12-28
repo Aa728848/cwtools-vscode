@@ -280,6 +280,8 @@ let canvasW = 0, canvasH = 0;
 let showLabels = persistedViewState.showLabels ?? true;
 let showOrbits = persistedViewState.showOrbits ?? true;
 let showMegastructures = persistedViewState.showMegastructures ?? true;
+let megastructureStage: 'completed' | 'construction' = 'completed';
+let starLightEnabled = true;
 let showAmbients = persistedViewState.showAmbients ?? true;
 let showBoundaries = persistedViewState.showBoundaries ?? true;
 let workspaceMode: WorkspaceMode = persistedViewState.workspaceMode ?? '3d';
@@ -1484,6 +1486,19 @@ function setupControls() {
                 solar3d?.setDisplayFlags({ readableScale: scaleMode === 'readable' });
                 persistViewState();
                 fitToView(false);
+                break;
+            case 'btn-mega-stage':
+                megastructureStage = megastructureStage === 'completed' ? 'construction' : 'completed';
+                target.classList.toggle('active', megastructureStage === 'construction');
+                target.setAttribute('aria-pressed', String(megastructureStage === 'construction'));
+                target.textContent = megastructureStage === 'construction' ? tr('Completed', '完成阶段') : tr('Construction', '建造阶段');
+                solar3d?.setDisplayFlags({ megastructureStage });
+                break;
+            case 'btn-star-light':
+                starLightEnabled = !starLightEnabled;
+                target.classList.toggle('active', starLightEnabled);
+                target.setAttribute('aria-pressed', String(starLightEnabled));
+                solar3d?.setDisplayFlags({ starLightEnabled });
                 break;
             case 'btn-zoom-in':
                 if (workspaceMode === '3d') { solar3d?.zoomBy(0.8); break; }
@@ -3066,7 +3081,7 @@ window.addEventListener('message', (event) => {
         const payload = msg as SolarSystemAssetsMessage;
         if (payload.requestId !== assetRequestId || payload.systemIndex !== currentSystemIndex) return;
         currentAssets = payload.assets ?? {};
-        solar3d?.updateAssets(currentAssets);
+        solar3d?.updateAssets(currentAssets, payload.particleEffects, payload.particleTextures);
         if (payload.budgetTruncated && workspaceMode === '3d') {
             setStatusBadge3D(tr('3D (partial: size cap)', '3D（部分模型已达体积上限）'));
         }

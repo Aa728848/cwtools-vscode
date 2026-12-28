@@ -11,6 +11,9 @@ import { installAstralRiftMaterial } from './pdxShaderInjections/astralRift';
 import { installReanimatedLeviathanMaterial } from './pdxShaderInjections/reanimatedLeviathan';
 import { installPlanetRingsMaterial } from './pdxShaderInjections/planetRings';
 import { installStarMaterial } from './pdxShaderInjections/star';
+import { installGravitySnareMaterial } from './pdxShaderInjections/gravitySnare';
+import { installShipMaterial, type ShipFxFlags } from './pdxShaderInjections/shipEffects';
+import { installPlanetMaterial, installWpoOrErosionMaterial, type PlanetShaderVariant } from './pdxShaderInjections/planetEffects';
 import { unregisterAnimatables, type ShaderAnimatable } from './shaderAnimation';
 
 interface StarSurfacePreset {
@@ -63,8 +66,12 @@ interface MaterialUpgradeOptions {
     customizeShader?(shader: THREE.WebGLProgramParametersWithUniforms, hasSpecularMap: boolean): void;
     /** The current world's lava colours and textures for `PdxMeshStar`. */
     starPreset?(): StarSurfacePreset | null;
-    /** The entity's planet-class atmosphere colour/intensity. */
-    atmosphere?(): { color?: [number, number, number]; intensity?: number } | null;
+    /** The entity's planet-class atmosphere colour/intensity/width. */
+    atmosphere?(): { color?: [number, number, number]; intensity?: number; width?: number } | null;
+    /** 可选帝国旗色（用于舰船自发光重染与迷彩颜色） */
+    primaryColor?(): THREE.Color | null;
+    /** 可选恒星入射方向（世界空间归一化向量，驱动行星昼夜面大气/城市灯光） */
+    sunDirection?(): THREE.Vector3 | null;
 }
 
 interface ScriptLocatorTransform {
@@ -520,6 +527,7 @@ type ShaderCategory =
     | 'extraDimensional' | 'extraDimensionalUpdated'
     | 'blackHole' | 'blackHoleBillboard'
     | 'astralRift' | 'reanimatedLeviathan' | 'planetRings'
+    | 'gravitySnare' | 'shipFx' | 'planetFx' | 'wpo' | 'erosion'
     | 'star' | 'atmosphere';
 
 /**
@@ -541,10 +549,26 @@ export function classifyShader(shaderName: string): ShaderCategory {
     if (s.includes('pdxmeshblackholebillboard')) return 'blackHoleBillboard';
     if (s.includes('pdxmeshblackhole')) return 'blackHole';
     if (s.includes('pdxmeshastralrift')) return 'astralRift';
+    if (s.includes('pdxmeshgravitysnare')) return 'gravitySnare';
     if (s.includes('pdxmeshreanimatedleviathan')) return 'reanimatedLeviathan';
     if (s.includes('pdxmeshplanetrings') || s.includes('pdxmeshrings')) return 'planetRings';
     if (s.includes('pdxmeshstar') || s.includes('pdxmeshneutronstarshell')) return 'star';
     if (s.includes('pdxmeshatmosphere')) return 'atmosphere';
+
+    // 顶点偏移 / 全息 WPO 变体（pdxmesh.shader:1768-1809）
+    if (s.includes('hologramwpo') || s.includes('pdxmeshwpo')) return 'wpo';
+    // 舰船流光 / 光学迷彩 / 自发光噪点 / 边缘光变体（pdxmesh_ship.fxh）
+    if (s.includes('pdxmeshshipflow') || s.includes('cloaked') || s.includes('emissivenoise')) return 'shipFx';
+    // 溶解 / 镂空 AlphaTest 变体
+    if (s.includes('erosion') || s.includes('alphatest')) return 'erosion';
+    // 行星 / 气态 / 熔岩 / 云层 / 地表 / 小行星变体（pdxmesh.shader）
+    if (
+        s.includes('pdxmeshgasgiant') || s.includes('pdxmeshmoltenplanet')
+        || s.includes('pdxmeshclouds') || s.includes('pdxmeshringworldclouds')
+        || s.includes('pdxmeshplanet') || s.includes('pdxmeshter') || s.includes('pdxmeshasteroid')
+    ) {
+        return 'planetFx';
+    }
 
     // 区分加色混合与普通半透明/无光照网格，避免全部隐身
     if (s.includes('additive') || s.includes('hologram')) return 'additive';
@@ -902,6 +926,197 @@ async function upgradeExtraDimensionalMaterial(
     await installFamilyMaterial(mesh, material, options, [diffuse, normal]);
 }
 
+async function upgradeGravitySnareMaterial(
+    mesh: THREE.Mesh,
+    textures: ResolvedTextures,
+    options: MaterialUpgradeOptions,
+): Promise<void> {
+    if (!textures.diffuse || !options.isCurrent()) return;
+    const [map, normal] = await Promise.all([
+        options.textureCache.load(textures.diffuse),
+        textures.normal ? options.textureCache.load(textures.normal) : Promise.resolve(null),
+    ]);
+    if (!options.isCurrent() || !map) {
+        disposeTextures(map, normal);
+        return;
+    }
+    map.colorSpace = THREE.SRGBColorSpace;
+    if (normal) normal.colorSpace = THREE.LinearSRGBColorSpace;
+    const material = new THREE.MeshBasicMaterial({
+        map,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+    });
+    const uniforms = installGravitySnareMaterial(material, {
+        normalMap: normal ?? undefined,
+        bloomFactor: textures.bloomFactor,
+    });
+    if (textures.uvAnimationDirection && textures.uvAnimationSpeed) {
+        uniforms.uvAnimationDir.value.set(
+            textures.uvAnimationDirection[0] * textures.uvAnimationSpeed,
+            textures.uvAnimationDirection[1] * textures.uvAnimationSpeed,
+        );
+    }
+    material.userData.pdxGravitySnare = uniforms;
+    await installFamilyMaterial(mesh, material, options, [map, normal]);
+}
+
+async function upgradeShipFxMaterial(
+    mesh: THREE.Mesh,
+    textures: ResolvedTextures,
+    options: MaterialUpgradeOptions,
+): Promise<void> {
+    if (!options.isCurrent()) return;
+    const [diffTex, normTex, specTex] = await Promise.all([
+        textures.diffuse ? options.textureCache.load(textures.diffuse) : Promise.resolve(null),
+        textures.normal ? options.textureCache.load(textures.normal) : Promise.resolve(null),
+        textures.specular ? options.textureCache.load(textures.specular) : Promise.resolve(null),
+    ]);
+    if (!options.isCurrent()) {
+        disposeTextures(diffTex, normTex, specTex);
+        return;
+    }
+    if (diffTex) diffTex.colorSpace = THREE.SRGBColorSpace;
+    if (normTex) normTex.colorSpace = THREE.LinearSRGBColorSpace;
+    if (specTex) specTex.colorSpace = THREE.LinearSRGBColorSpace;
+
+    const s = textures.shader.toLowerCase();
+    const flags: ShipFxFlags = {
+        flowmap: s.includes('flow'),
+        cloaked: s.includes('cloaked'),
+        rimLight: s.includes('rim'),
+        emissiveNoise: s.includes('emissivenoise'),
+        emissiveUseEmpireMask: s.includes('empirecolor'),
+        animateUv: s.includes('animateuv'),
+    };
+    const mat = new THREE.MeshStandardMaterial({
+        map: diffTex ?? undefined,
+        normalMap: normTex ?? undefined,
+        roughnessMap: specTex ?? undefined,
+        metalnessMap: specTex ?? undefined,
+        color: diffTex ? 0xffffff : 0x888888,
+        metalness: specTex ? 1.0 : 0.15,
+        roughness: specTex ? 1.0 : 0.65,
+        envMapIntensity: options.getEnvMapIntensity(),
+        side: THREE.DoubleSide,
+    });
+    const uniforms = installShipMaterial(mat, flags, {
+        bloomFactor: textures.bloomFactor,
+        primaryColor: options.primaryColor?.() ?? undefined,
+    });
+    if (textures.uvAnimationDirection) {
+        const speed = textures.uvAnimationSpeed ?? 1.0;
+        uniforms.uvAnimationDir.value.set(
+            textures.uvAnimationDirection[0] * (flags.flowmap ? 1 : speed),
+            textures.uvAnimationDirection[1] * (flags.flowmap ? 1 : speed),
+        );
+    }
+    if (mesh.geometry) {
+        if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+        if (mesh.geometry.boundingBox) {
+            uniforms.zBounds.value.set(mesh.geometry.boundingBox.min.z, mesh.geometry.boundingBox.max.z);
+        }
+    }
+    mat.userData.pdxShipFx = uniforms;
+    await installFamilyMaterial(mesh, mat, options, [diffTex, normTex, specTex]);
+}
+
+async function upgradePlanetFxMaterial(
+    mesh: THREE.Mesh,
+    textures: ResolvedTextures,
+    options: MaterialUpgradeOptions,
+): Promise<void> {
+    if (!options.isCurrent()) return;
+    const [diffTex, normTex, specTex] = await Promise.all([
+        textures.diffuse ? options.textureCache.load(textures.diffuse) : Promise.resolve(null),
+        textures.normal ? options.textureCache.load(textures.normal) : Promise.resolve(null),
+        textures.specular ? options.textureCache.load(textures.specular) : Promise.resolve(null),
+    ]);
+    if (!options.isCurrent()) {
+        disposeTextures(diffTex, normTex, specTex);
+        return;
+    }
+    if (diffTex) diffTex.colorSpace = THREE.SRGBColorSpace;
+    if (normTex) normTex.colorSpace = THREE.LinearSRGBColorSpace;
+    if (specTex) specTex.colorSpace = THREE.LinearSRGBColorSpace;
+
+    const s = textures.shader.toLowerCase();
+    const variant: PlanetShaderVariant = s.includes('cloud') ? 'clouds'
+        : s.includes('molten') ? 'molten'
+        : s.includes('gasgiant') ? 'gasGiant'
+        : s.includes('asteroid') ? 'asteroid'
+        : s.includes('terra') ? 'terra'
+        : 'planet';
+    const mat = new THREE.MeshStandardMaterial({
+        map: diffTex ?? undefined,
+        normalMap: normTex ?? undefined,
+        roughnessMap: specTex ?? undefined,
+        metalnessMap: specTex ?? undefined,
+        color: diffTex ? 0xffffff : 0x888888,
+        metalness: specTex ? 1.0 : 0.08,
+        roughness: specTex ? 1.0 : 0.78,
+        envMapIntensity: options.getEnvMapIntensity(),
+        side: variant === 'clouds' ? THREE.FrontSide : THREE.DoubleSide,
+    });
+    const atmo = options.atmosphere?.();
+    const uniforms = installPlanetMaterial(mat, variant, {
+        atmosphereColor: atmo?.color,
+        atmosphereIntensity: atmo?.intensity,
+        atmosphereWidth: atmo?.width,
+        bloomFactor: textures.bloomFactor,
+    });
+    const sunDir = options.sunDirection?.();
+    if (sunDir) uniforms.sunDir.value.copy(sunDir).normalize();
+    mat.userData.pdxPlanetFx = uniforms;
+    await installFamilyMaterial(mesh, mat, options, [diffTex, normTex, specTex]);
+}
+
+async function upgradeWpoOrErosionMaterial(
+    mesh: THREE.Mesh,
+    textures: ResolvedTextures,
+    options: MaterialUpgradeOptions,
+): Promise<void> {
+    if (!options.isCurrent()) return;
+    const diffTex = textures.diffuse ? await options.textureCache.load(textures.diffuse) : null;
+    if (!options.isCurrent()) {
+        disposeTextures(diffTex);
+        return;
+    }
+    if (diffTex) diffTex.colorSpace = THREE.SRGBColorSpace;
+    const s = textures.shader.toLowerCase();
+    const isHologram = s.includes('hologram');
+    const isWpo = s.includes('wpo');
+    const isAdditive = s.includes('additive') || isHologram;
+    const isAlphaTest = s.includes('alphatest');
+    const isAlphaBlend = s.includes('alphablend') || s.includes('erosion');
+    const mat = isAdditive
+        ? new THREE.MeshBasicMaterial({
+            map: diffTex ?? undefined,
+            transparent: true,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+            side: THREE.DoubleSide,
+        })
+        : new THREE.MeshStandardMaterial({
+            map: diffTex ?? undefined,
+            color: diffTex ? 0xffffff : 0x888888,
+            transparent: isAlphaBlend && !isAlphaTest,
+            depthWrite: !isAlphaBlend || isAlphaTest,
+            side: THREE.DoubleSide,
+        });
+    const uniforms = installWpoOrErosionMaterial(mat, {
+        isHologram,
+        isWpo,
+        alphaTest: isAlphaTest ? 0.5 : 0.0,
+        uvDir: textures.uvAnimationDirection,
+        speed: textures.uvAnimationSpeed,
+    });
+    mat.userData.pdxWpoErosion = uniforms;
+    await installFamilyMaterial(mesh, mat, options, [diffTex]);
+}
+
 async function upgradeStarMaterial(
     mesh: THREE.Mesh,
     textures: ResolvedTextures,
@@ -1004,6 +1219,10 @@ export async function upgradeSubmeshMaterial(
         : textures.shaderCategory === 'blackHoleBillboard' ? upgradeBlackHoleBillboardMaterial
         : textures.shaderCategory === 'blackHole' ? upgradeBlackHoleMaterial
         : textures.shaderCategory === 'astralRift' ? upgradeAstralRiftMaterial
+        : textures.shaderCategory === 'gravitySnare' ? upgradeGravitySnareMaterial
+        : textures.shaderCategory === 'shipFx' ? upgradeShipFxMaterial
+        : textures.shaderCategory === 'planetFx' ? upgradePlanetFxMaterial
+        : (textures.shaderCategory === 'wpo' || textures.shaderCategory === 'erosion') ? upgradeWpoOrErosionMaterial
         : textures.shaderCategory === 'reanimatedLeviathan' ? upgradeReanimatedLeviathanMaterial
         : textures.shaderCategory === 'planetRings' ? upgradePlanetRingsMaterial
         : textures.shaderCategory === 'extraDimensional' ? upgradeExtraDimensionalMaterial
@@ -1142,10 +1361,15 @@ export function buildGeometry(subMesh: ParsedSubMesh, positionScale = 1.0): THRE
         geo.setAttribute('tangent', new THREE.BufferAttribute(subMesh.tangents, 4));
     }
 
-    // UVs — channel 0
-    // PDX UVs use DirectX convention (V=0 at top), matching DDS top-down storage
+    // UVs — 上传 u0/u1/u2 多套 UV（对齐 PDX_MESH_UV1，支持星界裂隙与引力陷阱等双 UV 着色器）
     if (subMesh.uvs.length > 0 && subMesh.uvs[0]!.length > 0) {
         geo.setAttribute('uv', new THREE.BufferAttribute(subMesh.uvs[0]!, 2));
+    }
+    if (subMesh.uvs.length > 1 && subMesh.uvs[1]!.length > 0) {
+        geo.setAttribute('uv1', new THREE.BufferAttribute(subMesh.uvs[1]!, 2));
+    }
+    if (subMesh.uvs.length > 2 && subMesh.uvs[2]!.length > 0) {
+        geo.setAttribute('uv2', new THREE.BufferAttribute(subMesh.uvs[2]!, 2));
     }
 
     // Skinning attributes

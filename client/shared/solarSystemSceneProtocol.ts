@@ -1,6 +1,20 @@
 /**
  * 星系 3D 预览场景的共享通信协议类型（Extension Host 与 Webview 共用，零 Node/DOM 依赖）。
  */
+import type { ParticleEffect, ParticleTexturePayload } from '../webview/particleTypes';
+
+export interface SolarEntityAnimationPayload {
+    stateName?: string;
+    animName: string;
+    animBase64?: string;
+    playbackRate?: number;
+}
+
+export interface SolarEntityParticleEvent {
+    locator?: string;
+    particle: string;
+    keepParticle?: boolean;
+}
 
 export interface SolarResolvedMeshSetting {
     name: string;
@@ -55,6 +69,9 @@ export interface SolarEntityAssetPayload {
         uvAnimationDirection?: [number, number];
         dissolveOnDeath?: number;
     } | null;
+    defaultState?: string;
+    animations?: SolarEntityAnimationPayload[];
+    particleEvents?: SolarEntityParticleEvent[];
     planetClass?: {
         key: string;
         entityScale: number;
@@ -103,4 +120,6 @@ export interface SolarSystemAssetsMessage {
     assets: Record<string, SolarEntityAssetPayload>;
     missingEntities: string[];
     budgetTruncated: boolean;
+    particleEffects?: Record<string, ParticleEffect>;
+    particleTextures?: Record<string, ParticleTexturePayload>;
 }

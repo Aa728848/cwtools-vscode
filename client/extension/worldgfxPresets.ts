@@ -324,6 +324,20 @@ export function parseWorldGfxFile(content: string, fileName: string): Environmen
     if (midGrey !== undefined) preset.tonemapMiddleGrey = midGrey;
     const whiteLum = asNumber(obj['tonemap_whiteluminance']);
     if (whiteLum !== undefined) preset.tonemapWhiteLuminance = whiteLum;
+    const brightThreshold = asNumber(obj['bright_threshold']);
+    if (brightThreshold !== undefined) preset.brightThreshold = brightThreshold;
+    const bloomWidth = asNumber(obj['bloom_width']);
+    if (bloomWidth !== undefined) preset.bloomWidth = bloomWidth;
+    const bloomScale = asNumber(obj['bloom_scale']);
+    if (bloomScale !== undefined) preset.bloomScale = bloomScale;
+    const emissiveBloomStrength = asNumber(obj['emissive_bloom_strength']);
+    if (emissiveBloomStrength !== undefined) preset.emissiveBloomStrength = emissiveBloomStrength;
+    const hdrMin = asNumber(obj['hdr_min_adjustment']);
+    if (hdrMin !== undefined) preset.hdrMinAdjustment = hdrMin;
+    const hdrMax = asNumber(obj['hdr_max_adjustment']);
+    if (hdrMax !== undefined) preset.hdrMaxAdjustment = hdrMax;
+    const hdrSpeed = asNumber(obj['hdr_adjustment_speed']);
+    if (hdrSpeed !== undefined) preset.hdrAdjustmentSpeed = hdrSpeed;
 
     const lavaBright = asColorTriplet(obj['lava_bright_color']);
     if (lavaBright) preset.lavaBrightColor = lavaBright;

@@ -62,19 +62,17 @@ float metalnessFactor = metalness;
 #endif
 `;
 
-// ── Flag color replacement fragment (replaces #include <lights_fragment_end>) ────────────────────
+// ── Flag color replacement fragment (replaces #include <metalnessmap_fragment>) ───────────────────
+// 对齐原版 gfx/FX/pdxmesh_ship.fxh:197-198：仅在 gamma 空间对漫反射基底色染色，
+// 保留非金属/高光反射的原色响应，避免旧版乘到 reflectedLight 全项上压暗镜面反射。
 export const pdxFlagColorLightingFragment = `
-#include <lights_fragment_end>
+#include <metalnessmap_fragment>
 #ifdef USE_ROUGHNESSMAP
-    // Stellaris uses SpecularMap.R as the faction/flag-color mask. A black
-    // channel produces a neutral multiplier, while grayscale values blend
-    // smoothly toward the selected flag color.
+    // Stellaris 使用 SpecularMap.R 作为帝国/旗色遮罩：黑色区域保持原色，灰度区域向目标旗色过渡。
     float pdxFlagMask = texture2D(roughnessMap, vRoughnessMapUv).r;
-    vec3 pdxFlagMultiplier = mix(vec3(1.0), pdxFlagColor, pdxFlagMask);
-    reflectedLight.directDiffuse *= pdxFlagMultiplier;
-    reflectedLight.indirectDiffuse *= pdxFlagMultiplier;
-    reflectedLight.directSpecular *= pdxFlagMultiplier;
-    reflectedLight.indirectSpecular *= pdxFlagMultiplier;
+    vec3 pdxGammaColor = pow(max(diffuseColor.rgb, vec3(0.0)), vec3(1.0 / 2.2));
+    vec3 pdxTintedGamma = mix(pdxGammaColor, pdxGammaColor * (pdxFlagMask * pdxFlagColor), pdxFlagMask);
+    diffuseColor.rgb = pow(max(pdxTintedGamma, vec3(0.0)), vec3(2.2));
 #endif
 `;
 

@@ -32,9 +32,12 @@ import {
     loadSolarSystemObjects,
     type SolarSystemObjectIndex,
 } from './solarSystemObjects';
+import { resolveNamedParticleResources } from './particleResourceResolver';
 import type {
+    SolarEntityAnimationPayload,
     SolarEntityAssetPayload,
     SolarEntityAttachData,
+    SolarEntityParticleEvent,
     SolarResolvedMeshSetting,
     SolarSystemAssetsMessage,
     SolarSystemObjectDefsPayload,
@@ -1016,6 +1019,65 @@ export class SolarSystemPanel {
             }
         }
 
+        // 提取默认/待机动画（最多 2 条，单文件上限 2MB）与默认状态粒子事件
+        const animations: SolarEntityAnimationPayload[] = [];
+        const particleEvents: SolarEntityParticleEvent[] = [];
+        const meshDefForAnim = entity.pdxmesh ? graph.meshes.get(entity.pdxmesh) : undefined;
+        const orderedStates = [...entity.states].sort((a, b) => {
+            const rank = (s: typeof a) => {
+                const lower = s.name.toLowerCase();
+                if (entity.defaultState && lower === entity.defaultState.toLowerCase()) return 0;
+                if (lower === 'idle') return 1;
+                return 2;
+            };
+            return rank(a) - rank(b);
+        });
+        const seenAnim = new Set<string>();
+        for (const st of orderedStates) {
+            if (animations.length < 2 && st.animation && !seenAnim.has(st.animation.toLowerCase())) {
+                let animRel = meshDefForAnim?.animations?.[st.animation] ?? graph.animations.get(st.animation);
+                if (!animRel && meshDefForAnim?.animations) {
+                    const lower = st.animation.toLowerCase();
+                    for (const [k, v] of Object.entries(meshDefForAnim.animations)) {
+                        if (k.toLowerCase() === lower) { animRel = v; break; }
+                    }
+                }
+                if (animRel) {
+                    const animPath = this._resolveFilePath(animRel);
+                    if (animPath) {
+                        try {
+                            const stat = await fs.promises.stat(animPath);
+                            if (stat.size > 0 && stat.size <= 2 * 1024 * 1024) {
+                                const b64 = await this._readMeshBase64Bounded(animPath, budget);
+                                if (b64) {
+                                    seenAnim.add(st.animation.toLowerCase());
+                                    animations.push({
+                                        stateName: st.name,
+                                        animName: st.animation,
+                                        animBase64: b64,
+                                        playbackRate: st.animationSpeed,
+                                    });
+                                }
+                            }
+                        } catch { /* ignore unreadable anim */ }
+                    }
+                }
+            }
+            const isDefaultOrIdle = (entity.defaultState && st.name.toLowerCase() === entity.defaultState.toLowerCase())
+                || st.name.toLowerCase() === 'idle';
+            if (isDefaultOrIdle && st.particleEvents) {
+                for (const ev of st.particleEvents) {
+                    if (ev.particle && particleEvents.length < 6) {
+                        particleEvents.push({
+                            locator: ev.node,
+                            particle: ev.particle,
+                            keepParticle: ev.keepParticle,
+                        });
+                    }
+                }
+            }
+        }
+
         return {
             name: entity.name,
             pdxmesh: entity.pdxmesh,
@@ -1037,6 +1099,9 @@ export class SolarSystemPanel {
                 uvAnimationDirection: entity.gameData.uvAnimationDirection,
                 dissolveOnDeath: entity.gameData.dissolveOnDeath,
             } : null,
+            defaultState: entity.defaultState,
+            animations: animations.length > 0 ? animations : undefined,
+            particleEvents: particleEvents.length > 0 ? particleEvents : undefined,
         };
     }
 
@@ -1071,12 +1136,19 @@ export class SolarSystemPanel {
             collectBodyEntities(sys.bodies);
             for (const mega of sys.megastructures) {
                 const def = objectIndex.megastructures.get(mega.type);
-                const ent = def?.entity || def?.constructionEntity;
-                if (ent) needed.add(ent);
+                // 同时收集完成态与建造态实体，支持 3D 视图即时切换巨构阶段
+                if (def?.entity) needed.add(def.entity);
+                if (def?.constructionEntity) needed.add(def.constructionEntity);
             }
             for (const amb of sys.ambientObjects) {
                 const def = objectIndex.ambientObjects.get(amb.type);
                 if (def?.entity) needed.add(def.entity);
+            }
+            // 若星系含小行星带，尝试打包原版小行星模型供 InstancedMesh 使用
+            if (sys.asteroidBelts.length > 0) {
+                for (const candidate of ['asteroid_01_entity', 'icy_asteroid_01_entity']) {
+                    if (graph.entities.has(candidate)) needed.add(candidate);
+                }
             }
 
             const sharedTextureMap: Record<string, string> = {};
@@ -1085,6 +1157,7 @@ export class SolarSystemPanel {
             const assets: Record<string, SolarEntityAssetPayload> = {};
             const missingEntities: string[] = [];
             const budget = { usedBytes: 0, truncated: false };
+            const neededParticles = new Set<string>();
 
             for (const entityName of needed) {
                 if (requestId !== this._activeAssetRequestId || this._scanAbortController.signal.aborted) return;
@@ -1094,6 +1167,11 @@ export class SolarSystemPanel {
                     continue;
                 }
                 const base = await this._serializeEntity(entity, graph, sharedTextureMap, budget, 0, new Set());
+                if (base.particleEvents) {
+                    for (const pe of base.particleEvents) {
+                        if (neededParticles.size < 10) neededParticles.add(pe.particle);
+                    }
+                }
                 const pc = entityToPlanetClass.get(entityName);
                 assets[entityName] = {
                     ...base,
@@ -1107,6 +1185,24 @@ export class SolarSystemPanel {
                 };
             }
 
+            let particleEffects: SolarSystemAssetsMessage['particleEffects'];
+            let particleTextures: SolarSystemAssetsMessage['particleTextures'];
+            if (neededParticles.size > 0 && !this._scanAbortController.signal.aborted && this._document) {
+                try {
+                    const resolvedParticles = await resolveNamedParticleResources(
+                        neededParticles,
+                        this._searchRoots,
+                        this._document.uri.fsPath,
+                    );
+                    if (Object.keys(resolvedParticles.effects).length > 0) {
+                        particleEffects = resolvedParticles.effects;
+                        particleTextures = resolvedParticles.textures;
+                    }
+                } catch {
+                    // 粒子资产解析失败不影响主场景显示
+                }
+            }
+
             const msg: SolarSystemAssetsMessage = {
                 command: 'systemAssets',
                 requestId,
@@ -1114,6 +1210,8 @@ export class SolarSystemPanel {
                 assets,
                 missingEntities,
                 budgetTruncated: budget.truncated,
+                particleEffects,
+                particleTextures,
             };
             await this._panel.webview.postMessage(msg);
         } catch (error) {
@@ -2142,6 +2240,8 @@ export class SolarSystemPanel {
                 <button id="btn-ambients" class="toggle-button active" type="button" aria-pressed="true" title="${panelText('Toggle ambient objects', '切换环境物体')}">${panelText('Ambients', '环境物体')}</button>
                 <button id="btn-boundaries" class="toggle-button active" type="button" aria-pressed="true" title="${panelText('Toggle system boundary rings', '切换边界圈')}">${panelText('Bounds', '边界')}</button>
                 <button id="btn-scale-mode" class="toggle-button active" type="button" aria-pressed="true" title="${panelText('Toggle readable / true scale', '切换可读比例 / 真实比例')}">${panelText('Readable scale', '可读比例')}</button>
+                <button id="btn-mega-stage" class="toggle-button" type="button" aria-pressed="false" title="${panelText('Toggle megastructure completed / construction stage', '切换巨构完成 / 建造阶段')}">${panelText('Construction', '建造阶段')}</button>
+                <button id="btn-star-light" class="toggle-button active" type="button" aria-pressed="true" title="${panelText('Toggle central star point light', '切换恒星中心光源')}">${panelText('Star light', '恒星光源')}</button>
                 <span id="env-ui-slot"></span>
             </div>
             <div id="interaction-hint" class="floating-card" role="note">

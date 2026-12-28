@@ -421,7 +421,11 @@ let expandFile (filePath: string) (fileText: string) (readTemplate: string -> st
 
 /// Builds the normalized template lookup from the loaded game entities. Workspace
 /// and vanilla files already participate in this snapshot; the first definition wins.
-let templateLookupFromEntities (entities: seq<struct (Entity * 'T)>) : string -> string option =
+/// 当提供 `tryReadOpenDocument` 时优先使用编辑器内未保存的文本，避免预览读到旧磁盘内容。
+let templateLookupFromEntities
+    (entities: seq<struct (Entity * 'T)>)
+    (tryReadOpenDocument: (string -> string option) option)
+    : string -> string option =
     let templates = Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     for struct (entity, _) in entities do
         let logical = entity.logicalpath.Replace('\\', '/')
@@ -430,10 +434,14 @@ let templateLookupFromEntities (entities: seq<struct (Entity * 'T)>) : string ->
         if index >= 0 then
             let id = normalizeTemplateId (logical.Substring(index))
             if id <> "" && not (templates.ContainsKey id) then
-                try
-                    if System.IO.File.Exists entity.filepath then
-                        templates.[id] <- System.IO.File.ReadAllText entity.filepath
-                with _ -> ()
+                let openText = tryReadOpenDocument |> Option.bind (fun reader -> reader entity.filepath)
+                match openText with
+                | Some text -> templates.[id] <- text
+                | None ->
+                    try
+                        if System.IO.File.Exists entity.filepath then
+                            templates.[id] <- System.IO.File.ReadAllText(entity.filepath, System.Text.Encoding.UTF8)
+                    with _ -> ()
     fun id ->
         match templates.TryGetValue id with
         | true, value -> Some value

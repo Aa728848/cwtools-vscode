@@ -13,9 +13,10 @@ type Header =
 let private MaxContentLengthBytes = 128 * 1024 * 1024
 
 let parseHeader (header: string) : Header =
-    let contentLength = "Content-Length: "
+    let contentLength = "Content-Length:"
 
-    if header.StartsWith(contentLength, StringComparison.Ordinal) then
+    // LSP/HTTP 头部名称大小写不敏感，且冒号后允许零个或多个空白
+    if header.StartsWith(contentLength, StringComparison.OrdinalIgnoreCase) then
         let tail = header.Substring(contentLength.Length).Trim()
         let mutable length = 0
         if Int32.TryParse(tail, Globalization.NumberStyles.Integer, Globalization.CultureInfo.InvariantCulture, &length)

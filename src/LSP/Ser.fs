@@ -21,7 +21,7 @@ let private replaceChars =
         | "\r" -> "\\r"
         | v -> sprintf "\\u%04x" (int v[0]))
 
-let private escapeStr (text: string) =
+let escapeStr (text: string) =
     let escaped = escapeChars.Replace(text, replaceChars)
     $"\"%s{escaped}\""
 
@@ -233,10 +233,9 @@ let rec private deserializer<'T> (options: JsonReadOptions, t: Type) : JsonValue
         fun j -> box (j.AsString())
     elif t = typeof<Uri> then
         fun j ->
-            // It seems that the Uri(...) constructor assumes the string has already been unescaped
-            let escaped = j.AsString()
-            let unescaped = Uri.UnescapeDataString(escaped)
-            box (Uri(unescaped))
+            // 保留百分号编码（如 `%23`、`%25`、`%3F`），避免提前解码后被 Uri 误截断为 fragment/query
+            let raw = j.AsString()
+            box (Uri(raw))
     elif t = typeof<JsonValue> then
         fun j -> box j
     elif isList t then

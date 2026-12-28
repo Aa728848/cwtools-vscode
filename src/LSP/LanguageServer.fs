@@ -701,7 +701,9 @@ let connect (serverFactory: ILanguageClient -> ILanguageServer, receive: BinaryR
     let mutable quit = false
 
     let respondRequestError id code message =
-        let errText = $"""{{"id":%d{id},"error":{{"code":%d{code},"message":"%s{message}"}}}}"""
+        // 错误消息可能含反斜杠（如 Windows 路径）、引号或换行，必须按 JSON 字符串转义
+        let escapedMessage = LSP.Json.Ser.escapeStr message
+        let errText = $"""{{"id":%d{id},"error":{{"code":%d{code},"message":%s{escapedMessage}}}}}"""
         writeClient (send, errText)
 
     // Removing the trace is the atomic terminal gate. Worker bodies and async

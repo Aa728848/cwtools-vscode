@@ -8921,7 +8921,7 @@ type Server(client: ILanguageClient) =
                         let lookup =
                             gameDispatcher.Dispatch
                                 { new IGameVisitor<string -> string option> with
-                                    member _.Visit game = InlineExpansion.templateLookupFromEntities (game.AllEntities()) }
+                                    member _.Visit game = InlineExpansion.templateLookupFromEntities (game.AllEntities()) (Some docs.GetTextByPath) }
                             |> Option.defaultValue (fun _ -> None)
                         let res = InlineExpansion.expandFileWithLimits 8 120 32000 templatePath text lookup
                         if res.Text.Length > 4000 then
@@ -11572,7 +11572,7 @@ type Server(client: ILanguageClient) =
                             let templateLookup =
                                 gameDispatcher.Dispatch
                                     { new IGameVisitor<string -> string option> with
-                                        member _.Visit game = InlineExpansion.templateLookupFromEntities (game.AllEntities()) }
+                                        member _.Visit game = InlineExpansion.templateLookupFromEntities (game.AllEntities()) (Some docs.GetTextByPath) }
                                 |> Option.defaultValue (fun _ -> None)
                             inlineScriptPreviewCommand
                                 p

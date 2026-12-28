@@ -26,6 +26,7 @@ module private DocumentStoreHelper =
             else
                 let mutable start = 0
                 let mutable ``end`` = 0
+                let mutable matched = false
                 let excluded = [| '='; ' '; '{'; '}'; '\t'; '"' |]
                 let adjustedPosition = Math.Min(character, currentLineText.Length - 1)
 
@@ -36,6 +37,7 @@ module private DocumentStoreHelper =
                         breakDown <- true
                     else
                         start <- offset
+                        matched <- true
                         offset <- offset - 1
 
                 let mutable breakUp = false
@@ -45,9 +47,11 @@ module private DocumentStoreHelper =
                         breakUp <- true
                     else
                         ``end`` <- offset
+                        matched <- true
                         offset <- offset + 1
 
-                let length = if start = 0 && ``end`` = 0 then 0 else ``end`` - start + 1
+                // 光标在第 0 列且为单字符词（如 `x = 1`）时必须返回长度 1 而非空串
+                let length = if not matched then 0 else ``end`` - start + 1
                 currentLineText.Slice(start, length).ToString()
 
 

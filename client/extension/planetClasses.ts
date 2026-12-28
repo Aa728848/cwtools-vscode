@@ -6,6 +6,7 @@
  * it reads the fields the preview consumes and ignores everything else.
  */
 import * as path from 'path';
+import { evaluateMathExpression, tokenize, TokenType, type Token } from 'cwtools-shared';
 import { walkFiles } from './fileWalker';
 
 export interface PlanetClassInfo {
@@ -37,23 +38,107 @@ export function clearCelestialClassCache(): void {
     cache.clear();
 }
 
-function variablesIn(content: string): Map<string, number> {
-    const variables = new Map<string, number>();
-    for (const match of content.matchAll(/@([A-Za-z0-9_]+)\s*=\s*(-?\d+(?:\.\d+)?)/g)) {
-        variables.set(match[1]!, Number(match[2]));
-    }
-    return variables;
+interface ClassAstNode {
+    key: string;
+    value?: string;
+    tag?: string;
+    children?: ClassAstNode[];
 }
 
-function numberValue(raw: string | undefined, variables: Map<string, number>): number | undefined {
+function isClassAtom(token: Token | undefined): token is Token {
+    return token?.type === TokenType.Identifier
+        || token?.type === TokenType.String
+        || token?.type === TokenType.Number;
+}
+
+/** 轻量 AST 读取：兼容 `key = hsv { h s v }` / `rgb { r g b }` 及注释/引号内花括号。 */
+function parseClassNodes(tokens: readonly Token[], start = 0, stopAtRBrace = false): { nodes: ClassAstNode[]; next: number } {
+    const nodes: ClassAstNode[] = [];
+    let i = start;
+    while (i < tokens.length) {
+        const tok = tokens[i]!;
+        if (tok.type === TokenType.EOF || (stopAtRBrace && tok.type === TokenType.RBrace)) {
+            return { nodes, next: i + (tok.type === TokenType.RBrace ? 1 : 0) };
+        }
+        if (tok.type === TokenType.LBrace) {
+            const inner = parseClassNodes(tokens, i + 1, true);
+            nodes.push({ key: '', children: inner.nodes });
+            i = inner.next;
+            continue;
+        }
+        const eq = tokens[i + 1];
+        const rhs = tokens[i + 2];
+        if (isClassAtom(tok) && eq?.type === TokenType.Equals && rhs) {
+            if (rhs.type === TokenType.LBrace) {
+                const inner = parseClassNodes(tokens, i + 3, true);
+                nodes.push({ key: tok.value, children: inner.nodes });
+                i = inner.next;
+                continue;
+            }
+            const maybeBrace = tokens[i + 3];
+            // 颜色字面量前缀形式：`atmosphere_color = hsv { 0.5 0.3 0.7 }` / `rgb { 10 20 30 }`
+            if ((rhs.value === 'hsv' || rhs.value === 'rgb') && maybeBrace?.type === TokenType.LBrace) {
+                const inner = parseClassNodes(tokens, i + 4, true);
+                nodes.push({ key: tok.value, tag: rhs.value, children: inner.nodes });
+                i = inner.next;
+                continue;
+            }
+            if (isClassAtom(rhs)) {
+                nodes.push({ key: tok.value, value: rhs.value });
+                i += 3;
+                continue;
+            }
+        }
+        if (isClassAtom(tok)) {
+            nodes.push({ key: '', value: tok.value });
+        }
+        i++;
+    }
+    return { nodes, next: i };
+}
+
+function evalClassNumber(raw: string | undefined, vars: ReadonlyMap<string, number>): number | undefined {
     if (!raw) return undefined;
     const trimmed = raw.trim();
-    if (trimmed.startsWith('@')) {
-        const value = variables.get(trimmed.slice(1));
-        return value !== undefined && Number.isFinite(value) ? value : undefined;
+    if (!trimmed) return undefined;
+    if (trimmed.startsWith('@[')) {
+        if (!trimmed.endsWith(']')) return undefined;
+        const expr = trimmed.slice(2, -1).replace(/@([A-Za-z_][A-Za-z0-9_]*)/g, '$1');
+        return evaluateMathExpression(expr, vars);
     }
-    const value = Number(trimmed);
-    return Number.isFinite(value) ? value : undefined;
+    if (trimmed.startsWith('@')) {
+        return vars.get(trimmed) ?? vars.get(trimmed.slice(1));
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/** 按 tokenize 解析文件（自动忽略注释、字符串内花括号，求值 `@var` / `@[ expr ]` 并保留 `hsv`/`rgb` 颜色块）。 */
+function parseClassFile(content: string): { nodes: ClassAstNode[]; vars: Map<string, number> } {
+    try {
+        const parsed = parseClassNodes(tokenize(content)).nodes;
+        const vars = new Map<string, number>();
+        const nodes: ClassAstNode[] = [];
+        for (const node of parsed) {
+            if (node.key.startsWith('@') && !node.children && node.value !== undefined) {
+                const num = evalClassNumber(node.value, vars);
+                if (num !== undefined && Number.isFinite(num)) {
+                    vars.set(node.key, num);
+                    vars.set(node.key.slice(1), num);
+                }
+                continue;
+            }
+            nodes.push(node);
+        }
+        return { nodes, vars };
+    } catch {
+        return { nodes: [], vars: new Map() };
+    }
+}
+
+function numericValue(node: ClassAstNode | undefined, vars: ReadonlyMap<string, number>): number | undefined {
+    if (!node || node.children || node.value === undefined) return undefined;
+    return evalClassNumber(node.value, vars);
 }
 
 function hsvToRgb(h: number, s: number, v: number): [number, number, number] {
@@ -72,66 +157,81 @@ function hsvToRgb(h: number, s: number, v: number): [number, number, number] {
     }
 }
 
-function colorValue(body: string, key: string): [number, number, number] | undefined {
-    const match = body.match(new RegExp(`(?:^|\\n)\\s*${key}\\s*=\\s*(hsv|rgb)?\\s*\\{([^}]*)\\}`));
-    if (!match) return undefined;
-    const values = match[2]!.trim().split(/\s+/).map(Number).filter(Number.isFinite);
+function colorFromNode(node: ClassAstNode | undefined, vars: ReadonlyMap<string, number>): [number, number, number] | undefined {
+    if (!node?.children) return undefined;
+    const values = node.children
+        .map(item => evalClassNumber(item.value, vars))
+        .filter((v): v is number => v !== undefined && Number.isFinite(v));
     if (values.length < 3) return undefined;
-    if (match[1] === 'hsv') return hsvToRgb(values[0]!, values[1]!, values[2]!);
+    if (node.tag === 'hsv') return hsvToRgb(values[0]!, values[1]!, values[2]!);
     const scale = values.some(value => value > 1) ? 255 : 1;
     return [values[0]! / scale, values[1]! / scale, values[2]! / scale];
 }
 
-/** Root-level `key = { ... }` blocks, brace-balanced. */
-function rootBlocks(content: string): Array<{ key: string; body: string }> {
-    const blocks: Array<{ key: string; body: string }> = [];
-    const regex = /(?:^|\n)\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\{/g;
-    let match;
-    while ((match = regex.exec(content)) !== null) {
-        const start = match.index + match[0].length;
-        let depth = 1;
-        let end = start;
-        while (depth > 0 && end < content.length) {
-            if (content[end] === '{') depth++;
-            else if (content[end] === '}') depth--;
-            end++;
-        }
-        blocks.push({ key: match[1]!, body: content.slice(start, end - 1) });
-    }
-    return blocks;
-}
+function parsePlanetClassNode(block: ClassAstNode, vars: ReadonlyMap<string, number>): PlanetClassInfo {
+    const children = block.children ?? [];
+    const find = (k: string) => children.find(c => c.key === k);
+    const entityNode = find('entity');
+    const entity = entityNode && !entityNode.children && entityNode.value !== undefined ? entityNode.value : undefined;
+    const entityScale = numericValue(find('entity_scale'), vars);
+    const atmosphereColor = colorFromNode(find('atmosphere_color'), vars);
+    const atmosphereIntensity = numericValue(find('atmosphere_intensity'), vars);
+    const atmosphereWidth = numericValue(find('atmosphere_width'), vars);
 
-function parsePlanetClass(key: string, body: string, variables: Map<string, number>): PlanetClassInfo {
-    const entity = body.match(/(?:^|\n)\s*entity\s*=\s*"?([A-Za-z0-9_]+)"?/)?.[1];
-    const entityScale = numberValue(
-        body.match(/(?:^|\n)\s*entity_scale\s*=\s*([@A-Za-z0-9_.-]+)/)?.[1],
-        variables,
-    );
-    const sizeBlock = body.match(/(?:^|\n)\s*planet_size\s*=\s*\{\s*([\d.]+)\s+([\d.]+)\s*\}/);
-    const sizeScalar = body.match(/(?:^|\n)\s*planet_size\s*=\s*([\d.]+)/);
+    let planetSizeMin: number | undefined;
+    let planetSizeMax: number | undefined;
+    const sizeNode = find('planet_size');
+    if (sizeNode?.children) {
+        // 同时兼容 `{ 10 20 }` 与 `{ min = @a max = @b }` 两种写法
+        const minVal = numericValue(sizeNode.children.find(c => c.key === 'min'), vars);
+        const maxVal = numericValue(sizeNode.children.find(c => c.key === 'max'), vars);
+        if (minVal !== undefined || maxVal !== undefined) {
+            planetSizeMin = minVal ?? maxVal;
+            planetSizeMax = maxVal ?? minVal;
+        } else {
+            const nums = sizeNode.children
+                .map(c => evalClassNumber(c.value, vars))
+                .filter((v): v is number => v !== undefined && Number.isFinite(v));
+            if (nums.length >= 2) {
+                planetSizeMin = nums[0];
+                planetSizeMax = nums[1];
+            } else if (nums.length === 1) {
+                planetSizeMin = nums[0];
+                planetSizeMax = nums[0];
+            }
+        }
+    } else {
+        const single = numericValue(sizeNode, vars);
+        if (single !== undefined) {
+            planetSizeMin = single;
+            planetSizeMax = single;
+        }
+    }
+
     return {
-        key,
+        key: block.key,
         entity,
         entityScale: entityScale ?? 10,
-        atmosphereColor: colorValue(body, 'atmosphere_color'),
-        atmosphereIntensity: numberValue(
-            body.match(/(?:^|\n)\s*atmosphere_intensity\s*=\s*([@A-Za-z0-9_.-]+)/)?.[1], variables),
-        atmosphereWidth: numberValue(
-            body.match(/(?:^|\n)\s*atmosphere_width\s*=\s*([@A-Za-z0-9_.-]+)/)?.[1], variables),
-        planetSizeMin: sizeBlock ? Number(sizeBlock[1]) : sizeScalar ? Number(sizeScalar[1]) : undefined,
-        planetSizeMax: sizeBlock ? Number(sizeBlock[2]) : sizeScalar ? Number(sizeScalar[1]) : undefined,
+        atmosphereColor,
+        atmosphereIntensity,
+        atmosphereWidth,
+        planetSizeMin,
+        planetSizeMax,
     };
 }
 
-function parseStarClass(key: string, body: string): StarClassInfo {
-    const world = body.match(/(?:^|\n)\s*class\s*=\s*"?([A-Za-z0-9_]+)"?/)?.[1];
+function parseStarClassNode(block: ClassAstNode): StarClassInfo {
+    const children = block.children ?? [];
+    const worldNode = children.find(c => c.key === 'class' && !c.children && c.value !== undefined);
+    const world = worldNode?.value;
     const planetClasses: string[] = [];
-    for (const match of body.matchAll(/(?:^|\n)\s*planet\s*=\s*\{([^}]*)\}/g)) {
-        for (const keyMatch of match[1]!.matchAll(/(?:^|\n|\s)key\s*=\s*"?([A-Za-z0-9_]+)"?/g)) {
-            if (keyMatch[1]) planetClasses.push(keyMatch[1]);
+    for (const child of children) {
+        if (child.key === 'planet' && child.children) {
+            const keyNode = child.children.find(c => c.key === 'key' && !c.children && c.value !== undefined);
+            if (keyNode?.value) planetClasses.push(keyNode.value);
         }
     }
-    return { key, world, planetClasses };
+    return { key: block.key, world, planetClasses };
 }
 
 export async function loadCelestialClasses(searchRoots: string[]): Promise<CelestialClassIndex> {
@@ -141,6 +241,8 @@ export async function loadCelestialClasses(searchRoots: string[]): Promise<Celes
 
     const planetClasses: PlanetClassInfo[] = [];
     const starClasses: StarClassInfo[] = [];
+    const seenPlanets = new Set<string>();
+    const seenStars = new Set<string>();
     for (const root of searchRoots) {
         for (const [folder, target] of [
             ['planet_classes', 'planet'],
@@ -151,12 +253,17 @@ export async function loadCelestialClasses(searchRoots: string[]): Promise<Celes
                 maxFiles: MAX_CLASS_FILES,
             }).catch(() => []);
             for (const file of files) {
-                const variables = variablesIn(file.content);
-                for (const block of rootBlocks(file.content)) {
+                const { nodes, vars } = parseClassFile(file.content);
+                for (const block of nodes) {
+                    if (!block.children) continue;
                     if (target === 'planet') {
-                        planetClasses.push(parsePlanetClass(block.key, block.body, variables));
+                        if (seenPlanets.has(block.key)) continue;
+                        seenPlanets.add(block.key);
+                        planetClasses.push(parsePlanetClassNode(block, vars));
                     } else {
-                        starClasses.push(parseStarClass(block.key, block.body));
+                        if (seenStars.has(block.key)) continue;
+                        seenStars.add(block.key);
+                        starClasses.push(parseStarClassNode(block));
                     }
                 }
             }

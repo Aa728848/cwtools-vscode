@@ -165,7 +165,8 @@ export class TechTreePanel {
 
     private _refreshSearchRoots(gamePath = this._getGamePath()) {
         const workspaceRoots = (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath);
-        this._searchRoots = this._dedupeFsPaths(gamePath ? [gamePath, ...workspaceRoots] : workspaceRoots);
+        // 图标等资源按首次命中生效：工作区 mod 必须排在原版目录之前，避免原版覆盖 mod 图标。
+        this._searchRoots = this._dedupeFsPaths(gamePath ? [...workspaceRoots, gamePath] : workspaceRoots);
     }
 
     // ── Scan & render ─────────────────────────────────────────────────────────
@@ -294,8 +295,9 @@ export class TechTreePanel {
         const roots = this._getLocalisationRoots();
         const targetTags = this._getTargetLocalisationTags();
 
+        // 按低优先级 → 高优先级遍历，使高优先级语言与工作区 / replace 文件覆盖低优先级条目。
         for (const root of roots) {
-            for (const tag of targetTags) {
+            for (const tag of [...targetTags].reverse()) {
                 const locPattern = new vscode.RelativePattern(
                     vscode.Uri.file(root),
                     `**/${locDirectoryGlob}/**/*${tag}.yml`,
@@ -350,11 +352,8 @@ export class TechTreePanel {
             .map(language => this._normalizeLocalisationTag(language))
             .filter((tag): tag is string => !!tag);
 
-        const hasChinese = normalized.includes('l_chinese') || normalized.includes('l_simp_chinese');
-        const tags = hasChinese && normalized.length >= 2
-            ? ['l_simp_chinese', 'l_chinese']
-            : normalized.map(tag => tag === 'l_chinese' ? 'l_simp_chinese' : tag);
-
+        // 保留用户配置的全部语言回退顺序，并将 l_chinese 归一为 l_simp_chinese（避免丢弃英文兜底）。
+        const tags = normalized.map(tag => tag === 'l_chinese' ? 'l_simp_chinese' : tag);
         return [...new Set(tags.length > 0 ? tags : ['l_english'])];
     }
 

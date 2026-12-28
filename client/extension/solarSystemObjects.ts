@@ -40,12 +40,12 @@ export function clearSolarSystemObjectsCache(): void {
     cache.clear();
 }
 
-function extractVariables(nodes: PdxNode[]): Map<string, number> {
+/** 直接读取 PdxTokenParser 已求值好的 `@var` 与 `@[ expr ]` 变量表（parse() 会消费顶层变量并返回 null）。 */
+function extractNumericVariables(parserVars: ReadonlyMap<string, number | string>): Map<string, number> {
     const vars = new Map<string, number>();
-    for (const n of nodes) {
-        if (!n.key.startsWith('@') || n.children || n.value === undefined) continue;
-        const val = typeof n.value === 'number' ? n.value : parseFloat(String(n.value));
-        if (Number.isFinite(val)) vars.set(n.key, val);
+    for (const [k, v] of parserVars) {
+        const val = typeof v === 'number' ? v : parseFloat(String(v));
+        if (Number.isFinite(val)) vars.set(k, val);
     }
     return vars;
 }
@@ -83,20 +83,20 @@ function offsetOf(nodes: PdxNode[], vars: Map<string, number>): [number, number,
     return [x, y, z];
 }
 
-function parseRootNodes(content: string): PdxNode[] {
+function parseRootNodes(content: string): { nodes: PdxNode[]; vars: Map<string, number> } {
     try {
         const tokens = tokenize(content);
         const parser = new PdxTokenParser(tokens, undefined, { preservePercent: false, logErrors: false });
-        return parser.parse();
+        const nodes = parser.parse();
+        return { nodes, vars: extractNumericVariables(parser.getVariables()) };
     } catch {
-        return [];
+        return { nodes: [], vars: new Map() };
     }
 }
 
 /** 解析单个 `common/megastructures/*.txt` 文本 */
 export function parseMegastructureFile(content: string): MegastructureDef[] {
-    const rootNodes = parseRootNodes(content);
-    const vars = extractVariables(rootNodes);
+    const { nodes: rootNodes, vars } = parseRootNodes(content);
     const out: MegastructureDef[] = [];
     for (const node of rootNodes) {
         if (!node.children || node.key.startsWith('@')) continue;
@@ -120,8 +120,7 @@ export function parseMegastructureFile(content: string): MegastructureDef[] {
 
 /** 解析单个 `common/ambient_objects/*.txt` 文本 */
 export function parseAmbientObjectFile(content: string): AmbientObjectDef[] {
-    const rootNodes = parseRootNodes(content);
-    const vars = extractVariables(rootNodes);
+    const { nodes: rootNodes, vars } = parseRootNodes(content);
     const out: AmbientObjectDef[] = [];
     for (const node of rootNodes) {
         if (!node.children || node.key.startsWith('@')) continue;

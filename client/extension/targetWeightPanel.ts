@@ -521,12 +521,17 @@ export class TargetWeightPanel {
             const locRoot = vscode.Uri.file(path.join(root, 'localisation', directory));
             let files: vscode.Uri[] = [];
             try {
+                // 递归扫描子目录以覆盖 localisation/<lang>/replace/*.yml，普通文件优先写入、replace 后写覆盖。
                 files = await vscode.workspace.findFiles(
-                    new vscode.RelativePattern(locRoot, '*.yml'),
+                    new vscode.RelativePattern(locRoot, '**/*.yml'),
                     undefined,
                     VANILLA_LOC_FILE_LIMIT_PER_LANGUAGE,
                 );
-                files.sort((a, b) => a.fsPath.localeCompare(b.fsPath));
+                files.sort((a, b) => {
+                    const aRep = a.fsPath.replace(/\\/g, '/').toLowerCase().includes('/replace/') ? 1 : 0;
+                    const bRep = b.fsPath.replace(/\\/g, '/').toLowerCase().includes('/replace/') ? 1 : 0;
+                    return aRep - bRep || a.fsPath.localeCompare(b.fsPath);
+                });
             } catch {
                 files = [];
             }
@@ -534,8 +539,9 @@ export class TargetWeightPanel {
                 if (map.size >= VANILLA_LOC_REF_ENTRY_LIMIT) break;
                 try {
                     const text = new TextDecoder('utf-8').decode(await vscode.workspace.fs.readFile(file));
+                    const isReplace = file.fsPath.replace(/\\/g, '/').toLowerCase().includes('/replace/');
                     for (const entry of parseLocFile(text, file.fsPath)) {
-                        if (!map.has(entry.key)) map.set(entry.key, entry.value);
+                        if (isReplace || !map.has(entry.key)) map.set(entry.key, entry.value);
                         if (map.size >= VANILLA_LOC_REF_ENTRY_LIMIT) break;
                     }
                 } catch (error) {
@@ -571,14 +577,19 @@ export class TargetWeightPanel {
                 let files: vscode.Uri[];
                 try {
                     files = await vscode.workspace.findFiles(
-                        new vscode.RelativePattern(locRoot, '*.yml'),
+                        new vscode.RelativePattern(locRoot, '**/*.yml'),
                         undefined,
                         VANILLA_LOC_FILE_LIMIT_PER_LANGUAGE,
                     );
                 } catch {
                     continue;
                 }
-                files.sort((a, b) => a.fsPath.localeCompare(b.fsPath));
+                // 先扫 replace/（高优先级覆盖）再扫常规文件，这样首次命中的即为正确覆盖值。
+                files.sort((a, b) => {
+                    const aRep = a.fsPath.replace(/\\/g, '/').toLowerCase().includes('/replace/') ? 0 : 1;
+                    const bRep = b.fsPath.replace(/\\/g, '/').toLowerCase().includes('/replace/') ? 0 : 1;
+                    return aRep - bRep || a.fsPath.localeCompare(b.fsPath);
+                });
                 for (const file of files) {
                     if (remaining.size === 0) break;
                     let text: string;

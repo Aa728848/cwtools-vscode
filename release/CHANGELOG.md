@@ -1,5 +1,24 @@
 # Changelog
 
+## [3.13.0] - 2026-12-28
+
+### 脚本验证与错误提示 / Script Validation & Diagnostics
+
+- **[特性] 新增引号参数求值错误检测 `CW294` 与模板冗余引号提示 `CW295`（Add `CW294` quoted evaluation errors and `CW295` redundant template parameter quotes hint）**：
+  - 基于 Stellaris 4.6 反编译源码核实引号词法与解析行为：`"@[ ... ]"`（`log` 除外）、非文本字段的 `"@var"` / `"@$PARAM$"`、`@var = "123"` 以及 `script_value` 管道内 `value:fn|ARG|"val"|`（含裸写被双引号截断与外层引号内转义 `\"` 两种写法）均会破坏求值或保留字面量引号，现统一报 `CW294`（Error）。
+  - 在 `common/inline_scripts/`、`common/scripted_effects/`、`common/scripted_triggers/`、`common/script_values/` 模板内，对非文本/非可空字段的纯 `"$PARAM$"` 给出 `CW295`（Information）提示，引导仅在含空格、空字符串或字面量 `@` 文本时保留引号。
+  - English: [Feature] Verified against Stellaris 4.6 decompilation, `CW294` (Error) now flags `"@[ ... ]"` (except `log`), non-text `"@var"` / `"@$PARAM$"`, `@var = "123"`, and quoted inner values inside `script_value` pipe syntax (`value:fn|ARG|"val"|`, both unquoted split tokens and escaped outer-quoted strings). `CW295` (Information) hints on pure `"$PARAM$"` on non-text/non-nullable fields inside template folders.
+- **[特性] 新增脚本递归深度与循环依赖检测 `CW296`（Add `CW296` scripted recursion depth and cycle validation）**：
+  - 基于 Stellaris 4.6 初始化源码核实各机制硬上限：`scripted_effect` **5 层**、`scripted_trigger` **10 层**、`script_value` **10 层**，本地化 `$KEY$` **98 层**（已同步补充至 `CW259` 说明）；`inline_script` 本身无硬编码深度上限且不占初始化预算。
+  - `CW296`（Error）在展开 `inline_script` 后的语法树上检查三类脚本的嵌套超限与循环依赖（检测 `scripted_effect` 时跳过条件子块以避免同名触发器误连）。
+  - English: [Feature] Verified against Stellaris 4.6 `PostInit` implementations, `CW296` (Error) enforces recursion limits of 5 for `scripted_effect`, 10 for `scripted_trigger`, and 10 for `script_value`, and reports direct/indirect recursive cycles across expanded ASTs (`inline_script` has no hardcoded engine depth cap and does not consume `PostInit` depth). Localisation `$KEY$` recursion limit (98) is documented under `CW259`.
+
+### 文档与领域技能 / Documentation & Skills
+
+- **[优化] 同步诊断中文文案、双语手册、领域技能与 MCP 内置技能快照（Sync Chinese diagnostic hints, docs, domain skills, and MCP skill snapshots）**：
+  - 补齐 `CW294`–`CW296` 的简体中文诊断提示与单元测试，并在 `docs/diagnostic-codes.md`、`stellaris-inline-script-templating`、`stellaris-parameter-patterns`、`stellaris-expression-patterns` 及 `cwtools-mcp` 技能快照中同步 4.6 引号矩阵、各机制递归上限和 `inline_script` 替换注意事项（同时修正旧文档将 `inline_script` 误标为 5 层硬上限的表述）。
+  - English: [Optimization] Added Simplified Chinese hints and unit tests for `CW294`–`CW296`, updated `docs/diagnostic-codes.md`, the three Stellaris domain skills, and `cwtools-mcp` bundled skill snapshots with the verified 4.6 quote matrix and recursion limits.
+
 ## [3.12.1] - 2026-12-28
 
 ### 舰船设计预览器 / Ship Design Preview

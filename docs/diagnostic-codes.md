@@ -505,8 +505,15 @@ from the header language.
 ## CW259
 
 **Recursive loc reference (E)** — the localisation string references itself.
+Verified against Stellaris 4.6 `LocalizeAndReplaceInStringInternal`
+(`localize.cpp:0x290`), localisation `$KEY$` expansion enforces a hard recursion
+limit of **98 levels** (`depth < 0x62`); deeper chains log
+`Max recursive depth hit in string %s...` and render `MAX_RECURSIVE_DEPTH`.
 
-本地化文本引用了它自己,会造成无限递归。
+本地化文本引用了它自己,会造成无限递归。经群星 4.6 反编译源码
+`LocalizeAndReplaceInStringInternal`（`localize.cpp:0x290`）核实，本地化 `$KEY$`
+嵌套展开硬上限为 **98 层**（`depth < 0x62`），超限会记录
+`Max recursive depth hit in string %s...` 并输出 `MAX_RECURSIVE_DEPTH`。
 
 ## CW260
 
@@ -894,6 +901,93 @@ example `inline_script = "buildings/wg_building_sets_all"`).
 会被游戏当成字面量 ID 报错。本规则同样检查 `common/inline_scripts/` 模板自身。
 如需复用，请从外层定义块一级用 `inline_script` 整块输出整个字段（例如
 `inline_script = "buildings/wg_building_sets_all"`）。
+
+## CW294
+
+**Quotes break evaluation or remain inside `script_value` pipe (E)** — verified
+against Stellaris 4.6 lexer and parser implementations
+(`CTextLexer::GetTok`, `CReader::RegisterVariableInList`,
+`CReader::ParseAdvancedStatementWithVariables`, and
+`CVariableValue::ReadTriggerModifierOrScriptValue`):
+
+- **`"@[ ... ]"`** (except `log`) and **`"@var"` / `"@$PARAM$"`** (outside
+  display/text fields): quoted tokens carry `isQuoted = 1` (`type = 0xf`), so
+  `ParseAdvancedStatementWithVariables` skips expansion and treats them as
+  literal strings.
+- **`@var = "123"`**: `RegisterVariableInList` stores the token type `0xf`
+  (string) instead of `0xc` (number); later `@[ var ]` fails with
+  `Variable ... is not a number` and falls back to `0`.
+- **`value:fn|ARG|"val"|`**: `ReadTriggerModifierOrScriptValue` splits on `|`
+  without running a second quote-stripping lexer pass, so inner quotes stay
+  literally inside the expanded template. Wrap the whole `value:...` token in
+  outer quotes instead when spaces are required, or place quotes inside the
+  template.
+
+Quotes are **required** only for: values containing whitespace or lexer
+delimiters (`! " # ( ) , ; < = > { }`), empty strings `""`, display text that
+must keep a literal `@`, strings using `\\` / `\"` escapes, and localisation
+`.yml` values (see `CW268`).
+
+引号破坏求值或残留在 `script_value` 管道参数中（E）：经群星 4.6 词法/解析源码核实，
+以下写法会直接破坏求值或产生字面量污染：
+
+- **`"@[ ... ]"`**（`log` 除外）以及非文本字段的 **`"@var"` / `"@$PARAM$"`**：
+  带引号 token 会被标记为 `isQuoted = 1`（字符串类型 `0xf`），变量与算式展开阶段会直接跳过，
+  仅当普通字符串处理。
+- **`@var = "123"`**：脚本变量定义会原样保存为字符串类型 `0xf` 而非数字类型 `0xc`，
+  后续在 `@[ var ]` 中引用时必报 `Variable ... is not a number` 并回退为 `0`。
+- **`value:fn|ARG|"val"|`**：`script_value` 管道参数直接按 `|` 切分，不会再次剥离双引号，
+  内层引号会原样拼进模板（若模板又包了一层引号会变成 `""val""`）。如需传入含空格的值，
+  请给整个 `value:...` 加外层引号或将引号留在模板内。
+
+**必须加引号的场景**：含空白或分隔符（`! " # ( ) , ; < = > { }`）的值、空字符串 `""`、
+需要保留字面量 `@` 的显示文本、含 `\\` / `\"` 转义的文本，以及本地化 `.yml` 文本（见 `CW268`）。
+
+## CW295
+
+**Unnecessary quotes around template parameter (I)** — inside template files
+(`common/inline_scripts/`, `common/scripted_effects/`,
+`common/scripted_triggers/`, `common/script_values/`), a pure quoted parameter
+like `"$PARAM$"` on a non-text, non-nullable field is redundant. Stellaris 4.6
+strips outer quotes from caller arguments before macro substitution; leaving
+quotes around `"$PARAM$"` forces `isQuoted = 1` (`0xf`) after expansion, which
+can break `@var` / `@[ ... ]` expansion, strict numeric token (`0xc`) checks,
+or multi-value expansions. Keep quotes only for spaced text, empty values, or
+literal `@` strings.
+
+模板参数引号冗余提示（I）：在 `common/inline_scripts/`、`common/scripted_effects/`、
+`common/scripted_triggers/`、`common/script_values/` 模板内，非文本/非可空字段的纯
+`"$PARAM$"` 属于冗余引号。群星 4.6 会先剥离调用方实参的外层引号再做文本替换；
+在模板中多加引号会让展开结果强制成为字符串 token（`isQuoted = 1`、`0xf`），一旦传入
+`@var`、`@[ ... ]`、数字或代码片段就可能失效。仅在目标字段需要空格、空字符串或字面量
+`@` 文本时保留引号。
+
+## CW296
+
+**Scripted recursion depth limit exceeded or cycle detected (E)** — verified
+against Stellaris 4.6 decompiled `PostInit` implementations, each mechanism has
+its own stack limit:
+
+| Mechanism / 机制 | 4.6 Source / 源码位置 | Hard Cap / 硬上限 | Over-limit behavior / 超限后果 |
+| :--- | :--- | :---: | :--- |
+| `inline_script` | `CreateInlineScriptReader` | None / 无硬上限 | C++ call-stack recursion only (does **not** consume `PostInit` depth); keep `≤ 4` for maintainability. / 纯 C++ 递归，不占 `PostInit` 层数；工程上建议 `≤ 4` 层。 |
+| `scripted_effect` | `CEffectDatabase::PostInit` (`effect.cpp:0x49`) | **5** | `CRITICAL: Max effects post init recursive depth of 5 reached...` |
+| `scripted_trigger` | `CTriggerDatabase::PostInit` (`trigger.cpp:0x62`) | **10** | `CRITICAL: Max triggers post init recursive depth of 10 reached...` |
+| `script_value` | `CScriptableLookupValueDatabase::PostInit` (`scriptvalue.cpp:0xe6`) | **10** | `CRITICAL: Max script values post init recursive depth of 10 reached...` |
+| Localisation `$KEY$` | `LocalizeAndReplaceInStringInternal` (`localize.cpp:0x290`) | **98** (`0x62`) | `MAX_RECURSIVE_DEPTH` (see `CW259`). |
+
+`CW296` checks `scripted_effect` (`> 5`), `scripted_trigger` (`> 10`),
+`script_value` (`> 10`), and direct/indirect recursive cycles across their
+expanded ASTs. Note that `scripted_effect` skips trigger sub-blocks
+(`limit`, `trigger`, `potential`, `allow`, `show_if`, `visible`, `enabled`) so
+same-named triggers do not create false cycles or depth inflation.
+
+脚本递归深度超限或存在循环依赖（E）：经群星 4.6 反编译源码核实，各机制的堆栈深度硬上限见上表。
+`CW296` 在展开 `inline_script` 后的语法树上检查 `scripted_effect`（上限 **5**）、
+`scripted_trigger`（上限 **10**）、`script_value`（上限 **10**）及循环依赖；
+检查 `scripted_effect` 时会跳过 `limit`/`trigger`/`potential`/`allow`/`show_if`/`visible`/`enabled`
+条件子块，避免同名触发器误连成环或虚增深度。`inline_script` 本身无硬编码深度上限，
+不计入上述 `PostInit` 预算，但工程上仍建议控制在 `≤ 4` 层。
 
 ---
 

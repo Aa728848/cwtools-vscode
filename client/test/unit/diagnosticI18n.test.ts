@@ -151,6 +151,27 @@ describe('diagnostic i18n enrichment', () => {
 
             const cw290Size = zh("Weapon component 'size_damage_factor' should not be less than 0.0, got -0.5", 'CW290');
             expect(cw290Size).to.include('size_damage_factor').and.to.include('-0.5').and.to.include('0.0');
+
+            const cw294Arith = zh(`Quoted inline arithmetic expression '"@[ 1 + 2 ]"' is never evaluated (Stellaris 4.6 ParseAdvancedStatementWithVariables skips quoted tokens with isQuoted=1); remove the surrounding quotes`, 'CW294');
+            expect(cw294Arith).to.include('@[ 1 + 2 ]').and.to.include('不会被求值');
+
+            const cw294VarRef = zh(`Quoted scripted variable reference '"@base_cost"' is treated as a literal string (Stellaris 4.6 ParseAdvancedStatementWithVariables skips quoted tokens with isQuoted=1); remove the surrounding quotes`, 'CW294');
+            expect(cw294VarRef).to.include('@base_cost').and.to.include('字面量字符串');
+
+            const cw294Num = zh(`Scripted variable '@bad_num' has a quoted numeric value '"123"' (Stellaris 4.6 RegisterVariableInList stores it as string token 0xf instead of number 0xc, breaking @[ ... ] arithmetic); remove the surrounding quotes`, 'CW294');
+            expect(cw294Num).to.include('@bad_num').and.to.include('123').and.to.include('回退为 0');
+
+            const cw294Pipe = zh(`Quoted parameter value '"2"' inside script_value pipe syntax is not stripped by Stellaris 4.6 ReadTriggerModifierOrScriptValue (quotes remain literally in the expanded template); remove the inner quotes`, 'CW294');
+            expect(cw294Pipe).to.include('"2"').and.to.include('不会被群星 4.6 剥离');
+
+            const cw295 = zh(`Quotes around template parameter '"$WSG_PREREQ$"' are unnecessary in this context (Stellaris 4.6 strips outer quotes from caller arguments and expands text directly; quotes can break @var/@[ ... ], numeric token 0xc checks, or multi-value arguments); keep quotes only for spaced text, empty values, or literal '@' strings`, 'CW295');
+            expect(cw295).to.include('$WSG_PREREQ$').and.to.include('无需加引号');
+
+            const cw296Depth = zh(`scripted_effect 'e1' has nesting depth 6, exceeding the Stellaris 4.6 CEffectDatabase::PostInit limit of 5 (e1 -> e2 -> e3 -> e4 -> e5 -> e6); flatten the call chain or move stateless reuse into inline_script`, 'CW296');
+            expect(cw296Depth).to.include('e1').and.to.include('6').and.to.include('5 层');
+
+            const cw296Cycle = zh(`scripted_effect 'ca' contains a recursive cycle (ca -> cb -> ca), which cannot finish CEffectDatabase::PostInit initialization; break the cycle`, 'CW296');
+            expect(cw296Cycle).to.include('ca').and.to.include('循环依赖');
         });
 
         it('translates brace/parse recovery errors', () => {            expect(zh("Missing '}' for '{' opened at line 12 col 4", 'CW001_MISSING_CLOSE_BRACE'))

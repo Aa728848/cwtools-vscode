@@ -63,6 +63,27 @@ add = modifier:country_$ag_resource$_produces_mult
 
 - **引号与拼接说明**：引号内参数（如 `"wg_crisis$CURRENT$.5.name"`、`name = "$NAME$"`）在 Stellaris 引擎中合法有效、**并非违规**。当目标字段不需要引号且传入值不含空格时，新建模板可优先采用无引号拼接（如 `@prefix_$TIER$`、`$SCOPE$.value:foo`、`<dir>/sub/foo_$MODE$`），更简洁且不易被旧工具误判。
 
+### 2.3 群星 4.6 引号允许 / 禁止 / 冗余矩阵（`CW294` / `CW295`）
+
+- **词法层实证**：双引号 token `"..."` 会剥离外层引号、强制设为字符串类型 `0xf` 且 `isQuoted = 1`；引号内仅支持 `\\` 和 `\"` 两种转义。无引号 token 遇空白或 `! " # ( ) , ; < = > { }` 截断（`.`、`:`、`/`、`@`、`-`、`$`、`|`、`[`、`]` 均非分隔符），纯数字标记为数字类型 `0xc` 且 `isQuoted = 0`。
+
+| 分类 | 典型写法 | 行为 / 诊断 |
+| :--- | :--- | :--- |
+| **必须加引号** | 含空白或分隔符 `! " # ( ) , ; < = > { }` 的值（如 `"limit = { ... }"`、`log` 文本）、空字符串 `""`、要保留字面量 `@` 的显示文本、含 `\\`/`\"` 转义的文本、`.yml` 本地化值 | 缺引号会截断、报缺值或误展开（`.yml` 报 `CW268`） |
+| **禁止加引号** | 非 `log` 的 `"@[ ... ]"`、非文本字段的 `"@var"`/`"@$PARAM$"`、`@var = "123"`、`value:fn\|ARG\|"val"\|` | **`CW294` Error**：跳过展开、存为字符串 `0xf` 导致 `@[...]` 回退 `0`，或管道保留字面量双引号 |
+| **冗余可去引号** | 模板（`inline_scripts`/`scripted_effects`/`scripted_triggers`/`script_values`）内非文本/非可空字段的纯 `"$PARAM$"` | **`CW295` Info**：调用方实参已剥离外层引号，模板再包引号可能破坏 `@var`/`@[...]`、严格 `0xc` 数字校验或多值展开 |
+| **合法注意项** | `"wg_crisis$CURRENT$.5.name"`、整个 `"value:fn\|ARG\|val\|"` | 引擎正常处理；但模板写 `"$P$"` 且实参含未转义 `"` 会破坏引号边界；`inline_script` 按原始字节流读取，**注释内 `$PARAM$` 也会被替换**，并按参数顺序串行替换 |
+
+### 2.4 参数化堆栈递归深度上限总表（4.6 源码核实，`CW296`）
+
+| 机制 | 4.6 硬上限 | 超限日志 / 后果 |
+| :--- | :---: | :--- |
+| `inline_script` | **无硬编码上限** | 读取期纯 C++ 调用栈递归，不占 `PostInit` 预算（工程建议 `≤ 4` 层） |
+| `scripted_effect` | **`5` 层** | `CRITICAL: Max effects post init recursive depth of 5 reached...`（`CW296`） |
+| `scripted_trigger` | **`10` 层** | `CRITICAL: Max triggers post init recursive depth of 10 reached...`（`CW296`） |
+| `script_value` | **`10` 层** | `CRITICAL: Max script values post init recursive depth of 10 reached...`（`CW296`） |
+| 本地化 `$KEY$` | **`98` 层**（`0x62`） | `Max recursive depth hit in string %s...`，输出 `MAX_RECURSIVE_DEPTH`（`CW259`） |
+
 ---
 
 ## 3. 脚本函数参数（`scripted_effects` / `scripted_triggers` / `script_values`）
@@ -230,7 +251,7 @@ controller? = { NOR = { ... } }
 ## 7. 常见反模式与避坑清单
 
 1. **在 `inline_script` 里写 `[[PARAM]...]` 或 `$PARAM|default$`**：引擎行为不支持（两个项目实测均为 0 处）；请用 `sub/*_yes` / 空文件 `sub/*_no` 或改为 `scripted_effects`/`script_values`。
-2. **参数引号偏好（非违规）**：`name = "$NAME$"` 等引号内参数在引擎中合法，仅当目标字段不需要引号或需兼容个别旧解析工具时，优先改写为无引号 `name = $NAME$`。
+2. **引号参数误用（`CW294` / `CW295`）**：禁止写 `"@[...]"`、非文本 `"@var"`/`"@$PARAM$"`、`@var = "123"` 和管道内 `value:fn|ARG|"val"|`（`CW294` Error，详见 §2.3）；模板内非文本/非可空字段的纯 `"$PARAM$"` 建议去掉引号（`CW295` Info），仅在需要空格、空串或字面量 `@` 时保留。
 3. **`value:fn|ARG|val` 漏写末尾 `|`** 或把运行期变量塞进 `@[...]` 算式。
 4. **混用 `event_target` 与 `global_event_target`**：短期临时对象用全局目标会造成跨局/多实例串台与命名污染。
 5. **变量运算前未 `is_variable_set` 判空**，或跨作用域读写同名模拟数组。
@@ -238,3 +259,4 @@ controller? = { NOR = { ... } }
 7. **新增通用参数缺少 mod 前缀导致撞名**：新建模板与新增基础核心函数的参数应统一加 mod 标识前缀（如 `WSG_TIER`、`WSG_RESOURCE`），与所在模块既有大小写风格一致；但不要擅自改动 `HEAD` 既有模板的老参数或对外薄壳函数的原有参数名。
 8. **嵌套模板批量改参串改或注释误伤**：批量重命名参数时须分两步——先按**目标子模板**的映射表只改调用块中的 `script` 路径和左侧参数键（绝不改右侧值或原版路径如 `trait/subtitle/council_*`），再按**父模板**映射表改自身的 `$P$`/`[[P]`；头部 `# 参数说明：` 块只替换明确的 `$OLD$` 引用，不要全文盲替换备注里的散落英文单词（如 `GFX ID` 中的 `ID`），且必须严格保留行尾换行符。
 9. **纯字符串列表字段内部禁用 `inline_script`（`CW293`）**：`convert_to`、`building_sets`、`upgrades`、`prerequisites`、`zone_slots`、`size_restriction`、`class_restriction`、`tags`、`ai_tags`、`point_defence_targets` 在群星 4.6 源码中只逐项读取字面量字符串，不能在其 `{ ... }` 内写 `inline_script`；如需模板化，必须从外层定义块一级整块输出整个字段。
+10. **超出 `PostInit` 递归深度上限或引入循环依赖（`CW296`）**：`scripted_effect` 严守 `≤ 5` 层、`scripted_trigger` 与 `script_value` 严守 `≤ 10` 层（本地化 `$KEY$` 上限 `98` 层）；`inline_script` 虽无硬编码上限，仍建议控制在 `≤ 4` 层。

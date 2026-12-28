@@ -612,6 +612,41 @@ const RULES: DiagnosticRule[] = [
         pattern: /^inline_script is not supported inside string list '([^']+)'/,
         zh: m => `纯字符串列表 '${m[1]}' 内部不支持 inline_script(群星 4.6 列表读取循环不处理 inline_script,会将其当成字面量 ID 报错):请把 inline_script 移到列表外层,整块输出 '${m[1]} = { ... }'。`,
     },
+    {
+        codes: ['CW294'],
+        pattern: /^Quoted inline arithmetic expression '"([^"]+)"' is never evaluated/,
+        zh: m => `带引号的内联算式 '"${m[1]}"' 不会被求值(群星 4.6 会跳过带引号的 token,仅当成普通字符串处理):请去掉外层双引号。`,
+    },
+    {
+        codes: ['CW294'],
+        pattern: /^Quoted scripted variable reference '"([^"]+)"' is treated as a literal string/,
+        zh: m => `带引号的脚本变量引用 '"${m[1]}"' 会被当作字面量字符串,不会展开(群星 4.6 跳过带引号的 token):请去掉外层双引号。`,
+    },
+    {
+        codes: ['CW294'],
+        pattern: /^Scripted variable '([^']+)' has a quoted numeric value '"([^"]+)"'/,
+        zh: m => `脚本变量 '${m[1]}' 的数值 '"${m[2]}"' 带了双引号,会被存为字符串类型而非数字,导致后续 @[ ... ] 算式报错并回退为 0:请去掉双引号。`,
+    },
+    {
+        codes: ['CW294'],
+        pattern: /^Quoted parameter value '([^']+)' inside script_value pipe syntax is not stripped/,
+        zh: m => `script_value 管道传参内的带引号值 '${m[1]}' 不会被群星 4.6 剥离,双引号会原样拼进模板:请去掉内层双引号(若含空格请改给整个 value:... 加外层引号或放在模板内)。`,
+    },
+    {
+        codes: ['CW295'],
+        pattern: /^Quotes around template parameter '"([^"]+)"' are unnecessary in this context/,
+        zh: m => `模板参数 '"${m[1]}"' 在此字段无需加引号(群星 4.6 会剥离调用方外层引号后直接做文本替换,多加引号反而可能破坏变量/算式求值或数字类型校验):仅在需要空格、空字符串或字面量 '@' 文本时保留引号。`,
+    },
+    {
+        codes: ['CW296'],
+        pattern: /^([a-z_]+) '([^']+)' has nesting depth (\d+), exceeding the Stellaris 4\.6 ([^ ]+) limit of (\d+) \(([^)]+)\)/,
+        zh: m => `${m[1]} '${m[2]}' 的嵌套调用深度为 ${m[3]},超过了群星 4.6 (${m[4]}) 的硬上限 ${m[5]} 层(调用链: ${m[6]}):请拍平调用链,或将无状态复用部分改用 inline_script。`,
+    },
+    {
+        codes: ['CW296'],
+        pattern: /^([a-z_]+) '([^']+)' contains a recursive cycle \(([^)]+)\), which cannot finish ([^ ]+) initialization/,
+        zh: m => `${m[1]} '${m[2]}' 存在循环依赖(${m[3]}),无法完成群星 4.6 (${m[4]}) 初始化:请打断循环引用。`,
+    },
 ];
 
 function codeOf(diag: EnrichableDiagnostic): string | undefined {

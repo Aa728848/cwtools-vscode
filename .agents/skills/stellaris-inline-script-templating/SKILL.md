@@ -1,7 +1,7 @@
 ---
 name: stellaris-inline-script-templating
 description: >-
-  Stellaris `inline_script` 模板化重构、分层整理与校验工程规范。用于为 mod 批量抽离或整合 `common/inline_scripts/` 模板、判断是否值得模板化、用主模板与 `*_yes`/`*_no` 空占位子模板模拟可选参数、按 `sub/` 目录分层、控制嵌套栈深 ≤ 4 层（严守 ≤ 5 层上限）、消除自引用与循环依赖，以及通过递归展开 AST 等价校验保障重构零行为漂移。
+  Stellaris `inline_script` 模板化重构、分层整理与校验工程规范。用于为 mod 批量抽离或整合 `common/inline_scripts/` 模板、判断是否值得模板化、用主模板与 `*_yes`/`*_no` 空占位子模板模拟可选参数、按 `sub/` 目录分层、控制工程建议嵌套深度 ≤ 4 层（并严守 `scripted_effect` 5 / `scripted_trigger` 10 / `script_value` 10 / 本地化 `$KEY$` 98 层引擎硬上限）、处理引号参数规则（`CW294`/`CW295`）、消除自引用与循环依赖（`CW296`），以及通过递归展开 AST 等价校验保障重构零行为漂移。
 allowed-tools: read_file, write_file, edit_file, run_command, query_cwt_schema, query_rules, get_diagnostics
 capability-domain: paradox
 ---
@@ -17,7 +17,7 @@ capability-domain: paradox
 1. **先判引擎红线，再定重构范围**：先对照 `CW292`（15 个顶层禁 `inline_script` 目录）与 `CW293`（10 个纯字符串列表禁内部 `inline_script` 字段）；仅在源码实锤支持的目录做**完整顶层定义块**模板化，跳过定位器与零碎模块化拆分。
 2. **先合并前后数字关系（新旧模板全覆盖）**：审计**全仓**（含已提交旧模板与未收口的孤立中间态如 `*_1_2`），凡存在等级/档位数字关系（`1/2/3`、`t1/t2`、天幕/环世界两档等）且有明确规律的，统一收口为单模板 + 单一阶数参数（`$MOD_TIER$` / `$MOD_LEVEL$`）+ `@[...]` 自动算值，消除重复手填数字与冗余拆分文件。
 3. **保真处理非线性特例与对齐源码算式规则**：群星 4.6 `NMathParser` 完整支持 `+ - * / %`、任意嵌套 `(...)` 与绝对值 `|...|`（嵌套须用圆括号提升层级如 `|(|a| - b)|`；详见 `stellaris-expression-patterns` §1.1），放心按最直观可读的方式编写公式，不要人为禁用括号/取模/绝对值。仅避开 4.6 源码真实边界（无 `^`/函数、无一元 `+`、`-(...)`/`--5` 不会取反须写 `0 - (...)` 或 `* -1`、不认 `@\[...]`、变量首字符 `[A-Za-z]`）；真正非线性、封顶或个别异常值须保留显式参数/基准值参数并注释说明，绝不强行拟合或抹平差异。
-4. **严格闭环校验与工具同步**：每次重构必须执行“展开 AST 语义与数值级等价校验”+“全仓健康体检（孤儿/循环/深度/括号/残留参数/`CW292`/`CW293`/非法算式全部归零）”；若同步改动了 `cwtools` 规则或本技能，须同步中英文诊断、文档、单测、决策记录与 `cwtools-mcp` 技能快照。
+4. **严格闭环校验与工具同步**：每次重构必须执行“展开 AST 语义与数值级等价校验”+“全仓健康体检（孤儿/循环/深度/括号/残留参数/`CW292`/`CW293`/`CW294`/`CW296`/非法算式全部归零，顺查 `CW295` 冗余引号）”；若同步改动了 `cwtools` 规则或本技能，须同步中英文诊断、文档、单测、决策记录与 `cwtools-mcp` 技能快照。
 
 ---
 
@@ -82,22 +82,37 @@ inline_script = {
 
 ## 3. Clausewitz 引擎红线与安全约束
 
-### 3.1 嵌套栈深度 ≤ 4（严守 ≤ 5 层上限）
+### 3.1 嵌套栈深度（工程建议 ≤ 4 层 & 各机制 4.6 硬上限）
+- **4.6 反编译源码实锤的堆栈深度上限表**（对应 CWTools **`CW296`** Error）：
+
+| 机制 | 4.6 硬编码上限 | 说明 |
+| :--- | :---: | :--- |
+| **`inline_script`** | **无硬编码上限** | 读取期纯文本展开后压入新 `CReader` 递归，仅受 OS 栈限制，**不占** `PostInit` 预算 |
+| **`scripted_effect`** | **`5` 层** | `CEffectDatabase::PostInit`，超限打 `CRITICAL` 且部分效果未初始化 |
+| **`scripted_trigger`** | **`10` 层** | `CTriggerDatabase::PostInit`，超限打 `CRITICAL` |
+| **`script_value`** | **`10` 层** | `CScriptableLookupValueDatabase::PostInit`，超限打 `CRITICAL` |
+| **本地化 `$KEY$`** | **`98` 层**（`0x62`） | `LocalizeAndReplaceInStringInternal`，超限输出 `MAX_RECURSIVE_DEPTH`（`CW259`） |
+
 - 从所有非 `inline_scripts/` 业务文件出发，静态 + 动态 `$PARAM$` 通配计算完整调用链深度（`业务文件 → 模板1 → … → 模板N`）。
-- 严格控制在 **`≤ 4` 层**（避免触碰或超过 5 层引擎限制）；一旦出现 `5` 层调用链（例如 `group → list → item → potential → pot_sub`），立即把其中固定且简短的公共块（如 4–5 行 `potential`）内联回上级模板降栈。
+- 尽管 `inline_script` 本身没有 5 层硬上限，工程上仍建议控制在 **`≤ 4` 层** 以降低加载耗时与栈开销；一旦涉及 `scripted_effect`（`≤ 5`）、`scripted_trigger`（`≤ 10`）、`script_value`（`≤ 10`），**必须**严守硬上限，超限时将固定且简短的公共块内联回上级或下沉为 `inline_script`。
 
 ### 3.2 严禁自引用与循环依赖
 - 每次重构后对 `common/inline_scripts/` 执行有向图 DFS 环检测（含动态 `$PARAM$` 通配展开），确保：
   - **直接自引用（`A → A`）= `0`**；
   - **间接循环依赖（`A → … → A`）= `0`**。
 
-### 3.3 引号内参数与无引号拼接（均合法）
-- **引号内参数并不违规**：`"wg_crisis$CURRENT$.5.name"`、`"wg_invasion$CURRENT$_1_poi"`、`name = "$NAME$"`、`required_component = "$REACTOR$"` 等引号内 `$PARAM$` 写法在 Clausewitz/Stellaris 引擎中均合法有效，**不是引擎红线**，审查时不要将其判定为违规。
-- **风格建议**：当目标字段不需要引号且传入值不含空格时，新建模板可优先采用无引号写法（更简洁，也减少个别旧工具误报）：
-  - `name = $NAME$`、`required_component = $REACTOR$`
+### 3.3 引号参数精确规则与替换机制（4.6 源码核实，`CW294`/`CW295`）
+- **替换机制实证**：`inline_script` 调用方实参先经词法器剥离外层双引号；模板文件按**原始字节流**读取（**不过词法器，注释内的 `$PARAM$` 也会被替换**），展开时按参数顺序串行调用 `ReplaceAll("$PARAM$", val)` 后重新词法解析。因此：
+  - 若模板里写 `"$PARAM$"` 且调用方实参内部含未转义 `"`，会直接破坏引号边界引发解析错位；
+  - 前一个参数的替换结果若含 `$OTHER$`，可能被后续参数二次替换。
+- **必须保留引号**：含空白或分隔符（`! " # ( ) , ; < = > { }`）的值（如代码片段参数 `"limit = { ... }"`）、空字符串 `""`、需要保留字面量 `@` 的显示文本、含 `\\` / `\"` 转义的文本。
+- **禁止加引号（`CW294` Error）**：非 `log` 字段的 `"@[ ... ]"`、非文本字段的 `"@var"` / `"@$PARAM$"`、`@var = "123"`（存为字符串 `0xf` 导致 `@[...]` 报错回退 `0`）、以及 `script_value` 管道内 `value:fn|ARG|"val"|`（管道不剥离双引号）。
+- **冗余引号提示（`CW295` Info）**：模板内非文本/非可空字段（排除 `log`/`desc`/`title`/`text`/`custom_tooltip`/`name`/`fail_text` 等）的纯 `"$PARAM$"` 建议去引号，避免展开后强制变为 `isQuoted = 1`（`0xf`）而破坏 `@var`、`@[...]`、数字 token（`0xc`）校验或多值展开：
+  - `name = $NAME$`（若仅传无空格标识符；若可能传空串或含空格文本则保留引号）、`required_component = $REACTOR$`
   - `@kuat_boss_max_hitpoints_$TIER$`
   - `$SCOPE$.value:kuat_pop_amount`
   - `sub/kuat_situation_resources_$HAS_RESOURCES$_$HAS_ALLOYS$_$STAGE_CHECK$`
+- 普通拼接标识符（如 `"wg_crisis$CURRENT$.5.name"`）只要不触发 `CW294`，在引擎中仍合法有效。
 
 ### 3.4 `inline_script` 嵌套位置（风格偏好，非引擎红线）
 - **修正块与深层子块内嵌套并不违规**：在 `modifier = { ... }`、`ship_modifier = { ... }`、`triggered_country_modifier = { ... }` 等修正块内或 `depth ≥ 2` 的子块内调用 `inline_script`，在 Stellaris 中可以正常运行，**不是违规项**，审查现有代码时不要误报为红线错误。
@@ -119,7 +134,7 @@ inline_script = {
   - **算式源码边界**：`@[...]` 完整支持 `+ - * / %`、嵌套圆括号 `(...)`、绝对值 `|...|`（嵌套绝对值写成 `|(|a| - b)|`）及全部空白字符（详规见 [stellaris-expression-patterns](../stellaris-expression-patterns/SKILL.md) §1.1）；避开 4.6 源码真实不支持的写法：`^` 幂与函数、一元 `+`、`-(...)`/`--5`/`- 5`（改写为 `0 - (...)` 或 `* -1`）、`@\[...]`、同层直接嵌套 `||a||`、变量 `_` 开头以及把 `@[...]` 拼进键名/本地化 ID（标识符变化改用 `sub/*_$TIER$`）。
   - **规律辨识与保真**：对于只有 2–3 阶的数据，先区分“真实策划规律（如等差/翻倍/同档位比例）”与“偶合波动”；真正非线性、封顶或个别特例数值须保留显式参数或基准值参数（如 `$MOD_BONUS_BASE$`）并在注释中写明，禁止强行插值抹平差异；若涉及 2 的幂（如 `tooltip_1/2/4/8`），优先用 `sub/*_$LEVEL$` 映射键名并在注释注明适用阶数。
 - **定位器与零碎模块化边界**：`ship_sizes` 的 `section_slots` 定位器属于每艘船各自独立定义的字段，不要强行抽模板；也不要把 1–4 行的通用子块强行拆成大量碎片模板（优先做真正的完整顶层定义块模板化）。
-- **递归深度说明**：群星 4.6 的 `CreateInlineScriptReader` 以纯文本 `ReplaceAll("$PARAM$", value)` 后压入新的子 `CReader` 读取，源码本身没有硬编码的 5 层递归上限（§3.1 的 `≤ 4` 层作为工程维护与性能规范保留）。
+- **递归深度说明**：详见 §3.1 表格。群星 4.6 的 `CreateInlineScriptReader` 以纯文本 `ReplaceAll("$PARAM$", value)` 后压入新的子 `CReader` 读取，源码本身没有硬编码的 5 层递归上限（仅 `scripted_effect` 5 / `scripted_trigger` 10 / `script_value` 10 / 本地化 `$KEY$` 98 有硬上限）；`inline_script` 的 `≤ 4` 层作为工程维护与性能规范保留。
 
 ---
 
@@ -152,9 +167,9 @@ CWTools 索引在批量重构后可能处于 `pending`/`stale`，**不可替代*
    - 按块级无序键值对或逐定义 canonical 比较，**并对 `@[...]` 纯字面量四则运算做安全求值与数字归一化（如 `0.1 == 0.10`）**，确保相对 `HEAD`/重构前快照 **零字段差异、零数值漂移、零误删键**（实战曾捕获漏写 `is_event_design = yes`、漏 `encamped` 图标、`weight_modifier` 写错 `tech_plasma_3`、`add_modifier` 漏 `multiplier = 2/3`、少 `\n` 导致 `}` 被注释吞掉等真实问题）。
 2. **静态完整性检查**
    - 模板目录与全仓库交叉扫描（**硬性**）：**零孤儿模板、零断链引用、花括号配平、零未解析 `$PARAM$`**。
-   - 引擎红线与算式边界扫描（**硬性**）：**`CW292` 顶层不支持目录命中 = `0`、`CW293` 纯字符串列表内 `inline_script` 命中 = `0`、`@[...]` 含 `^`/未闭合 `(`/未闭合 `|`/`-(...)`/`--5`/同层 `||...||`/除零或取模零 = `0`**（`+ - * / % () |...|` 全部合法）。
-   - 调用图安全（**硬性**）：**最大递归栈深 `≤ 4`**，**直接自引用与间接循环依赖 = `0`**。
-   - 可选风格检查（仅按项目偏好参考，**不作为违规判定**）：无引号参数写法、单行/多行排版统一、`depth = 0/1` 整块封装偏好。
+   - 引擎红线与算式边界扫描（**硬性**）：**`CW292` 顶层不支持目录命中 = `0`、`CW293` 纯字符串列表内 `inline_script` 命中 = `0`、`CW294` 破坏求值的引号写法命中 = `0`、`CW296` 递归深度超限/循环命中 = `0`、`@[...]` 含 `^`/未闭合 `(`/未闭合 `|`/`-(...)`/`--5`/同层 `||...||`/除零或取模零 = `0`**（`+ - * / % () |...|` 全部合法）。
+   - 调用图安全（**硬性**）：**`scripted_effect ≤ 5`、`scripted_trigger ≤ 10`、`script_value ≤ 10`（`CW296`）**；**直接自引用与间接循环依赖 = `0`**；**`inline_script` 工程建议深度 `≤ 4`**。
+   - 提示检查（按需处理）：`CW295` 模板内非文本字段纯 `"$PARAM$"` 建议去引号；单行/多行排版统一、`depth = 0/1` 整块封装偏好。
 3. **Git 状态清理**
    - 删除已被 `git add` 的旧模板后执行 `git rm --cached` 清除 `AD` 暂存残留。
    - 还原展开后仅剩 CRLF/LF 差异的文件用 `git checkout HEAD -- <file>` 恢复干净。

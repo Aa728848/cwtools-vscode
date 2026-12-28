@@ -38,6 +38,7 @@ capability-domain: paradox
   5. **负号 `-` 的精确规则**：仅当前一个 token 为数字、`)` 或右 `|` 时，`-` 才是二元减号；其余位置 `-` 仅粘连**紧随其后**的数字/小数点（不跳空格）。因此 `-(1 + 2)`、`--5`、`-|-3|`、`+5`（无一元加号）、`- 5` 以及当 `neg` 为负数时的 `-neg`（展开为 `--5`）均不会按期望取反，应改写为 `0 - (1 + 2)`、`(1 + 2) * -1` 或 `0 - neg`。
   6. **精度与除零行为**：底层为 `CFixedPoint`（5 位小数，`× 100000`），字面量转换经 `float`；除零返回 `-0.00001`，取模 `% 0` 无保护，务必避免除数为 0。
   7. **同文件自引用限制**：`common/scripted_variables/` 内同一文件中的变量定义不能在 `@[ ... ]` 中引用同文件定义的 `@变量`。
+  8. **引号会直接中断求值（`CW294`）**：禁止写 `"@[ ... ]"`（`log` 除外）、非文本 `"@var"` / `"@$PARAM$"`，以及 `@var = "123"`（带引号 token 标为 `isQuoted = 1` / `0xf` 而非数字 `0xc`，`@[...]` 引用时会报错并回退为 `0`）。
 
 ---
 
@@ -215,7 +216,7 @@ check_variable = { which = tmp value < carrier.trigger:planet_size }
 | :--- | :--- | :--- |
 | **`inline_script` 传 `@[...]` 算式** | `FIRING_ARC = @[ 800 / 20 ]`、`kuat_cost = @[ kuat_$kuat_index$_cost * kuat_global_resource_factor ]` | 只在解析期求值，不能放入运行期变量 |
 | **`script_values` 默认值 + 拼接键** | `base = $ag_base|1$` + `add = modifier:ag_country_max_$ag_index$s_add` | `script_values` 原生支持 `$P|default$` 与复合键 |
-| **`value:` 管道透传 `$PARAM$`** | `mult = owner.value:ag_alpha_psionic_conduit_produce_jobs_bonus|ag_resource|$ag_resource$|` | 末尾必须保留 `|`；内层可继续嵌套管道传参 |
+| **`value:` 管道透传 `$PARAM$`** | `mult = owner.value:ag_alpha_psionic_conduit_produce_jobs_bonus|ag_resource|$ag_resource$|` | 末尾必须保留 `|`；内层**禁止**加引号如 `|ARG|"val"|`（`CW294`，4.6 管道不剥离引号） |
 | **`complex_trigger_modifier` + 可选开关** | `AND = { always = $ag_stage_0|yes$ is_megastructure_type = ag_alpha_titan_megastructure_0 }` | 在 `parameters > limit` 内按布尔参数裁剪计数分支 |
 | **`[[P]...]` 包裹公式/比较/导出** | `[[kuat_min] min = $kuat_min$ ]`、`[[!ag_disable_type] change_variable = { ... } ]` | **仅限** `scripted_effects`/`scripted_triggers`/`script_values`，禁止放进 `inline_script` |
 | **`check_variable_arithmetic` + `value:` + `@var`** | `which = value:kuat_helldiver_stratagem_code_check_pos` / `value = @kuat_helldiver_stratagem_code_up` | 免临时变量直接比较动态算式与常量 |
@@ -238,3 +239,4 @@ check_variable = { which = tmp value < carrier.trigger:planet_size }
 7. **改用 `@[ ... ]` 自动公式时悄悄抹平非规律特例**：将同类条目统一推导为 `@[ a + b * $TIER$ ]` 前，须逐条与原值比对（如个别 2 级建筑为 `0.02/-0.02` 而同族为 `0.015/-0.015`）；差异项应保留原值表达式并单独交由用户拍板，禁止被公式无声覆盖。
 8. **复用既有公式时盲加 `min = 1` 保护**：并非所有旧公式都能随意夹紧下限（例如 `< 100` 人口或小数值会被错误抬升为 `1`），复用前必须确认边界语义。
 9. **按 4.6 源码规则使用 `@[ ... ]`（不额外设限）**：凡加载期数值字段（含 `cost`、`planet_modifier`、`resources`、`base_buildtime`、`random_list` 权重、武器数值等）均可直接使用 `@[ ... ]` 及完整 `+ - * / %`、`(...)`、`|...|`（详规见 §1.1）。仅避开源码真实不支持的写法：`^` 幂/内置函数、同层直接嵌套 `||a||`（须写 `|(|a|)|`）、`-(...)`/`--5`/`+5`（须写 `0 - (...)` 或 `* -1`）、`@\[...]`、以及把 `@[...]` 拼进键名或本地化 ID（标识符随等级变化改用 `sub/*_$TIER$`）。
+10. **引号破坏求值与 `script_value` 递归上限（`CW294` / `CW296`）**：禁止对 `@[...]`、`@var`（非文本）、`@var = "123"` 或 `value:fn|ARG|"val"|` 内层参数加引号（`CW294`）；`script_value` 的 `PostInit` 递归嵌套硬上限为 **`10` 层**（超限或循环报 `CW296`），`scripted_trigger` 同为 `10` 层、`scripted_effect` 为 `5` 层。

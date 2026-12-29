@@ -42,10 +42,12 @@ describe('solar system 3D animation, attachment and ambient scale parity', () =>
         expect(webview).to.include('if (this.readableScale && !isStorm && !isScaledToHost)');
     });
 
-    it('skips placeholder spheres for explicit empty locator entities and lifts center starbases above host body', () => {
+    it('skips placeholder spheres for explicit empty locator entities and omits starbase/fleet placeholders', () => {
         expect(webview).to.include('isExplicitEmptyEntity');
         expect(webview).to.include("meshLower === 'locator_mesh' || nameLower === 'empty_section_entity'");
-        expect(webview).to.include('const sbY = nearCenter && centerClearanceY > 0 ? Math.max(6, centerClearanceY + 5.5) : 6;');
+        expect(webview).to.not.include('tacticalGroup');
+        expect(webview).to.not.include('sys.starbases');
+        expect(webview).to.not.include('sys.fleets');
     });
 
     it('computes real vertex bounding sphere radius and preserves place_entity_on_planet_plane=no height in readable mode', () => {

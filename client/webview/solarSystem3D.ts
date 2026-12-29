@@ -251,7 +251,6 @@ export class SolarSystem3DView {
     private ambientGroup = new THREE.Group();
     private bodyGroup = new THREE.Group();
     private beltGroup = new THREE.Group();
-    private tacticalGroup = new THREE.Group();
     private selectionRing: THREE.Mesh;
     private starPointLight: THREE.PointLight;
 
@@ -319,7 +318,7 @@ export class SolarSystem3DView {
         this.defaultLights.add(hemi, key, fill);
         this.scene.add(this.defaultLights);
 
-        this.rootGroup.add(this.boundaryGroup, this.orbitGroup, this.beltGroup, this.bodyGroup, this.megaGroup, this.ambientGroup, this.tacticalGroup);
+        this.rootGroup.add(this.boundaryGroup, this.orbitGroup, this.beltGroup, this.bodyGroup, this.megaGroup, this.ambientGroup);
         this.scene.add(this.rootGroup);
 
         // 恒星中心点光源：关闭物理距离平方衰减（decay = 0）以在星系尺度塑造昼夜面，
@@ -670,7 +669,6 @@ export class SolarSystem3DView {
         this.clearGroup(this.bodyGroup);
         this.clearGroup(this.megaGroup);
         this.clearGroup(this.ambientGroup);
-        this.clearGroup(this.tacticalGroup);
         this.labels = [];
         this.pickables.clear();
         this.selectionCoords.clear();
@@ -1308,8 +1306,6 @@ export class SolarSystem3DView {
 
         // 3. 天体树（恒星、行星、卫星、伴星、环世界），并记录宿主天体缩放/尺寸/坐标供巨构与环境物体联动
         const bodyMetaByLine = new Map<number, { engineScale: number; displaySize: number; worldPos: THREE.Vector3 }>();
-        let centerHostRadius = 0;
-        let centerMegaTopY = 0;
         const placeBodies = (bodies: Solar3DCelestialBody[], parentX: number, parentZ: number) => {
             for (const body of bodies) {
                 if (body.ringSegmentHidden) continue;
@@ -1485,9 +1481,6 @@ export class SolarSystem3DView {
                     worldPos: holder.position.clone(),
                 });
                 if (!isExplicitEmpty) {
-                    if (Math.hypot(wx, wz) < 2 && radius > centerHostRadius) {
-                        centerHostRadius = radius;
-                    }
                     this.registerPickable(holder, { kind: 'body', line: body.line }, holder.position, radius);
                     this.addLabel(
                         this.opts.getLabel({ kind: 'body', name: body.name, key: body.planetClass || body.bodyType }),
@@ -1624,10 +1617,6 @@ export class SolarSystem3DView {
             }
 
             this.megaGroup.add(holder);
-            if (Math.hypot(mx, mz) < Math.max(4, centerHostRadius + 2)) {
-                const topY = my + Math.min(hitRadius, 4);
-                if (topY > centerMegaTopY) centerMegaTopY = topY;
-            }
             this.registerPickable(holder, { kind: 'megastructure', line: mega.line }, holder.position, hitRadius);
             this.addLabel(
                 `◆ ${this.opts.getLabel({ kind: 'megastructure', name: mega.name, key: mega.type })}`,
@@ -1710,39 +1699,6 @@ export class SolarSystem3DView {
                     );
                 }
             }
-        }
-
-        // 6. 星基（starbases）与初始舰队（fleets）可视化标记
-        const centerClearanceY = Math.max(centerHostRadius, centerMegaTopY);
-        for (const sb of sys.starbases ?? []) {
-            const sx = sb.resolvedX * s;
-            const sz = sb.resolvedY * s;
-            // 若星基位于中心天体或中心轨道巨构上方，动态抬高避免穿模重叠
-            const nearCenter = Math.hypot(sx, sz) < centerHostRadius + 4;
-            const sbY = nearCenter && centerClearanceY > 0 ? Math.max(6, centerClearanceY + 5.5) : 6;
-            const holder = new THREE.Group();
-            holder.position.set(sx, sbY, sz);
-            const core = new THREE.Mesh(
-                new THREE.OctahedronGeometry(3.2, 0),
-                new THREE.MeshStandardMaterial({ color: 0x4dd0e1, emissive: 0x004d5c, roughness: 0.35, metalness: 0.65 }),
-            );
-            holder.add(core);
-            this.tacticalGroup.add(holder);
-            this.addLabel(`★ ${sb.name || sb.size || 'Starbase'}`, new THREE.Vector3(sx, sbY + 4.8, sz), 'megastructure');
-        }
-        for (const fl of sys.fleets ?? []) {
-            const fx = fl.resolvedX * s;
-            const fz = fl.resolvedY * s;
-            const holder = new THREE.Group();
-            holder.position.set(fx, 4, fz);
-            const cone = new THREE.Mesh(
-                new THREE.ConeGeometry(2.2, 5.2, 3),
-                new THREE.MeshStandardMaterial({ color: 0xff8a65, emissive: 0x4e2010, roughness: 0.45, metalness: 0.55 }),
-            );
-            cone.rotation.x = Math.PI / 2;
-            holder.add(cone);
-            this.tacticalGroup.add(holder);
-            this.addLabel(`▲ ${fl.name || fl.shipDesigns[0] || 'Fleet'}${fl.shipCount > 1 ? ` (${fl.shipCount})` : ''}`, new THREE.Vector3(fx, 8.5, fz), 'ambient');
         }
 
         this.orbitGroup.visible = this.showOrbits;

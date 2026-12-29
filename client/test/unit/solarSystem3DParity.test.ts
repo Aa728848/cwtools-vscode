@@ -1,0 +1,50 @@
+import { expect } from 'chai';
+import * as fs from 'fs';
+import * as path from 'path';
+
+describe('solar system 3D animation, attachment and ambient scale parity', () => {
+    const root = path.resolve(__dirname, '../../..');
+    const protocol = fs.readFileSync(path.join(root, 'client/shared/solarSystemSceneProtocol.ts'), 'utf8');
+    const host = fs.readFileSync(path.join(root, 'client/extension/solarSystemPanel.ts'), 'utf8');
+    const webview = fs.readFileSync(path.join(root, 'client/webview/solarSystem3D.ts'), 'utf8');
+
+    it('forwards locator parentJoint and resolves two-step .anim files relative to mesh directory', () => {
+        expect(protocol).to.match(/parentJoint\?:\s*string;/);
+        expect(host).to.include('parentJoint: l.parentJoint,');
+        expect(host).to.include('lookupGraphAnim(mappedType)');
+        expect(host).to.include('resolveCaseInsensitivePath(path.join(meshFileDir, fileName))');
+        expect(host).to.include('const suffix = `_${fileName}`.toLowerCase();');
+    });
+
+    it('uses normalized Skeleton + SkinnedMesh with leaf-bone fallback for rigged entities', () => {
+        expect(webview).to.include("import { submeshIsSkinned } from './meshSkinning';");
+        expect(webview).to.include('buildSkeletonFromParsedBones(skeleton, 1.0, true)');
+        expect(webview).to.include('new THREE.Skeleton(builtSkel.orderedBones)');
+        expect(webview).to.include('const shapeIsSkinned = submeshIsSkinned(sharedSkeleton !== null, shape.skeleton.length > 0);');
+        expect(webview).to.include('new THREE.SkinnedMesh(geo, placeholder)');
+        expect(webview).to.include('skinned.bind(sharedSkeleton, new THREE.Matrix4());');
+        expect(webview).to.include('1.0 / sharedBindScale');
+    });
+
+    it('attaches particles and child entities to bones/parentJoint using composeParticleAttachmentMatrix', () => {
+        expect(webview).to.include("import { composeParticleAttachmentMatrix } from './particleAttachmentTransform';");
+        expect(webview).to.include('const parentBone = scriptLoc.parentJoint ? findBoneByName(scriptLoc.parentJoint) : undefined;');
+        expect(webview).to.include('const parentBone = meshLoc.parentBone ? findBoneByName(meshLoc.parentBone) : undefined;');
+        expect(webview).to.include('const directBone = findBoneByName(nodeName);');
+        expect(webview).to.include('composeParticleAttachmentMatrix(anchor.matrixWorld, new THREE.Matrix4())');
+        expect(webview).to.include('composeParticleAttachmentMatrix(entry.anchor.matrixWorld, entry.attachment);');
+    });
+
+    it('applies scripted_scale override and full bounding sphere displaySize for entity_scale_to_size ambients', () => {
+        expect(webview).to.include('computeFullEntityMeshRadius');
+        expect(webview).to.include('const parsedScriptedScale = amb.scriptedScale !== undefined ? Number(amb.scriptedScale) : NaN;');
+        expect(webview).to.include('const isScaledToHost = Boolean(amb.entityScaleToSize && hostMeta && hostMeta.displaySize > 0);');
+        expect(webview).to.include('if (this.readableScale && !isStorm && !isScaledToHost)');
+    });
+
+    it('skips placeholder spheres for explicit empty locator entities and lifts center starbases above host body', () => {
+        expect(webview).to.include('isExplicitEmptyEntity');
+        expect(webview).to.include("meshLower === 'locator_mesh' || nameLower === 'empty_section_entity'");
+        expect(webview).to.include('const sbY = nearCenter && centerHostRadius > 0 ? Math.max(6, centerHostRadius + 5.5) : 6;');
+    });
+});

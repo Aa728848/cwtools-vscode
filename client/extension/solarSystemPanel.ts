@@ -1072,18 +1072,53 @@ export class SolarSystemPanel {
             };
             return rank(a) - rank(b);
         });
+        const lookupGraphAnim = (animKey: string): string | undefined => {
+            const direct = graph.animations.get(animKey);
+            if (direct) return direct;
+            const lower = animKey.toLowerCase();
+            for (const [k, v] of graph.animations) {
+                if (k.toLowerCase() === lower) return v;
+            }
+            return undefined;
+        };
+        const resolveAnimFilePath = (animNameOrFile: string): string | null => {
+            const fileName = animNameOrFile.toLowerCase().endsWith('.anim') ? animNameOrFile : `${animNameOrFile}.anim`;
+            // 1. 优先相对于 .mesh 所在目录直接查找（.asset 中的 animation.file 通常为裸文件名）
+            if (meshFileDir) {
+                const direct = resolveCaseInsensitivePath(path.join(meshFileDir, fileName));
+                if (direct && fs.existsSync(direct)) return direct;
+                // 2. 兼容原版 `*_{animName}.anim` 命名约定
+                const suffix = `_${fileName}`.toLowerCase();
+                try {
+                    for (const entry of fs.readdirSync(meshFileDir)) {
+                        if (entry.toLowerCase().endsWith(suffix)) {
+                            return path.join(meshFileDir, entry);
+                        }
+                    }
+                } catch { /* ignore unreadable dir */ }
+            }
+            // 3. 若为相对 mod/game 根目录的完整路径，按 searchRoots 查找
+            const byRoot = this._resolveFilePath(fileName);
+            if (byRoot) return byRoot;
+            return null;
+        };
+
         const seenAnim = new Set<string>();
         for (const st of orderedStates) {
             if (animations.length < 2 && st.animation && !seenAnim.has(st.animation.toLowerCase())) {
-                let animRel = meshDefForAnim?.animations?.[st.animation] ?? graph.animations.get(st.animation);
-                if (!animRel && meshDefForAnim?.animations) {
+                // 两步查表：state.animation -> meshDef.animations[id] (animation type) -> graph.animations[type] (.anim 文件)
+                let mappedType = meshDefForAnim?.animations?.[st.animation];
+                if (!mappedType && meshDefForAnim?.animations) {
                     const lower = st.animation.toLowerCase();
                     for (const [k, v] of Object.entries(meshDefForAnim.animations)) {
-                        if (k.toLowerCase() === lower) { animRel = v; break; }
+                        if (k.toLowerCase() === lower) { mappedType = v; break; }
                     }
                 }
-                if (animRel) {
-                    const animPath = this._resolveFilePath(animRel);
+                const animRef = mappedType
+                    ? (lookupGraphAnim(mappedType) ?? mappedType)
+                    : lookupGraphAnim(st.animation);
+                if (animRef) {
+                    const animPath = resolveAnimFilePath(animRef);
                     if (animPath) {
                         try {
                             const stat = await fs.promises.stat(animPath);
@@ -1132,6 +1167,7 @@ export class SolarSystemPanel {
                 name: l.name,
                 position: l.position,
                 rotation: l.rotation,
+                parentJoint: l.parentJoint,
                 scale: l.scale,
             })),
             attachData: attachData.length > 0 ? attachData : undefined,

@@ -52,6 +52,7 @@ export interface SolarEntityAttachData {
         name: string;
         position?: [number, number, number];
         rotation?: [number, number, number];
+        parentJoint?: string;
         scale?: number;
     }>;
     attachData?: SolarEntityAttachData[];
@@ -75,6 +76,7 @@ export interface SolarEntityAssetPayload {
         name: string;
         position?: [number, number, number];
         rotation?: [number, number, number];
+        parentJoint?: string;
         scale?: number;
     }>;
     attachData?: SolarEntityAttachData[];

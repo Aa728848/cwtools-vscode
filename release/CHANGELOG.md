@@ -1,5 +1,33 @@
 # Changelog
 
+## [3.14.8] - 2026-12-29
+
+### 3D 星系预览修复 / 3D Solar System Preview Fixes
+
+- **[修复] 修复骨骼动画查找、粒子挂点、`scripted_scale` 缩放与星基/空实体定位（Fix skeletal animation lookup, particle bone attachments, `scripted_scale`, and empty-entity/starbase placement）**：
+  - `solarSystemPanel` 修复动画两步查表（`state.animation` -> `meshDef.animations[id]` -> `graph.animations[type]`）并支持按 `.mesh` 同目录、`*_{animName}.anim` 约定与根目录依次解析 `.anim` 文件。
+  - `solarSystem3D` 修复粒子骨骼挂点、`scripted_scale` 缩放与空实体/星基定位，修正球体包围半径 `√3` 偏差及可读模式下巨构平面高度，并移除星基与舰队占位标记。
+  - English: [Fix] Fixed two-step animation lookup (`state.animation` -> `meshDef.animations[id]` -> `graph.animations[type]`) and `.anim` path resolution in `solarSystemPanel` (checking `.mesh` dir, `*_{animName}.anim`, and search roots). Fixed particle bone attachments, `scripted_scale` scaling, empty-entity/starbase placement, the `√3` sphere bounding-radius bias, readable-mode megastructure plane height, and removed starbase and fleet placeholder markers in `solarSystem3D`.
+
+### GUI 预览与解析器对齐 / GUI Preview & Parser Parity
+
+- **[修复] 对齐《群星》4.6 的 GUI 布局、边距、分辨率规则与坐标计算（Align GUI layout, margins, resolution rules, and coordinates with Stellaris 4.6）**：
+  - `cwtools-shared`（`guiParser` / `guiPreview`）新增百分比位置解析、`margin` / `borderSize` 支持以及 `if_resolution` / `if_scaled_resolution` 分辨率条件覆写规则；扩展端 `guiPreviewLoader`、`guiLayout`、`guiPreview`、`guiVisuals` 与样式同步对齐 4.6 布局与坐标行为。
+  - English: [Fix] Added percentage position parsing, `margin`/`borderSize` support, and `if_resolution`/`if_scaled_resolution` override rules in `cwtools-shared` (`guiParser` / `guiPreview`), and aligned `guiPreviewLoader`, `guiLayout`, `guiPreview`, `guiVisuals`, and preview styling with Stellaris 4.6 layout and coordinate rules.
+
+### 规则库修补（4.6.2）/ Stellaris 4.6.2 Rule Fixes
+
+- **[修复] 修补政体触发条件、效果/枚举规则与文档日志（Patch government trigger rules, effects/enums, cardinalities, and documentation logs）**：
+  - 同步 `cwtools-stellaris-config`（`8dd22b9`）：补全 `governments.cwt` 的 `show_if_met`、`show_if_trigger_false`、`show_trigger_if_true`、`country_trigger` 与 `ship_categories`，修复 `traits` / `preferred_planet_class` / `graphical_culture` 目标类型错误及重复行；`effects.cwt` / `triggers.cwt` / `enums.cwt` 补齐 `create_ideology` 派系作用域、`transfer_pop_amount` 三选一 `keep_automodding`、`set_saved_date` 间谍网旗标分支、`has_carrier_flag` 通用旗标枚举引用及缺失枚举值（`ideology`、`GROWTH_CAT_SPECIES_MOD`、`waystation_pact`、`affected_by_nexus_storm`、`affected_by_shroud_storm`、`cultural_envoy_convert_in_progress`）。
+  - 放宽 `buildings.cwt` 的 `can_demolish` 条件块写法，以及 `scripted_action`、思潮 `country_modifier.custom_tooltip`、科技替换分支 `prereqfor_desc.custom` 和间谍网策略 `operations` 的数量上限；标注已移除的 `common/trade_conversions` 为 legacy；同步 `trigger_docs.log` 并清理 `modifiers.log` 中 9 个 4.6.2 已移除旧修正。
+  - English: [Fix] Synced `cwtools-stellaris-config` (`8dd22b9`): added `show_if_met`, `show_if_trigger_false`, `show_trigger_if_true`, `country_trigger`, and `ship_categories` to `governments.cwt` and fixed wrong target types and duplicate lines; updated `create_ideology` faction scope, `transfer_pop_amount` `keep_automodding` enum (`none`/`habitability_only`/`all`), `set_saved_date` spynetwork flag branch, `has_carrier_flag` enum lookup, and missing enum entries; allowed trigger-block `can_demolish` and multiple `scripted_action`, ethic `country_modifier.custom_tooltip`, `technology_swap` `prereqfor_desc.custom`, and `ai_espionage` `operations` entries; marked removed `common/trade_conversions` as legacy; updated `trigger_docs.log` and pruned 9 removed modifiers from `modifiers.log`.
+
+### 配套包版本 / Companion Packages
+
+- **[维护] 独立发布修复版配套 npm 包（Release companion npm patch versions）**：
+  - 按依赖顺序发布 `cwtools-shared 0.9.6`、`cwtools-node 0.4.10` 与 `cwtools-mcp 0.6.11`（包含 GUI 百分比位置、边距与分辨率规则解析修复）；扩展 `release/package.json` 与 `release/package-lock.json` 锁定 `cwtools-shared 0.9.6` 与 `cwtools-node 0.4.10`。
+  - English: [Maintenance] Released `cwtools-shared 0.9.6`, `cwtools-node 0.4.10`, and `cwtools-mcp 0.6.11` in dependency order; extension runtime dependencies now pin `cwtools-shared 0.9.6` and `cwtools-node 0.4.10`.
+
 ## [3.14.7] - 2026-12-29
 
 ### 3D 星系、宇宙风暴与模型粒子修复 / 3D Solar System, Cosmic Storms & Particle Fixes

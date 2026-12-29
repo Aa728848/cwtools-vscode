@@ -256,14 +256,10 @@ export class GuiPanel {
             }),
         );
 
-        // Watch .gfx files for sprite index invalidation — incremental by directory
+        // Watch .gfx files for sprite index invalidation — 统一委托 loader 清空索引
         const gfxWatcher = vscode.workspace.createFileSystemWatcher('**/*.gfx');
         const invalidateSpriteCache = (uri: vscode.Uri) => {
-            if (!this._loader.spriteIndexCache) return;
-            const dir = path.dirname(uri.fsPath);
-            for (const key of this._loader.spriteIndexCache.keys()) {
-                if (key.startsWith(dir)) this._loader.spriteIndexCache.delete(key);
-            }
+            this._loader.invalidateGfx(uri);
         };
         gfxWatcher.onDidChange(invalidateSpriteCache);
         gfxWatcher.onDidCreate(invalidateSpriteCache);

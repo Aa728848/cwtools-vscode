@@ -272,8 +272,10 @@ html, body {
 .card-body {
     position: relative;
     overflow: visible;
-    border: 1px dashed rgba(80,80,140,0.25);
-    border-top: none;
+    /* 使用不占布局空间的 outline，避免 border 导致顶层坐标系向右下偏移 (1px, 1px) */
+    border: 0;
+    outline: 1px dashed rgba(80,80,140,0.25);
+    outline-offset: -1px;
     border-radius: 0 0 6px 6px;
     min-height: 20px;
 }
@@ -290,11 +292,14 @@ html, body {
 /* ─── GUI Elements (nested, absolute-positioned) ─── */
 .el {
     position: absolute;
-    border: 1px solid;
+    /* 使用不占盒模型的 outline 替代 1px border，避免每嵌套一层容器就向右下累计偏移 1px */
+    border: 0 solid;
+    outline: 1px solid;
+    outline-offset: -1px;
     border-radius: 2px;
     overflow: visible;
     cursor: pointer;
-    transition: box-shadow 0.12s, border-color 0.12s;
+    transition: box-shadow 0.12s, outline-color 0.12s;
 }
 
 /* alwaysTransparent = yes: mouse events pass through (NOT visual transparency) */
@@ -317,7 +322,9 @@ html, body {
 .el-bg {
     position: absolute;
     left: 0; top: 0; right: 0; bottom: 0;
-    border: 1px solid;
+    border: 0 solid;
+    outline: 1px solid;
+    outline-offset: -1px;
     border-radius: 2px;
     z-index: 0;
     pointer-events: none;
@@ -358,7 +365,8 @@ html, body {
 
 .el-text {
     position: absolute;
-    top: 12px; left: 3px; right: 3px;
+    top: 0; left: 0; right: 0; bottom: 0;
+    box-sizing: border-box;
     font-size: 10px;
     color: #d8d0b8;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -412,10 +420,12 @@ html, body {
 /* ─── Preview Mode (hide all borders/labels) ─── */
 body.preview-mode .el {
     border-color: transparent !important;
+    outline-color: transparent !important;
     background-color: transparent !important;
 }
 body.preview-mode .el-bg {
     border-color: transparent !important;
+    outline-color: transparent !important;
     background-color: transparent !important;
 }
 body.preview-mode .el-name,
@@ -425,6 +435,7 @@ body.preview-mode .sprite-ref {
 }
 body.preview-mode .card-body {
     border-color: transparent !important;
+    outline-color: transparent !important;
     background-color: rgba(20,20,30,0.8) !important;
 }
 /* Preview mode button active state */
@@ -1179,6 +1190,7 @@ body.search-open #main-layout {
 
 .card-body {
     border-color: var(--vscode-editorWidget-border) !important;
+    outline-color: var(--vscode-editorWidget-border) !important;
     background-color: color-mix(in srgb, var(--vscode-editor-background) 80%, transparent) !important;
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--vscode-focusBorder) 12%, transparent);
 }
@@ -1409,6 +1421,7 @@ body.reparent-mode::after {
 body.overlay-focus .el:not(.selected):not(.hover):not(.layer-highlight),
 body.overlay-clean .el {
     border-color: transparent !important;
+    outline-color: transparent !important;
     background-color: transparent !important;
 }
 

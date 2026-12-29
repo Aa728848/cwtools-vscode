@@ -2,7 +2,16 @@ import { expect } from 'chai';
 import * as fs from 'fs';
 import * as path from 'path';
 import { parseGuiFile, parseGuiGfxFile, buildEntityGraph, parseGfxFile } from 'cwtools-shared/editors';
-import { computeGridSlotOffset, computeTopLeft, DEFAULT_GUI_TEXT_COLORS } from '../../webview/guiLayout';
+import {
+    computeGridSlotOffset,
+    computeInnerBounds,
+    computeOverlapSlotOffsets,
+    computeTopLeft,
+    DEFAULT_GUI_TEXT_COLORS,
+    effectiveSize,
+    resolveElementForResolution,
+    resolvePosition,
+} from '../../webview/guiLayout';
 
 describe('GUI rules, parser, layout, and preview parity', () => {
     const root = path.resolve(__dirname, '../../..');
@@ -164,5 +173,129 @@ describe('GUI rules, parser, layout, and preview parity', () => {
         const symSrc = fs.readFileSync(path.join(root, 'client/extension/indexing/workspaceSymbolParser.ts'), 'utf8');
         expect(symSrc).to.include("case 'piecharttype':");
         expect(symSrc).to.include('texture_wpo');
+    });
+
+    it('matches 4.6 engine layout semantics for nested CENTER anchors, truncation, margin, and percentage position', () => {
+        // 不再使用错误的屏幕中心投射：传入旧第 10 参数也被忽略，严格以直接父内框为准
+        const nested = computeTopLeft(400, 300, 100, 50, 'CENTER', 'CENTER', 0, 0, false, { x: 999, y: 999 });
+        expect(nested).to.deep.equal({ x: 150, y: 125 });
+
+        // 半值向零取整（对齐 C++ `(int)(size * 0.5)`）
+        const odd = computeTopLeft(101, 51, 21, 11, 'CENTER', 'CENTER', 0, 0, false);
+        expect(odd).to.deep.equal({ x: 40, y: 20 });
+
+        // 解析百分比 position / margin 与控件级 borderSize
+        const parsed = parseGuiFile(`
+            guiTypes = {
+                containerWindowType = {
+                    name = "panel"
+                    size = { width = 400 height = 200 }
+                    margin = { top = 10% bottom = 10 left = 20 right = 5% }
+                    position = { x = 50% y = -25% }
+                    instantTextBoxType = {
+                        name = "label"
+                        size = { width = 999 height = 999 }
+                        maxWidth = 180
+                        maxHeight = 40
+                        borderSize = { x = 6 y = 4 }
+                    }
+                }
+            }
+        `, new Map());
+        const panel = parsed[0]!;
+        expect(panel.positionPercentX).to.equal(true);
+        expect(panel.positionPercentY).to.equal(true);
+        expect(resolvePosition(panel, 1000, 500)).to.deep.equal({ x: 500, y: -125 });
+
+        // margin 不缩减容器自身外框尺寸
+        expect(effectiveSize(panel)).to.deep.equal({ w: 400, h: 200 });
+        expect(computeInnerBounds(400, 200, panel.margin, panel.marginPercent)).to.deep.equal({
+            left: 20, top: 20, right: 20, bottom: 10, width: 360, height: 170,
+        });
+
+        // instantTextBoxType 忽略 size，仅使用 maxWidth / maxHeight，并保留控件级 textBorderSize
+        const label = panel.children[0]!;
+        expect(label.textBorderSize).to.deep.equal({ x: 6, y: 4 });
+        expect(effectiveSize(label)).to.deep.equal({ w: 180, h: 40 });
+    });
+
+    it('applies if_resolution / if_scaled_resolution overrides, button size precedence, vertical frames, and overlap compression', () => {
+        const spriteIndex = new Map([
+            ['GFX_btn_1080', { name: 'GFX_btn_1080', texturefile: 'gfx/btn1080.dds', spriteDefType: 'spriteType' }],
+            ['GFX_btn_1440', { name: 'GFX_btn_1440', texturefile: 'gfx/btn1440.dds', spriteDefType: 'spriteType' }],
+            ['GFX_vert', { name: 'GFX_vert', texturefile: 'gfx/vert.dds', spriteDefType: 'spriteType', noOfFrames: 4, horizontal: false }],
+        ]);
+        const els = parseGuiFile(`
+            guiTypes = {
+                buttonType = {
+                    name = "btn"
+                    position = { x = 10 y = 20 }
+                    size = { width = 120 height = 36 }
+                    quadTextureSprite = "GFX_btn_1080"
+                    if_scaled_resolution = {
+                        min_height = 1440
+                        position = { x = 25 y = 30 }
+                        size = { width = 200 height = 50 }
+                        quadTextureSprite = "GFX_btn_1440"
+                    }
+                }
+                iconType = {
+                    name = "ic_vert"
+                    size = { width = 999 height = 999 }
+                    spriteType = "GFX_vert"
+                }
+            }
+        `, spriteIndex);
+        const btn = els[0]!;
+        btn.textureWidth = 400;
+        btn.textureHeight = 80;
+        // 按钮显式指定正 size 时覆写精灵尺寸
+        expect(effectiveSize(btn)).to.deep.equal({ w: 120, h: 36 });
+        const btn1080 = resolveElementForResolution(btn, 1920, 1080);
+        expect(btn1080.position).to.deep.equal({ x: 10, y: 20 });
+        expect(btn1080.spriteKey).to.equal('GFX_btn_1080');
+        const btn1440 = resolveElementForResolution(btn, 2560, 1440);
+        expect(btn1440.position).to.deep.equal({ x: 25, y: 30 });
+        expect(btn1440.size).to.deep.equal({ width: 200, height: 50 });
+        expect(btn1440.spriteKey).to.equal('GFX_btn_1440');
+
+        // iconType 忽略 size，且垂直多帧贴图按高度除以 noOfFrames
+        const ic = els[1]!;
+        ic.textureWidth = 64;
+        ic.textureHeight = 256;
+        expect(effectiveSize(ic)).to.deep.equal({ w: 64, h: 64 });
+
+        // OverlappingElementsBoxType 压缩步距与 left / center / right 对齐
+        const sizes = [{ w: 28, h: 28 }, { w: 28, h: 28 }, { w: 28, h: 28 }];
+        expect(computeOverlapSlotOffsets(200, 28, sizes, 'horizontal', 'LEFT', 1)).to.deep.equal([
+            { x: 0, y: 0 }, { x: 29, y: 0 }, { x: 58, y: 0 },
+        ]);
+        expect(computeOverlapSlotOffsets(60, 28, sizes, 'horizontal', 'LEFT', 1)).to.deep.equal([
+            { x: 0, y: 0 }, { x: 16, y: 0 }, { x: 32, y: 0 },
+        ]);
+        expect(computeOverlapSlotOffsets(100, 28, sizes, 'horizontal', 'CENTER', 0)).to.deep.equal([
+            { x: 8, y: 0 }, { x: 36, y: 0 }, { x: 64, y: 0 },
+        ]);
+        expect(computeOverlapSlotOffsets(100, 28, sizes, 'horizontal', 'RIGHT', 0)).to.deep.equal([
+            { x: 72, y: 0 }, { x: 44, y: 0 }, { x: 16, y: 0 },
+        ]);
+    });
+
+    it('uses non-layout outlines, PNG IHDR dimensions, and unified gfx cache invalidation', () => {
+        const css = fs.readFileSync(path.join(root, 'client/webview/guiPreview.css'), 'utf8');
+        expect(css).to.match(/\.el\s*\{[^}]*border:\s*0 solid;[^}]*outline:\s*1px solid;/);
+        expect(css).to.match(/\.card-body\s*\{[^}]*border:\s*0;[^}]*outline:\s*1px dashed/);
+        expect(css).to.not.match(/\.el-text\s*\{[^}]*top:\s*12px;/);
+
+        const loaderSrc = fs.readFileSync(path.join(root, 'client/extension/guiPreviewLoader.ts'), 'utf8');
+        expect(loaderSrc).to.include('readPngDimensions');
+        expect(loaderSrc).to.include('resolutionRules');
+
+        const panelSrc = fs.readFileSync(path.join(root, 'client/extension/guiPanel.ts'), 'utf8');
+        expect(panelSrc).to.include('this._loader.invalidateGfx(uri);');
+
+        const previewSrc = fs.readFileSync(path.join(root, 'client/webview/guiPreview.ts'), 'utf8');
+        expect(previewSrc).to.not.include('childAnchorOverride');
+        expect(previewSrc).to.not.include('el.position.x + marginLeft');
     });
 });

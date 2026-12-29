@@ -131,46 +131,94 @@ export class GuiPreviewLoader {
         return Array.from(names).sort();
     }
 
+    private readPngDimensions(filePath: string): { width: number; height: number } | undefined {
+        let fd: number | undefined;
+        try {
+            fd = fs.openSync(filePath, 'r');
+            const header = Buffer.alloc(24);
+            const bytesRead = fs.readSync(fd, header, 0, 24, 0);
+            if (bytesRead < 24) return undefined;
+            // PNG 签名与 IHDR 块校验，仅读取前 24 字节即可拿到像素尺寸
+            if (header[0] !== 0x89 || header[1] !== 0x50 || header[2] !== 0x4e || header[3] !== 0x47
+                || header[4] !== 0x0d || header[5] !== 0x0a || header[6] !== 0x1a || header[7] !== 0x0a
+                || header.toString('ascii', 12, 16) !== 'IHDR') {
+                return undefined;
+            }
+            const width = header.readUInt32BE(16);
+            const height = header.readUInt32BE(20);
+            return width > 0 && height > 0 ? { width, height } : undefined;
+        } catch {
+            return undefined;
+        } finally {
+            if (fd !== undefined) {
+                try { fs.closeSync(fd); } catch { /* 忽略关闭错误 */ }
+            }
+        }
+    }
+
+    private resolveTextureAsset(
+        spriteTexture: string,
+        roots: string[],
+        webview: vscode.Webview,
+    ): { textureUri?: string; captureTexture?: string; textureWidth?: number; textureHeight?: number } {
+        const relative = spriteTexture.replace(/\//g, path.sep);
+        for (const root of roots) {
+            const fullDds = resolveCaseInsensitivePath(path.resolve(root, relative)) ?? path.resolve(root, relative);
+            if (!isPathInsideOrEqual(fullDds, root)) continue;
+            const fullPng = resolveCaseInsensitivePath(fullDds.replace(/\.dds$/i, '.png')) ?? fullDds.replace(/\.dds$/i, '.png');
+            const fullTga = resolveCaseInsensitivePath(fullDds.replace(/\.dds$/i, '.tga')) ?? fullDds.replace(/\.dds$/i, '.tga');
+            if (fs.existsSync(fullPng)) {
+                const dims = this.readPngDimensions(fullPng);
+                return {
+                    textureUri: webview.asWebviewUri(vscode.Uri.file(fullPng)).toString(),
+                    captureTexture: this.cachedPngCapture(fullPng),
+                    textureWidth: dims?.width,
+                    textureHeight: dims?.height,
+                };
+            }
+            if (fs.existsSync(fullDds)) {
+                const result = this.cachedTexture(fullDds, decodeDds);
+                return {
+                    textureUri: result ? result.dataUri : `dds:${spriteTexture}`,
+                    textureWidth: result?.width,
+                    textureHeight: result?.height,
+                };
+            }
+            if (fs.existsSync(fullTga)) {
+                const result = this.cachedTexture(fullTga, decodeTga);
+                return {
+                    textureUri: result ? result.dataUri : `tga:${spriteTexture}`,
+                    textureWidth: result?.width,
+                    textureHeight: result?.height,
+                };
+            }
+        }
+        return {};
+    }
+
     private resolveTextures(elements: GuiElement[], roots: string[], webview: vscode.Webview): GuiElement[] {
         const resolve = (element: GuiElement): GuiElement => {
-            let textureUri: string | undefined;
-            let captureTexture: string | undefined;
-            let textureWidth: number | undefined;
-            let textureHeight: number | undefined;
-            if (element.spriteTexture) {
-                const relative = element.spriteTexture.replace(/\//g, path.sep);
-                for (const root of roots) {
-                    const fullDds = resolveCaseInsensitivePath(path.resolve(root, relative)) ?? path.resolve(root, relative);
-                    if (!isPathInsideOrEqual(fullDds, root)) continue;
-                    const fullPng = resolveCaseInsensitivePath(fullDds.replace(/\.dds$/i, '.png')) ?? fullDds.replace(/\.dds$/i, '.png');
-                    const fullTga = resolveCaseInsensitivePath(fullDds.replace(/\.dds$/i, '.tga')) ?? fullDds.replace(/\.dds$/i, '.tga');
-                    if (fs.existsSync(fullPng)) {
-                        textureUri = webview.asWebviewUri(vscode.Uri.file(fullPng)).toString();
-                        captureTexture = this.cachedPngCapture(fullPng);
-                        break;
-                    }
-                    if (fs.existsSync(fullDds)) {
-                        const result = this.cachedTexture(fullDds, decodeDds);
-                        textureUri = result ? result.dataUri : `dds:${element.spriteTexture}`;
-                        textureWidth = result?.width;
-                        textureHeight = result?.height;
-                        break;
-                    }
-                    if (fs.existsSync(fullTga)) {
-                        const result = this.cachedTexture(fullTga, decodeTga);
-                        textureUri = result ? result.dataUri : `tga:${element.spriteTexture}`;
-                        textureWidth = result?.width;
-                        textureHeight = result?.height;
-                        break;
-                    }
-                }
-            }
+            const asset = element.spriteTexture ? this.resolveTextureAsset(element.spriteTexture, roots, webview) : {};
+            const resolutionRules = element.resolutionRules?.map(rule => {
+                if (!rule.overrides.spriteTexture) return rule;
+                const ruleAsset = this.resolveTextureAsset(rule.overrides.spriteTexture, roots, webview);
+                return {
+                    ...rule,
+                    overrides: {
+                        ...rule.overrides,
+                        spriteTexture: ruleAsset.textureUri ?? rule.overrides.spriteTexture,
+                        textureWidth: ruleAsset.textureWidth ?? rule.overrides.textureWidth,
+                        textureHeight: ruleAsset.textureHeight ?? rule.overrides.textureHeight,
+                    },
+                };
+            });
             return {
                 ...element,
-                spriteTexture: textureUri ?? element.spriteTexture,
-                ...(captureTexture ? { captureTexture } : {}),
-                textureWidth: textureWidth ?? element.textureWidth,
-                textureHeight: textureHeight ?? element.textureHeight,
+                spriteTexture: asset.textureUri ?? element.spriteTexture,
+                ...(asset.captureTexture ? { captureTexture: asset.captureTexture } : {}),
+                textureWidth: asset.textureWidth ?? element.textureWidth,
+                textureHeight: asset.textureHeight ?? element.textureHeight,
+                ...(resolutionRules ? { resolutionRules } : {}),
                 children: element.children.map(resolve),
             };
         };

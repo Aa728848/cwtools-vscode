@@ -4,7 +4,20 @@
  */
 import { svgIconNoMargin } from './svgIcons';
 import type { GuiElement } from '../shared/guiPreview';
-import { computeGuiCanvasSize, computeGridSlotOffset, computeTopLeft, DEFAULT_GUI_TEXT_COLORS, effectiveSize, isOffCanvasElement, normalizeOrientation, ORIENTATION_FRACS } from './guiLayout';
+import {
+    computeGuiCanvasSize,
+    computeGridSlotOffset,
+    computeInnerBounds,
+    computeOverlapSlotOffsets,
+    computeTopLeft,
+    DEFAULT_GUI_TEXT_COLORS,
+    effectiveSize,
+    isOffCanvasElement,
+    normalizeOrientation,
+    ORIENTATION_FRACS,
+    resolveElementForResolution,
+    resolvePosition,
+} from './guiLayout';
 import { applyGuiImageStyles as applyImageStyles } from './guiVisuals';
 import { createGuiVisualEvidence } from './guiVisualCapture';
 import { isGuiVisualCapture } from '../shared/guiVisualVerification';
@@ -136,6 +149,8 @@ let panY = 60;
 let isDragging = false;
 let lastMX = 0, lastMY = 0;
 let currentResolution: string = persistedWorkbenchState.resolution ?? 'auto';
+let currentScreenW = 1920;
+let currentScreenH = 1080;
 let animatingSprites = false;
 
 function updateTransform() {
@@ -164,7 +179,8 @@ function toggleSpriteAnimations(play: boolean) {
         // Reset all animated sprites to their original frame
         document.querySelectorAll<HTMLImageElement>('img[data-anim-frames]').forEach(img => {
             const orig = parseInt(img.dataset.animCurrent || '0');
-            img.style.left = `-${orig * 100}%`;
+            if (img.dataset.animVertical === '1') img.style.top = `-${orig * 100}%`;
+            else img.style.left = `-${orig * 100}%`;
         });
         return;
     }
@@ -175,7 +191,8 @@ function toggleSpriteAnimations(play: boolean) {
             const current = parseInt(img.dataset.animFrame || '0');
             const next = (current + 1) % frames;
             img.dataset.animFrame = String(next);
-            img.style.left = `-${next * 100}%`;
+            if (img.dataset.animVertical === '1') img.style.top = `-${next * 100}%`;
+            else img.style.left = `-${next * 100}%`;
         });
     }, 200);
 }
@@ -184,102 +201,115 @@ function toggleSpriteAnimations(play: boolean) {
 
 // ─── Rendering ──────────────────────────────────────────────────────────────
 
-function renderElement(el: GuiElement, parent: HTMLElement, parentW = 0, parentH = 0, parentAnchorOverride?: { x: number; y: number }): HTMLElement | null {
-    const c = COLORS[el.type] ?? DEFAULT_COLOR;
-    const { w, h } = effectiveSize(el, parentW, parentH);
+function renderElement(
+    el: GuiElement,
+    parent: HTMLElement,
+    parentW = 0,
+    parentH = 0,
+    parentInnerOffsetX = 0,
+    parentInnerOffsetY = 0,
+    slotOffsetX = 0,
+    slotOffsetY = 0,
+): HTMLElement | null {
+    // 按当前屏幕分辨率应用 `if_resolution` / `if_scaled_resolution` 覆写规则；编辑映射仍保留原始 el
+    const eff = resolveElementForResolution(el, currentScreenW, currentScreenH);
+    const c = COLORS[eff.type] ?? DEFAULT_COLOR;
+    const { w, h } = effectiveSize(eff, parentW, parentH);
 
     // Off-canvas controls remain in the source and layer tree because engine
     // code may require their named GUI instances even though they are hidden.
     // Performance: don't create any DOM nodes for skipped elements.
-    if (isOffCanvasElement(el)) {
+    if (isOffCanvasElement(eff)) {
         return null;
     }
 
     // size = { width = 0 height = 0 } on containerWindowType means hidden in PDX
-    if (el.sizeExplicit && el.size.width === 0 && el.size.height === 0
-        && (el.type === 'containerWindowType' || el.type === 'windowType')) {
+    if (eff.sizeExplicit && eff.size.width === 0 && eff.size.height === 0
+        && (eff.type === 'containerWindowType' || eff.type === 'windowType')) {
         return null;
     }
 
     const div = document.createElement('div');
     div.className = 'el';
     div.dataset.line = String(el.line);
-    div.dataset.layerLabel = `${el.name || '(unnamed)'} · ${(COLORS[el.type] ?? DEFAULT_COLOR).tag}`;
+    div.dataset.layerLabel = `${eff.name || '(unnamed)'} · ${(COLORS[eff.type] ?? DEFAULT_COLOR).tag}`;
     
-    if (el.alwaysTransparent) {
+    if (eff.alwaysTransparent) {
         div.classList.add('always-transparent');
     }
     // PDX containers only clip when clipping = yes; listboxes always clip
-    if (el.clipping || el.type === 'smoothListboxType' || el.type === 'listBoxType' || el.type === 'listboxType') {
+    if (eff.clipping || eff.type === 'smoothListboxType' || eff.type === 'listBoxType' || eff.type === 'listboxType') {
         div.style.overflow = 'hidden';
     }
 
-    // Background fills its parent
-    if (el.type === 'background') {
+    // Background 始终铺满父容器外框 b50（不受父容器 margin 影响）
+    if (eff.type === 'background') {
         div.classList.add('el-bg');
-        if (el.position.x !== 0 || el.position.y !== 0) {
-            div.style.left = `${el.position.x}px`;
-            div.style.top = `${el.position.y}px`;
+        const bgPos = resolvePosition(eff, parentW, parentH);
+        if (bgPos.x !== 0 || bgPos.y !== 0) {
+            div.style.left = `${bgPos.x}px`;
+            div.style.top = `${bgPos.y}px`;
         }
 
-        if (el.spriteTexture && (el.spriteTexture.startsWith('data:') || el.spriteTexture.includes('://'))) {
+        if (eff.spriteTexture && (eff.spriteTexture.startsWith('data:') || eff.spriteTexture.includes('://'))) {
             const img = document.createElement('img');
             img.className = 'el-img';
-            img.src = el.spriteTexture;
-            if (el.spriteDefType === 'corneredTileSpriteType' || (el.noOfFrames && el.noOfFrames > 1)) {
+            img.src = eff.spriteTexture;
+            if (eff.spriteDefType === 'corneredTileSpriteType' || (eff.noOfFrames && eff.noOfFrames > 1)) {
                 // 复用共享九宫格与多帧切分逻辑，避免 background 硬拉伸
-                applyImageStyles(img, div, el);
-            } else if (el.textureWidth && el.textureHeight) {
-                img.style.width = `${el.textureWidth}px`;
-                img.style.height = `${el.textureHeight}px`;
+                applyImageStyles(img, div, eff);
+            } else if (eff.textureWidth && eff.textureHeight) {
+                img.style.width = `${eff.textureWidth}px`;
+                img.style.height = `${eff.textureHeight}px`;
                 img.style.objectFit = 'fill';
             }
             div.appendChild(img);
             div.style.backgroundColor = c.bg;
             div.style.borderColor = c.border;
-        } else if (el.spriteKey) {
+            div.style.outlineColor = c.border;
+        } else if (eff.spriteKey) {
             div.style.backgroundColor = c.bg;
             div.style.borderColor = c.border;
+            div.style.outlineColor = c.border;
             const lbl = document.createElement('span');
             lbl.className = 'sprite-ref';
-            lbl.textContent = el.spriteKey;
+            lbl.textContent = eff.spriteKey;
             div.appendChild(lbl);
         } else {
             div.style.backgroundColor = c.bg;
             div.style.borderColor = c.border;
+            div.style.outlineColor = c.border;
         }
 
         parent.appendChild(div);
         return div;
     }
 
-    // ── PDX Layout: compute pixel-accurate top-left ──
-    // PDX uses SCALED dimensions for origo/centerPosition offset
-    const isContainer = el.type === 'containerWindowType' || el.type === 'windowType';
-    const elScale = el.scale ?? 1;
+    // ── PDX Layout: 严格对齐 4.6 源码，基于直接父内框 b58 计算像素坐标 ──
+    const isContainer = eff.type === 'containerWindowType' || eff.type === 'windowType';
+    const elScale = eff.scale ?? 1;
     const layoutW = (!isContainer && elScale !== 1) ? Math.round(w * elScale) : w;
     const layoutH = (!isContainer && elScale !== 1) ? Math.round(h * elScale) : h;
+    const pos = resolvePosition(eff, parentW, parentH);
 
-    // margin 为容器内部内容区留白，不偏移控件自身锚点位置
     const tl = computeTopLeft(
         parentW, parentH, layoutW, layoutH,
-        el.orientation ?? '', el.origo ?? '',
-        el.position.x, el.position.y,
-        el.centerPosition ?? false,
-        parentAnchorOverride,
+        eff.orientation ?? '', eff.origo ?? '',
+        pos.x + slotOffsetX, pos.y + slotOffsetY,
+        eff.centerPosition ?? false,
     );
 
-    div.style.left = `${tl.x}px`;
-    div.style.top = `${tl.y}px`;
+    div.style.left = `${parentInnerOffsetX + tl.x}px`;
+    div.style.top = `${parentInnerOffsetY + tl.y}px`;
     div.style.width = `${layoutW}px`;
     div.style.height = `${layoutH}px`;
     // PDX rotation: radians, negative sign convention (negate for CSS); mirror = yes 水平镜像
     const transforms: string[] = [];
-    if (el.rotation && el.rotation !== 0) {
-        const degrees = -(el.rotation * 180 / Math.PI);
+    if (eff.rotation && eff.rotation !== 0) {
+        const degrees = -(eff.rotation * 180 / Math.PI);
         transforms.push(`rotate(${degrees}deg)`);
     }
-    const mirrorVal = el.properties['mirror'];
+    const mirrorVal = eff.properties['mirror'];
     if (mirrorVal === 'yes' || mirrorVal === true) {
         transforms.push('scaleX(-1)');
     }
@@ -287,22 +317,23 @@ function renderElement(el: GuiElement, parent: HTMLElement, parentW = 0, parentH
         div.style.transform = transforms.join(' ');
     }
     // PDX: scale from top-left normally, but center when centerPosition or rotation
-    if ((el.rotation && el.rotation !== 0) || (el.centerPosition && elScale !== 1)) {
+    if ((eff.rotation && eff.rotation !== 0) || (eff.centerPosition && elScale !== 1)) {
         div.style.transformOrigin = 'center center';
     } else {
         div.style.transformOrigin = '0 0';
     }
 
-    if (el.alpha !== undefined && el.alpha !== 1) {
-        div.style.opacity = String(Math.max(0, Math.min(1, el.alpha)));
+    if (eff.alpha !== undefined && eff.alpha !== 1) {
+        div.style.opacity = String(Math.max(0, Math.min(1, eff.alpha)));
     }
 
     div.style.backgroundColor = c.bg;
     div.style.borderColor = c.border;
+    div.style.outlineColor = c.border;
 
     const nameLabel = document.createElement('div');
     nameLabel.className = 'el-name';
-    nameLabel.textContent = el.name || '(no name)';
+    nameLabel.textContent = eff.name || '(no name)';
     nameLabel.style.color = c.border;
     div.appendChild(nameLabel);
 
@@ -313,21 +344,28 @@ function renderElement(el: GuiElement, parent: HTMLElement, parentW = 0, parentH
     tag.style.color = c.border;
     div.appendChild(tag);
 
-    // 文本框（text）与按钮（buttonText）文字渲染，对齐大小写 format、vertical_alignment 与 text_color_code
-    const isTextWidget = ['instantTextBoxType', 'textboxType', 'editBoxType'].includes(el.type);
-    const isButtonWidget = ['buttonType', 'effectButtonType', 'guiButtonType'].includes(el.type);
-    const rawButtonText = typeof el.properties['buttonText'] === 'string'
-        ? el.properties['buttonText']
-        : typeof el.properties['buttontext'] === 'string'
-            ? el.properties['buttontext']
+    // 文本框（text）与按钮（buttonText）文字渲染，对齐 format、vertical_alignment、text_color_code 与控件级 borderSize
+    const isTextWidget = ['instantTextBoxType', 'textboxType', 'editBoxType'].includes(eff.type);
+    const isButtonWidget = ['buttonType', 'effectButtonType', 'guiButtonType'].includes(eff.type);
+    const rawButtonText = typeof eff.properties['buttonText'] === 'string'
+        ? eff.properties['buttonText']
+        : typeof eff.properties['buttontext'] === 'string'
+            ? eff.properties['buttontext']
             : undefined;
-    const displayText = isTextWidget ? el.text : (isButtonWidget ? (rawButtonText || el.text) : undefined);
+    const displayText = isTextWidget ? eff.text : (isButtonWidget ? (rawButtonText || eff.text) : undefined);
     if (displayText) {
         const td = document.createElement('div');
         td.className = 'el-text';
         td.textContent = displayText;
-        const fmt = normalizeOrientation(el.format ?? (isButtonWidget ? 'CENTER' : 'LEFT'));
-        const vAlignRaw = String(el.properties['vertical_alignment'] ?? '').toLowerCase();
+        if (eff.textBorderSize) {
+            const padX = Math.max(0, eff.textBorderSize.x * 0.5);
+            const padY = Math.max(0, eff.textBorderSize.y * 0.5);
+            td.style.padding = `${padY}px ${padX}px`;
+        } else if (isTextWidget) {
+            td.style.padding = '0 2px';
+        }
+        const fmt = normalizeOrientation(eff.format ?? (isButtonWidget ? 'CENTER' : 'LEFT'));
+        const vAlignRaw = String(eff.properties['vertical_alignment'] ?? '').toLowerCase();
         if (fmt.includes('CENTER') || fmt.includes('CENTRE')) td.style.textAlign = 'center';
         else if (fmt.includes('RIGHT')) td.style.textAlign = 'right';
         else td.style.textAlign = 'left';
@@ -336,7 +374,7 @@ function renderElement(el: GuiElement, parent: HTMLElement, parentW = 0, parentH
         if (vAlignRaw === 'center' || vAlignRaw === 'centre' || isButtonWidget) td.style.justifyContent = 'center';
         else if (vAlignRaw === 'bottom') td.style.justifyContent = 'flex-end';
         else td.style.justifyContent = 'flex-start';
-        const colorCode = String(el.properties['text_color_code'] ?? '');
+        const colorCode = String(eff.properties['text_color_code'] ?? '');
         if (colorCode && DEFAULT_GUI_TEXT_COLORS[colorCode]) {
             td.style.color = DEFAULT_GUI_TEXT_COLORS[colorCode];
         }
@@ -344,9 +382,9 @@ function renderElement(el: GuiElement, parent: HTMLElement, parentW = 0, parentH
     }
 
     // progressbartype 双层进度条视觉预览（背景槽 + 60% 填充条）
-    if (el.spriteDefType === 'progressbartype') {
+    if (eff.spriteDefType === 'progressbartype') {
         const barBg = document.createElement('div');
-        const isHorz = el.properties['horizontal'] !== false;
+        const isHorz = eff.properties['horizontal'] !== false;
         Object.assign(barBg.style, {
             position: 'absolute',
             inset: '1px',
@@ -360,10 +398,10 @@ function renderElement(el: GuiElement, parent: HTMLElement, parentW = 0, parentH
             : { width: '100%', height: '60%', position: 'absolute', bottom: '0', background: 'linear-gradient(0deg, rgba(60,170,110,0.85), rgba(110,220,150,0.85))' });
         barBg.appendChild(barFill);
         div.appendChild(barBg);
-    } else if (el.spriteDefType === 'pieChartType') {
+    } else if (eff.spriteDefType === 'pieChartType') {
         const pie = document.createElement('div');
-        const pieSize = typeof el.properties['pieSize'] === 'number' && el.properties['pieSize'] > 0
-            ? el.properties['pieSize']
+        const pieSize = typeof eff.properties['pieSize'] === 'number' && eff.properties['pieSize'] > 0
+            ? eff.properties['pieSize']
             : Math.min(layoutW, layoutH);
         Object.assign(pie.style, {
             position: 'absolute',
@@ -381,24 +419,24 @@ function renderElement(el: GuiElement, parent: HTMLElement, parentW = 0, parentH
         div.appendChild(pie);
     }
 
-    if (el.spriteTexture) {
-        if (el.spriteTexture.startsWith('dds:') || el.spriteTexture.startsWith('tga:')) {
+    if (eff.spriteTexture) {
+        if (eff.spriteTexture.startsWith('dds:') || eff.spriteTexture.startsWith('tga:')) {
             // DDS decode failed / TGA - show placeholder
-            const texPath = el.spriteTexture.substring(4);
+            const texPath = eff.spriteTexture.substring(4);
             div.classList.add('has-texture');
             const sl = document.createElement('span');
             sl.className = 'sprite-ref';
-            sl.innerHTML = `${svgIconNoMargin('package')} ${escHtml(el.spriteKey ?? texPath)}`;
+            sl.innerHTML = `${svgIconNoMargin('package')} ${escHtml(eff.spriteKey ?? texPath)}`;
             sl.title = texPath;
             div.appendChild(sl);
-        } else if (el.spriteTexture.startsWith('data:') || el.spriteTexture.includes('://')) {
+        } else if (eff.spriteTexture.startsWith('data:') || eff.spriteTexture.includes('://')) {
             // Decoded DDS (data URI) or webview URI - display as image
             const img = document.createElement('img');
             img.className = 'el-img';
-            img.src = el.spriteTexture;
+            img.src = eff.spriteTexture;
             
             // Apply specific multi-frame or tile logic
-            applyImageStyles(img, div, el);
+            applyImageStyles(img, div, eff);
             
             img.onerror = () => { img.style.display = 'none'; };
             div.appendChild(img);
@@ -406,13 +444,13 @@ function renderElement(el: GuiElement, parent: HTMLElement, parentW = 0, parentH
             // Unresolved texture ref
             const sl = document.createElement('span');
             sl.className = 'sprite-ref';
-            sl.textContent = el.spriteKey ?? el.spriteTexture;
+            sl.textContent = eff.spriteKey ?? eff.spriteTexture;
             div.appendChild(sl);
         }
-    } else if (el.spriteKey) {
+    } else if (eff.spriteKey) {
         const sl = document.createElement('span');
         sl.className = 'sprite-ref';
-        sl.textContent = el.spriteKey;
+        sl.textContent = eff.spriteKey;
         div.appendChild(sl);
     }
 
@@ -445,66 +483,53 @@ function renderElement(el: GuiElement, parent: HTMLElement, parentW = 0, parentH
         startDrag(el, div, e);
     });
 
-    // Store DOM ↔ data mapping
-    elMap.set(el.line, { el, div });
+    // Store DOM ↔ data mapping（记录父容器内框尺寸与偏移，供拖拽/缩放/吸附/对齐一致复算）
+    elMap.set(el.line, {
+        el,
+        div,
+        parentInnerW: parentW,
+        parentInnerH: parentH,
+        parentInnerOffsetX,
+        parentInnerOffsetY,
+    });
 
-    // Render children (pass this element's size as parent dimensions)
-    // Compute the anchor override for children: only propagate when THIS element
-    // has a CENTER-type orientation. The Clausewitz engine projects the screen center
-    // into each container's local coordinate system, but only when the container itself
-    // is center-anchored. For non-centered containers (UPPER_LEFT, etc.), children
-    // should use the standard parentW/2 for their CENTER-type anchors.
-    const thisOrient = normalizeOrientation(el.orientation ?? '');
-    const [thisFx, thisFy] = ORIENTATION_FRACS[thisOrient] ?? [0, 0];
-    const isCenterOriented = thisFx === 0.5 || thisFy === 0.5;
+    // 计算子元素所属内框 b58（背景图仍相对外框 b50，子元素相对内框 b58 且原点偏移 left/top）
+    const inner = computeInnerBounds(w, h, eff.margin, eff.marginPercent);
 
-    let childAnchorOverride: { x: number; y: number } | undefined;
-    if (isCenterOriented) {
-        // The anchor in grandparent coords is at (grandparentW * thisFx, grandparentH * thisFy)
-        // This element's top-left in grandparent coords is at tl.x, tl.y
-        // So the anchor in this element's local coords = grandparentAnchor - tl
-        childAnchorOverride = {
-            x: thisFx === 0.5 ? parentW * thisFx - tl.x : w / 2,
-            y: thisFy === 0.5 ? parentH * thisFy - tl.y : h / 2,
-        };
-    }
-    // else: childAnchorOverride = undefined → children use normal parentW/2 layout
-
-    const isGridBox = el.type === 'gridBoxType' && el.slotSize && (el.slotSize.width > 0 || el.slotSize.height > 0);
-    const isOverlapBox = el.type === 'OverlappingElementsBoxType' || el.type === 'overlappingElementsBoxType';
+    const isGridBox = eff.type === 'gridBoxType' && eff.slotSize && (eff.slotSize.width > 0 || eff.slotSize.height > 0);
+    const isOverlapBox = eff.type === 'OverlappingElementsBoxType' || eff.type === 'overlappingElementsBoxType';
     let layoutChildIdx = 0;
-    let overlapCursor = 0;
-    const overlapDir = String(el.properties['direction'] ?? 'horizontal').toLowerCase();
-    const maxCols = Number(el.properties['max_slots_horizontal'] ?? 0) || 0;
-    const maxRows = Number(el.properties['max_slots_vertical'] ?? 0) || 0;
-    const addHorz = el.properties['add_horizontal'] !== 'no' && el.properties['add_horizontal'] !== false;
-    const childBaseOffsetX = el.margin?.left ?? 0;
-    const childBaseOffsetY = el.margin?.top ?? 0;
-    const childAnchorWithMargin = childAnchorOverride
-        ? { x: childAnchorOverride.x + childBaseOffsetX, y: childAnchorOverride.y + childBaseOffsetY }
-        : undefined;
+    const overlapDir: 'horizontal' | 'vertical' =
+        String(eff.properties['direction'] ?? 'horizontal').toLowerCase() === 'vertical' ? 'vertical' : 'horizontal';
+    const maxCols = Number(eff.properties['max_slots_horizontal'] ?? 0) || 0;
+    const maxRows = Number(eff.properties['max_slots_vertical'] ?? 0) || 0;
+    const addHorz = eff.properties['add_horizontal'] !== 'no' && eff.properties['add_horizontal'] !== false;
+
+    const overlapOffsets = isOverlapBox
+        ? computeOverlapSlotOffsets(
+            inner.width,
+            inner.height,
+            eff.children
+                .filter(c => c.type !== 'background')
+                .map(c => effectiveSize(resolveElementForResolution(c, currentScreenW, currentScreenH), inner.width, inner.height)),
+            overlapDir,
+            eff.format ?? 'LEFT',
+            eff.spacing ?? 1,
+        )
+        : [];
+    let overlapIdx = 0;
 
     for (const child of el.children) {
-        const isBg = child.type === 'background';
-        const mOffX = (!isBg && !childAnchorOverride) ? childBaseOffsetX : 0;
-        const mOffY = (!isBg && !childAnchorOverride) ? childBaseOffsetY : 0;
-        if (isGridBox && !isBg) {
-            const off = computeGridSlotOffset(layoutChildIdx++, el.slotSize!.width, el.slotSize!.height, maxCols, maxRows, addHorz);
-            const clone: GuiElement = { ...child, position: { x: child.position.x + off.x + mOffX, y: child.position.y + off.y + mOffY } };
-            renderElement(clone, div, w, h, childAnchorWithMargin);
-        } else if (isOverlapBox && !isBg) {
-            const spacing = el.spacing ?? 4;
-            const cSize = effectiveSize(child, w, h);
-            const clone: GuiElement = overlapDir === 'vertical'
-                ? { ...child, position: { x: child.position.x + mOffX, y: overlapCursor + mOffY } }
-                : { ...child, position: { x: overlapCursor + mOffX, y: child.position.y + mOffY } };
-            overlapCursor += (overlapDir === 'vertical' ? cSize.h : cSize.w) + spacing;
-            renderElement(clone, div, w, h, childAnchorWithMargin);
-        } else if (mOffX !== 0 || mOffY !== 0) {
-            const clone: GuiElement = { ...child, position: { x: child.position.x + mOffX, y: child.position.y + mOffY } };
-            renderElement(clone, div, w, h, childAnchorWithMargin);
+        if (child.type === 'background') {
+            renderElement(child, div, w, h, 0, 0, 0, 0);
+        } else if (isGridBox) {
+            const off = computeGridSlotOffset(layoutChildIdx++, eff.slotSize!.width, eff.slotSize!.height, maxCols, maxRows, addHorz);
+            renderElement(child, div, inner.width, inner.height, inner.left, inner.top, off.x, off.y);
+        } else if (isOverlapBox) {
+            const off = overlapOffsets[overlapIdx++] ?? { x: 0, y: 0 };
+            renderElement(child, div, inner.width, inner.height, inner.left, inner.top, off.x, off.y);
         } else {
-            renderElement(child, div, w, h, childAnchorWithMargin);
+            renderElement(child, div, inner.width, inner.height, inner.left, inner.top, 0, 0);
         }
     }
 
@@ -516,28 +541,30 @@ function renderElement(el: GuiElement, parent: HTMLElement, parentW = 0, parentH
 
 function showTip(el: GuiElement, e: MouseEvent) {
     const t = document.getElementById('tooltip')!;
-    const c = COLORS[el.type] ?? DEFAULT_COLOR;
-    const { w, h } = effectiveSize(el);
+    const entry = elMap.get(el.line);
+    const eff = resolveElementForResolution(el, currentScreenW, currentScreenH);
+    const c = COLORS[eff.type] ?? DEFAULT_COLOR;
+    const { w, h } = effectiveSize(eff, entry?.parentInnerW ?? 0, entry?.parentInnerH ?? 0);
     let html = `<div class="tip-type" style="color:${c.border}">${c.tag}</div>`;
-    html += `<div class="tip-name">${escHtml(el.name || '(unnamed)')}</div>`;
+    html += `<div class="tip-name">${escHtml(eff.name || '(unnamed)')}</div>`;
     html += `<table>`;
-    html += `<tr><td>Pos</td><td>(${el.position.x}, ${el.position.y})</td></tr>`;
+    html += `<tr><td>Pos</td><td>(${eff.position.x}${eff.positionPercentX ? '%' : ''}, ${eff.position.y}${eff.positionPercentY ? '%' : ''})</td></tr>`;
     html += `<tr><td>Size</td><td>${w} × ${h}</td></tr>`;
-    if (el.orientation) html += `<tr><td>Orient</td><td>${el.orientation}</td></tr>`;
-    if (el.origo) html += `<tr><td>Origo</td><td>${el.origo}</td></tr>`;
-    if (el.scale !== undefined && el.scale !== 1) html += `<tr><td>Scale</td><td>${el.scale}</td></tr>`;
-    if (el.rotation !== undefined && el.rotation !== 0) html += `<tr><td>Rotation</td><td>${el.rotation} rad</td></tr>`;
-    if (el.alpha !== undefined && el.alpha !== 1) html += `<tr><td>Alpha</td><td>${el.alpha}</td></tr>`;
-    if (el.centerPosition) html += `<tr><td>CenterPos</td><td>yes</td></tr>`;
-    if (el.spriteKey) html += `<tr><td>Sprite</td><td>${escHtml(el.spriteKey)}</td></tr>`;
-    if (el.spriteTexture) {
-        const texPath = el.spriteTexture.startsWith('dds:') || el.spriteTexture.startsWith('tga:')
-            ? el.spriteTexture.substring(4) : el.spriteTexture;
+    if (eff.orientation) html += `<tr><td>Orient</td><td>${eff.orientation}</td></tr>`;
+    if (eff.origo) html += `<tr><td>Origo</td><td>${eff.origo}</td></tr>`;
+    if (eff.scale !== undefined && eff.scale !== 1) html += `<tr><td>Scale</td><td>${eff.scale}</td></tr>`;
+    if (eff.rotation !== undefined && eff.rotation !== 0) html += `<tr><td>Rotation</td><td>${eff.rotation} rad</td></tr>`;
+    if (eff.alpha !== undefined && eff.alpha !== 1) html += `<tr><td>Alpha</td><td>${eff.alpha}</td></tr>`;
+    if (eff.centerPosition) html += `<tr><td>CenterPos</td><td>yes</td></tr>`;
+    if (eff.spriteKey) html += `<tr><td>Sprite</td><td>${escHtml(eff.spriteKey)}</td></tr>`;
+    if (eff.spriteTexture) {
+        const texPath = eff.spriteTexture.startsWith('dds:') || eff.spriteTexture.startsWith('tga:')
+            ? eff.spriteTexture.substring(4) : eff.spriteTexture;
         html += `<tr><td>Texture</td><td>${texPath}</td></tr>`;
     }
-    if (el.text) html += `<tr><td>Text</td><td>${escHtml(el.text)}</td></tr>`;
-    if (el.font) html += `<tr><td>Font</td><td>${el.font}</td></tr>`;
-    for (const [k, v] of Object.entries(el.properties)) {
+    if (eff.text) html += `<tr><td>Text</td><td>${escHtml(eff.text)}</td></tr>`;
+    if (eff.font) html += `<tr><td>Font</td><td>${eff.font}</td></tr>`;
+    for (const [k, v] of Object.entries(eff.properties)) {
         html += `<tr><td>${escHtml(k)}</td><td>${escHtml(String(v))}</td></tr>`;
     }
     html += `</table>`;
@@ -562,7 +589,7 @@ function renderAll(elements: GuiElement[], fileName: string) {
     root.innerHTML = '';
     document.getElementById('title')!.textContent = `GUI Preview: ${fileName}`;
 
-    // 复用 guiLayout.computeGuiCanvasSize 计算画布大小，消除重复逻辑
+    // 复用 guiLayout.computeGuiCanvasSize 计算画布大小，并同步当前分辨率用于 if_resolution / if_scaled_resolution
     let screenW: number, screenH: number;
     if (currentResolution !== 'auto') {
         const [rw, rh] = currentResolution.split('x').map(Number);
@@ -573,6 +600,8 @@ function renderAll(elements: GuiElement[], fileName: string) {
         screenW = autoSize.width;
         screenH = autoSize.height;
     }
+    currentScreenW = screenW;
+    currentScreenH = screenH;
 
     const canvas = document.createElement('div');
     canvas.className = 'card-body';
@@ -1209,8 +1238,10 @@ function updateViewportStatus(override?: GuiElement) {
     const status = document.getElementById('title-status');
     if (!status) return;
     if (override) {
-        const { w, h } = effectiveSize(override);
-        status.textContent = `${override.name || '(unnamed)'} · ${override.type} · x ${override.position.x}, y ${override.position.y} · ${w}×${h} · ${Math.round(scale * 100)}%`;
+        const entry = elMap.get(override.line);
+        const eff = resolveElementForResolution(override, currentScreenW, currentScreenH);
+        const { w, h } = effectiveSize(eff, entry?.parentInnerW ?? 0, entry?.parentInnerH ?? 0);
+        status.textContent = `${eff.name || '(unnamed)'} · ${eff.type} · x ${eff.position.x}, y ${eff.position.y} · ${w}×${h} · ${Math.round(scale * 100)}%`;
         return;
     }
     if (selectedElements.length === 0) {
@@ -1222,8 +1253,10 @@ function updateViewportStatus(override?: GuiElement) {
         return;
     }
     const el = selectedElements[0]!.el;
-    const { w, h } = effectiveSize(el);
-    status.textContent = `${el.name || '(unnamed)'} · ${el.type} · x ${el.position.x}, y ${el.position.y} · ${w}×${h} · ${Math.round(scale * 100)}%`;
+    const entry = elMap.get(el.line);
+    const eff = resolveElementForResolution(el, currentScreenW, currentScreenH);
+    const { w, h } = effectiveSize(eff, entry?.parentInnerW ?? 0, entry?.parentInnerH ?? 0);
+    status.textContent = `${eff.name || '(unnamed)'} · ${eff.type} · x ${eff.position.x}, y ${eff.position.y} · ${w}×${h} · ${Math.round(scale * 100)}%`;
 }
 
 // ─── Search ─────────────────────────────────────────────────────────────────
@@ -1347,7 +1380,15 @@ let allElements: GuiElement[] = [];
 let spriteNames: string[] = [];
 let effectNames: string[] = [];
 let hasRendered = false;  // track whether first render has occurred
-const elMap = new Map<number, { el: GuiElement; div: HTMLElement }>();
+interface ElMapEntry {
+    el: GuiElement;
+    div: HTMLElement;
+    parentInnerW: number;
+    parentInnerH: number;
+    parentInnerOffsetX: number;
+    parentInnerOffsetY: number;
+}
+const elMap = new Map<number, ElMapEntry>();
 let selectedElements: Array<{ el: GuiElement; div: HTMLElement }> = [];
 
 function setOverlayMode(mode: OverlayMode): void {
@@ -1716,10 +1757,12 @@ function startResize(el: GuiElement, div: HTMLElement, dir: string, e: MouseEven
     // Build items from all selected elements (or just the one if not in selection)
     const items: ResizeItemState[] = [];
     const makeItem = (itemEl: GuiElement, itemDiv: HTMLElement): ResizeItemState => {
-        const { w, h } = effectiveSize(itemEl);
-        const useScale = shouldUseScale(itemEl);
-        const origScale = itemEl.scale ?? 1;
-        const isContainerEl = itemEl.type === 'containerWindowType' || itemEl.type === 'windowType';
+        const entry = elMap.get(itemEl.line);
+        const eff = resolveElementForResolution(itemEl, currentScreenW, currentScreenH);
+        const { w, h } = effectiveSize(eff, entry?.parentInnerW ?? 0, entry?.parentInnerH ?? 0);
+        const useScale = shouldUseScale(eff);
+        const origScale = eff.scale ?? 1;
+        const isContainerEl = eff.type === 'containerWindowType' || eff.type === 'windowType';
         // origW/origH must be the VISUAL size (including scale), since div dimensions are base*scale
         const visualW = (!isContainerEl && origScale !== 1) ? w * origScale : w;
         const visualH = (!isContainerEl && origScale !== 1) ? h * origScale : h;
@@ -1953,25 +1996,40 @@ interface SnapGuide { type: 'h' | 'v'; pos: number; }
 interface SnapResult { x: number; y: number; guides: SnapGuide[]; }
 
 function computeSnap(el: GuiElement, newX: number, newY: number): SnapResult {
-    const { w, h } = effectiveSize(el);
+    const entry = elMap.get(el.line);
+    const parentDiv = entry?.div.parentElement;
+    if (!entry || !parentDiv) return { x: newX, y: newY, guides: [] };
+    const eff = resolveElementForResolution(el, currentScreenW, currentScreenH);
+    const { w, h } = effectiveSize(eff, entry.parentInnerW, entry.parentInnerH);
+    const isContainerEl = eff.type === 'containerWindowType' || eff.type === 'windowType';
+    const elScale = eff.scale ?? 1;
+    const myW = (!isContainerEl && elScale !== 1) ? Math.round(w * elScale) : w;
+    const myH = (!isContainerEl && elScale !== 1) ? Math.round(h * elScale) : h;
+    // 以视觉左上角（而非裸 position）参与吸附，保证非 UPPER_LEFT 锚点与 origo 下吸附线准确
+    const candidateTl = computeTopLeft(
+        entry.parentInnerW, entry.parentInnerH, myW, myH,
+        eff.orientation ?? '', eff.origo ?? '',
+        newX, newY, eff.centerPosition ?? false,
+    );
+    const visualLeft = entry.parentInnerOffsetX + candidateTl.x;
+    const visualTop = entry.parentInnerOffsetY + candidateTl.y;
     const guides: SnapGuide[] = [];
-    let snappedX = newX, snappedY = newY;
-    const parentDiv = elMap.get(el.line)?.div.parentElement;
-    if (!parentDiv) return { x: newX, y: newY, guides: [] };
+    let snappedVisualX = visualLeft;
+    let snappedVisualY = visualTop;
 
     // Collect sibling edges
     const siblings: Array<{ left: number; top: number; right: number; bottom: number; cx: number; cy: number }> = [];
-    for (const [line, entry] of elMap) {
+    for (const [line, sib] of elMap) {
         if (line === el.line) continue;
-        if (entry.div.parentElement !== parentDiv) continue;
-        const sw = entry.div.offsetWidth || entry.el.size.width;
-        const sh = entry.div.offsetHeight || entry.el.size.height;
-        const sl = entry.el.position.x;
-        const st = entry.el.position.y;
+        if (sib.div.parentElement !== parentDiv) continue;
+        const sw = parseFloat(sib.div.style.width) || sib.div.offsetWidth || sib.el.size.width;
+        const sh = parseFloat(sib.div.style.height) || sib.div.offsetHeight || sib.el.size.height;
+        const sl = parseFloat(sib.div.style.left) || 0;
+        const st = parseFloat(sib.div.style.top) || 0;
         siblings.push({ left: sl, top: st, right: sl + sw, bottom: st + sh, cx: sl + sw / 2, cy: st + sh / 2 });
     }
 
-    const myEdges = { left: newX, top: newY, right: newX + w, bottom: newY + h, cx: newX + w / 2, cy: newY + h / 2 };
+    const myEdges = { left: visualLeft, top: visualTop, right: visualLeft + myW, bottom: visualTop + myH, cx: visualLeft + myW / 2, cy: visualTop + myH / 2 };
 
     // Snap X
     let bestDx = SNAP_THRESHOLD + 1;
@@ -1982,7 +2040,7 @@ function computeSnap(el: GuiElement, newX: number, newY: number): SnapResult {
             const d = Math.abs(myVal - sVal);
             if (d < bestDx) {
                 bestDx = d;
-                snappedX = newX + (sVal - myVal);
+                snappedVisualX = visualLeft + (sVal - myVal);
                 guides.push({ type: 'v', pos: sVal });
             }
         }
@@ -1996,18 +2054,17 @@ function computeSnap(el: GuiElement, newX: number, newY: number): SnapResult {
             const d = Math.abs(myVal - sVal);
             if (d < bestDy) {
                 bestDy = d;
-                snappedY = newY + (sVal - myVal);
+                snappedVisualY = visualTop + (sVal - myVal);
                 guides.push({ type: 'h', pos: sVal });
             }
         }
     }
 
-    // Only keep active guides
     const finalGuides: SnapGuide[] = [];
+    const snappedX = bestDx <= SNAP_THRESHOLD ? Math.round(newX + (snappedVisualX - visualLeft)) : newX;
+    const snappedY = bestDy <= SNAP_THRESHOLD ? Math.round(newY + (snappedVisualY - visualTop)) : newY;
     if (bestDx <= SNAP_THRESHOLD) finalGuides.push(...guides.filter(g => g.type === 'v'));
-    else snappedX = newX;
     if (bestDy <= SNAP_THRESHOLD) finalGuides.push(...guides.filter(g => g.type === 'h'));
-    else snappedY = newY;
 
     return { x: snappedX, y: snappedY, guides: finalGuides };
 }
@@ -2039,41 +2096,48 @@ function updateAlignButtons() {
 
 function alignSelected(mode: string) {
     if (selectedElements.length < 2) return;
+    // 以视觉左上角与渲染尺寸对齐，再将视觉差值反加回 position，避免非 UPPER_LEFT 锚点错位
     const items = selectedElements.map(s => {
-        const { w, h } = effectiveSize(s.el);
-        return { ...s, w, h };
+        const entry = elMap.get(s.el.line);
+        const eff = resolveElementForResolution(s.el, currentScreenW, currentScreenH);
+        const sz = effectiveSize(eff, entry?.parentInnerW ?? 0, entry?.parentInnerH ?? 0);
+        const w = parseFloat(s.div.style.width) || sz.w;
+        const h = parseFloat(s.div.style.height) || sz.h;
+        const vLeft = parseFloat(s.div.style.left) || 0;
+        const vTop = parseFloat(s.div.style.top) || 0;
+        return { ...s, w, h, vLeft, vTop };
     });
     pushUndo({ type: 'move', items: items.map(i => ({ el: i.el, origX: i.el.position.x, origY: i.el.position.y, hadPositionLine: true })) });
 
     switch (mode) {
         case 'left': {
-            const min = Math.min(...items.map(i => i.el.position.x));
-            items.forEach(i => { i.el.position.x = min; syncDivVisuals(i.el, i.div); });
+            const min = Math.min(...items.map(i => i.vLeft));
+            items.forEach(i => { i.el.position.x += Math.round(min - i.vLeft); syncDivVisuals(i.el, i.div); });
             break;
         }
         case 'right': {
-            const max = Math.max(...items.map(i => i.el.position.x + i.w));
-            items.forEach(i => { i.el.position.x = max - i.w; syncDivVisuals(i.el, i.div); });
+            const max = Math.max(...items.map(i => i.vLeft + i.w));
+            items.forEach(i => { i.el.position.x += Math.round((max - i.w) - i.vLeft); syncDivVisuals(i.el, i.div); });
             break;
         }
         case 'top': {
-            const min = Math.min(...items.map(i => i.el.position.y));
-            items.forEach(i => { i.el.position.y = min; syncDivVisuals(i.el, i.div); });
+            const min = Math.min(...items.map(i => i.vTop));
+            items.forEach(i => { i.el.position.y += Math.round(min - i.vTop); syncDivVisuals(i.el, i.div); });
             break;
         }
         case 'bottom': {
-            const max = Math.max(...items.map(i => i.el.position.y + i.h));
-            items.forEach(i => { i.el.position.y = max - i.h; syncDivVisuals(i.el, i.div); });
+            const max = Math.max(...items.map(i => i.vTop + i.h));
+            items.forEach(i => { i.el.position.y += Math.round((max - i.h) - i.vTop); syncDivVisuals(i.el, i.div); });
             break;
         }
         case 'hcenter': {
-            const cx = items.reduce((s, i) => s + i.el.position.x + i.w / 2, 0) / items.length;
-            items.forEach(i => { i.el.position.x = Math.round(cx - i.w / 2); syncDivVisuals(i.el, i.div); });
+            const cx = items.reduce((s, i) => s + i.vLeft + i.w / 2, 0) / items.length;
+            items.forEach(i => { i.el.position.x += Math.round((cx - i.w / 2) - i.vLeft); syncDivVisuals(i.el, i.div); });
             break;
         }
         case 'vcenter': {
-            const cy = items.reduce((s, i) => s + i.el.position.y + i.h / 2, 0) / items.length;
-            items.forEach(i => { i.el.position.y = Math.round(cy - i.h / 2); syncDivVisuals(i.el, i.div); });
+            const cy = items.reduce((s, i) => s + i.vTop + i.h / 2, 0) / items.length;
+            items.forEach(i => { i.el.position.y += Math.round((cy - i.h / 2) - i.vTop); syncDivVisuals(i.el, i.div); });
             break;
         }
     }
@@ -2876,26 +2940,29 @@ function setupSidePanelTabs() {
 function syncDivVisuals(el: GuiElement, div: HTMLElement) {
     const parentDiv = div.parentElement;
     if (!parentDiv) return;
-    const parentW = parseFloat(parentDiv.style.width) || parentDiv.offsetWidth || 0;
-    const parentH = parseFloat(parentDiv.style.height) || parentDiv.offsetHeight || 0;
+    const entry = elMap.get(el.line);
+    const parentW = entry?.parentInnerW ?? (parseFloat(parentDiv.style.width) || parentDiv.offsetWidth || 0);
+    const parentH = entry?.parentInnerH ?? (parseFloat(parentDiv.style.height) || parentDiv.offsetHeight || 0);
+    const parentInnerOffsetX = entry?.parentInnerOffsetX ?? 0;
+    const parentInnerOffsetY = entry?.parentInnerOffsetY ?? 0;
 
-    const { w, h } = effectiveSize(el);
+    // 4.6 源码：margin 仅定义父内框 b58，绝不能加到控件自身位置上
+    const { w, h } = effectiveSize(el, parentW, parentH);
     const isContainer = el.type === 'containerWindowType' || el.type === 'windowType';
     const elScale = el.scale ?? 1;
     const layoutW = (!isContainer && elScale !== 1) ? Math.round(w * elScale) : w;
     const layoutH = (!isContainer && elScale !== 1) ? Math.round(h * elScale) : h;
+    const pos = resolvePosition(el, parentW, parentH);
 
-    const marginLeft = el.margin?.left ?? 0;
-    const marginTop = el.margin?.top ?? 0;
     const tl = computeTopLeft(
         parentW, parentH, layoutW, layoutH,
         el.orientation ?? '', el.origo ?? '',
-        el.position.x + marginLeft, el.position.y + marginTop,
+        pos.x, pos.y,
         el.centerPosition ?? false,
     );
 
-    div.style.left = `${tl.x}px`;
-    div.style.top = `${tl.y}px`;
+    div.style.left = `${parentInnerOffsetX + tl.x}px`;
+    div.style.top = `${parentInnerOffsetY + tl.y}px`;
     div.style.width = `${layoutW}px`;
     div.style.height = `${layoutH}px`;
 }

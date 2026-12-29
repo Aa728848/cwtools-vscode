@@ -57,11 +57,19 @@ export function applyGuiImageStyles(img: HTMLImageElement, div: HTMLElement, el:
             img.style.objectFit = 'fill';
         }
     } else if (el.noOfFrames && el.noOfFrames > 1) {
-        img.style.width = `${el.noOfFrames * 100}%`;
-        img.style.height = '100%';
-        img.style.objectFit = 'fill';
         const frame = Math.max(0, Math.min((el.frame ?? 1) - 1, el.noOfFrames - 1));
-        img.style.left = `-${frame * 100}%`;
+        const isVertical = el.properties['horizontal'] === false;
+        if (isVertical) {
+            img.style.width = '100%';
+            img.style.height = `${el.noOfFrames * 100}%`;
+            img.style.top = `-${frame * 100}%`;
+            img.dataset.animVertical = '1';
+        } else {
+            img.style.width = `${el.noOfFrames * 100}%`;
+            img.style.height = '100%';
+            img.style.left = `-${frame * 100}%`;
+        }
+        img.style.objectFit = 'fill';
         div.style.overflow = 'hidden';
         img.dataset.animFrames = String(el.noOfFrames);
         img.dataset.animCurrent = String(frame);

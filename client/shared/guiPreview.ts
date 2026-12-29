@@ -15,6 +15,8 @@ export {
 } from 'cwtools-shared/editors';
 export type {
     GuiElement,
+    GuiResolutionRule,
+    GuiResolutionRuleOverrides,
     GuiElementReference,
     GuiRegion,
     GuiSelection,

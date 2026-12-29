@@ -1,5 +1,32 @@
 # Changelog
 
+## [3.14.7] - 2026-12-29
+
+### 3D 星系、宇宙风暴与模型粒子修复 / 3D Solar System, Cosmic Storms & Particle Fixes
+
+- **[修复] 对齐星球/恒星核心包围球与原版大气背面衰减着色器（Align planet/star core bounds and vanilla BackSide Fresnel atmosphere）**：
+  - `solarSystem3D` 在构建 3D 场景时跳过 `Collision` / `shadow` / `invisible` 隐藏子网格，并新增 `computeCoreBoundingRadius`（归一化时排除大气外罩），彻底解决恒星因日冕壳缩水近一半、普通行星与小行星因碰撞盒缩水约 32% 的问题；可读比例模式保留恒星种类与气态巨行星的相对体量层次，严格比例模式同步修正选中环与标签锚点高度。
+  - `entityModelRuntime` 将 `PdxMeshAtmosphere` / `PdxMeshAtmosphereStar` 重写为原版 `THREE.BackSide` + 加色混合 + 不写深度的幂次衰减着色器，消除实心硬边黄圈与行星白圈过曝；并消除 `planetFx` / `wpo` 材质下 `map`/`normalMap` 为 `undefined` 的控制台警告。
+  - `solarSystemParser` 与 `solarSystem3D` 补齐环世界分段 `set_planet_entity` 实体覆写透传。
+  - English: [Fix] Skipped `Collision`/`shadow`/`invisible` submeshes in `solarSystem3D` and added `computeCoreBoundingRadius` (excluding atmosphere shells) so stars and planets are no longer scaled down by hidden collision boxes or corona shells, while preserving relative star/gas-giant hierarchy in readable mode. Rewrote `PdxMeshAtmosphere` and `PdxMeshAtmosphereStar` to match vanilla `BackSide` additive power-law falloff (removing solid yellow/white rings), removed undefined texture-map warnings, and forwarded ring-world segment `set_planet_entity` overrides.
+
+- **[修复] 放宽大型巨构/风暴体积上限并补齐建造平台与大小写兜底（Raise mesh size caps and add construction-platform & case-insensitive fallbacks）**：
+  - `solarSystemPanel` 将单模型上限由 `16 MB` 提升至 `64 MB`、单星系总上限由 `48 MB` 提升至 `128 MB`，覆盖星系抑制器（~42.8 MB）、巨型星基（~33.2 MB）、漂泊者星基（~28.5 MB）、黑洞设施（~28.4 MB）与太阳风暴（~34.2 MB）；超限时记录日志便于排查。
+  - 新增 `resolvePrefixedEntityName` 为 `construction_platform_entity` 等省略建筑风格前缀的建造实体按文化前缀兜底查找；扩展端与前端均补充忽略大小写实体查表。
+  - English: [Fix] Raised `MAX_SINGLE_MESH_BYTES` from `16 MB` to `64 MB` and `MAX_SYSTEM_MESH_BYTES` from `48 MB` to `128 MB` with truncation logging so large megastructures and cosmic storms render real meshes instead of placeholders. Added `resolvePrefixedEntityName` for unprefixed construction entities (such as `construction_platform_entity`) and case-insensitive entity lookups on both host and webview.
+
+- **[修复] 修复宇宙风暴 `PdxMeshWPO` / `AnimateUV` 着色器与子挂点粒子丢失（Fix cosmic storm WPO/AnimateUV shaders and attached child particles）**：
+  - 共享解析器 `entityAssetParser` 补解析 `game_data` 的 `shader_type`、`wpo_animation_*` 及实体顶层 `erosion_in` / `erosion_out`，并经由 `solarSystemSceneProtocol` 与 `solarSystemPanel` 全链路透传。
+  - 修复 `PdxMeshWPO` 误走不透明材质及 `MeshBasicMaterial` 下 `objectNormal` / `normal` 编译错误（改用原版加色透明不写深度并按宏兼容法线，温和钳制无 `WPOMask` 时的偏移振幅）；为 `PdxMeshAlphaAdditiveAnimateUV` 补齐 UV 滚动动画、水波纹与 `bloom_factor` 支持。
+  - `solarSystemPanel` 递归收集并透传 `attachData` 子挂点的默认粒子与动画（如星门传送门特效），放宽单实体（`6 → 16`）、单星系（`10 → 32`）与并发（`24 → 64`）粒子上限；宇宙风暴等星系级环境物体在可读比例模式下不再被强行压成半径 `26`，纯粒子无网格风暴改按发射半径估算选中环与标签高度。
+  - English: [Fix] Parsed `shader_type`, `wpo_animation_*`, `erosion_in`, and `erosion_out` in `entityAssetParser` and wired them end-to-end. Fixed `PdxMeshWPO` blending (additive transparent, no depth write) and `MeshBasicMaterial` normal compilation (clamping unmasked displacement amplitude), and added UV scroll, ripple, and `bloom_factor` support for `PdxMeshAlphaAdditiveAnimateUV`. Forwarded and collected `attachData` particle events and animations, raised particle limits (`16` per entity, `32` per system, `64` active), stopped clamping system-scale storm entities to radius `26`, and estimated bounds for particle-only storm entities.
+
+### 配套包版本 / Companion Packages
+
+- **[维护] 独立发布修复版配套 npm 包（Release companion npm patch versions）**：
+  - 按依赖顺序发布 `cwtools-shared 0.9.5`、`cwtools-node 0.4.9` 与 `cwtools-mcp 0.6.10`（包含 `entityAssetParser` WPO/溶解字段与 `solarSystemParser` 环世界分段 `entity` 覆写解析）；扩展 `release/package.json` 与 `release/package-lock.json` 锁定 `cwtools-shared 0.9.5` 与 `cwtools-node 0.4.9`。
+  - English: [Maintenance] Released `cwtools-shared 0.9.5`, `cwtools-node 0.4.9`, and `cwtools-mcp 0.6.10` in dependency order; extension runtime dependencies now pin `cwtools-shared 0.9.5` and `cwtools-node 0.4.9`.
+
 ## [3.14.6] - 2026-12-29
 
 ### 3D 星系、粒子与着色器修复 / 3D Solar System, Particle & Shader Fixes

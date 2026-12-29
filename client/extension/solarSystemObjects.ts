@@ -227,6 +227,39 @@ export function resolveSolarEntityName(
     return undefined;
 }
 
+/** 原版巨构建造平台等实体在脚本中省略种族建筑风格前缀（如 `construction_platform_entity`），按文化前缀兜底解析 */
+const FALLBACK_GRAPHICAL_CULTURES = [
+    'mammalian_01',
+    'humanoid_01',
+    'avian_01',
+    'reptilian_01',
+    'arthropoid_01',
+    'fungoid_01',
+    'molluscoid_01',
+    'plantoid_01',
+    'lithoid_01',
+    'necroid_01',
+    'aquatic_01',
+];
+
+export function resolvePrefixedEntityName(
+    entityName: string | undefined,
+    graphicalCulture: string | undefined,
+    hasEntity: (candidate: string) => boolean,
+): string | undefined {
+    if (!entityName) return undefined;
+    if (hasEntity(entityName)) return entityName;
+    if (graphicalCulture) {
+        const prefixed = `${graphicalCulture}_${entityName}`;
+        if (hasEntity(prefixed)) return prefixed;
+    }
+    for (const culture of FALLBACK_GRAPHICAL_CULTURES) {
+        const candidate = `${culture}_${entityName}`;
+        if (hasEntity(candidate)) return candidate;
+    }
+    return undefined;
+}
+
 /** 扫描 searchRoots 下的巨构与环境物体定义（按根目录顺序，首次定义胜出，缓存有界） */
 export async function loadSolarSystemObjects(
     searchRoots: string[],

@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { parseAmbientObjectFile, parseMegastructureFile, resolveSolarEntityName } from '../../extension/solarSystemObjects';
+import { parseAmbientObjectFile, parseMegastructureFile, resolvePrefixedEntityName, resolveSolarEntityName } from '../../extension/solarSystemObjects';
 
 describe('solar system megastructure and ambient object definitions', () => {
     it('parses megastructure entity, construction_entity, offsets, @vars, plane/scale/rotation flags, and build_type', () => {
@@ -110,5 +110,19 @@ ambient_object = {
         expect(resolveSolarEntityName('neutron_star', 'pc_neutron_star', 'star', 'sc_neutron_star', has)).to.equal('neutron_star_entity');
         expect(resolveSolarEntityName(undefined, 'rl_unhabitable_planets', 'planet', 'sc_g', has)).to.equal(undefined);
         expect(resolveSolarEntityName(undefined, 'ideal_planet_class', 'planet', 'sc_g', has)).to.equal(undefined);
+    });
+
+    it('falls back to graphical culture prefixes for unprefixed construction entities', () => {
+        const available = new Set([
+            'mammalian_01_construction_platform_entity',
+            'avian_01_construction_platform_entity',
+            'custom_stage_entity',
+        ]);
+        const has = (name: string) => available.has(name);
+
+        expect(resolvePrefixedEntityName('custom_stage_entity', 'avian_01', has)).to.equal('custom_stage_entity');
+        expect(resolvePrefixedEntityName('construction_platform_entity', 'avian_01', has)).to.equal('avian_01_construction_platform_entity');
+        expect(resolvePrefixedEntityName('construction_platform_entity', undefined, has)).to.equal('mammalian_01_construction_platform_entity');
+        expect(resolvePrefixedEntityName('nonexistent_entity', 'avian_01', has)).to.equal(undefined);
     });
 });

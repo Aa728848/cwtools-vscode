@@ -4,6 +4,7 @@ import * as path from 'path';
 import { classifyShader, buildGeometry } from '../../webview/entityModelRuntime';
 import { ParticleSystemSim, TRAIL_HISTORY_POINTS } from '../../webview/particleSimulation';
 import { parseSolarSystemFile } from '../../extension/solarSystemParser';
+import { parseAssetFile } from '../../extension/entityAssetParser';
 
 function loadWorldgfxPresets() {
     const moduleLoader = require('module') as { _load: (id: string, parent: unknown, isMain: boolean) => unknown };
@@ -272,5 +273,86 @@ describe('3D shaders, bloom, particles, and solar parity extensions', () => {
 
         const particleRenderer = fs.readFileSync(path.join(root, 'client', 'webview', 'particleRenderer.ts'), 'utf8');
         expect(particleRenderer).to.include('if (blendCfg.blendSrc !== undefined) materialParams.blendSrc = blendCfg.blendSrc;');
+    });
+
+    it('解析宇宙风暴 WPO/erosion 参数、环世界分段实体覆写并支持子挂点粒子与核心包围球', () => {
+        const parsed = parseAssetFile(`
+entity = {
+    name = "Magnetic_entity_1"
+    pdxmesh = "Magnetic_Storm_mesh1"
+    erosion_in = 2
+    erosion_out = 3
+    game_data = {
+        shader_type = VFX
+        bloom_factor = 0.7
+        uv_animation_speed = 0.01
+        uv_animation_direction = { 1 0 }
+        wpo_animation_speed = 0.04
+        wpo_animation_direction = { 0.2 1.0 }
+        wpo_animation_scale = 1.5
+        wpo_animation_big_scale = 2.0
+        wpo_animation_offset_strength = 3.0
+    }
+}
+`, 'test_storm.asset');
+        expect(parsed.entities).to.have.length(1);
+        expect(parsed.entities[0]!.erosionIn).to.equal(2);
+        expect(parsed.entities[0]!.erosionOut).to.equal(3);
+        expect(parsed.entities[0]!.gameData).to.deep.equal({
+            shaderType: 'VFX',
+            bloomFactor: 0.7,
+            uvAnimationSpeed: 0.01,
+            uvAnimationDirection: [1, 0],
+            wpoAnimationSpeed: 0.04,
+            wpoAnimationDirection: [0.2, 1.0],
+            wpoAnimationScale: 1.5,
+            wpoAnimationBigScale: 2.0,
+            wpoAnimationOffsetStrength: 3.0,
+        });
+
+        const ringSystems = parseSolarSystemFile(`
+ring_override_test = {
+    class = sc_g
+    planet = { class = star orbit_distance = 0 }
+    change_orbit = 45
+    planet = {
+        class = pc_ringworld_tech
+        orbit_angle = 30
+        orbit_distance = 0
+        init_effect = {
+            set_planet_entity = { entity = "custom_ring_tech_entity" }
+        }
+    }
+    planet = {
+        class = pc_ringworld_seam
+        orbit_angle = 30
+        orbit_distance = 0
+    }
+}
+`, new Set(['pc_ringworld_tech', 'pc_ringworld_seam']));
+        const segs = ringSystems[0]!.bodies[1]!.ringGroup!.segments;
+        expect(segs[0]!.entity).to.equal('custom_ring_tech_entity');
+        expect(segs[1]!.entity).to.equal(undefined);
+
+        const runtimeSrc = fs.readFileSync(path.join(root, 'client/webview/entityModelRuntime.ts'), 'utf8');
+        expect(runtimeSrc).to.include('isWpo && !s.includes(\'alphablend\') && !isAlphaTest');
+        expect(runtimeSrc).to.include('uPdxAddUvDir');
+        expect(runtimeSrc).to.include('side: THREE.BackSide');
+        expect(runtimeSrc).to.include('uIsStarAtmo');
+
+        const planetFxSrc = fs.readFileSync(path.join(root, 'client/webview/pdxShaderInjections/planetEffects.ts'), 'utf8');
+        expect(planetFxSrc).to.include('PDX_WPO_BASIC');
+        expect(planetFxSrc).to.include('PDX_WPO_HAS_NORMAL_ATTR');
+        expect(planetFxSrc).to.not.match(/^\s*attribute vec3 normal;/m);
+
+        const panelSrc = fs.readFileSync(path.join(root, 'client/extension/solarSystemPanel.ts'), 'utf8');
+        expect(panelSrc).to.include('MAX_SINGLE_MESH_BYTES = 64 * 1024 * 1024');
+        expect(panelSrc).to.include('collectParticleEvents(base)');
+        expect(panelSrc).to.include('resolvePrefixedEntityName(');
+
+        const solar3DSrc = fs.readFileSync(path.join(root, 'client/webview/solarSystem3D.ts'), 'utf8');
+        expect(solar3DSrc).to.include('if (textures.shaderCategory === \'invisible\') continue;');
+        expect(solar3DSrc).to.include('computeCoreBoundingRadius(loadedGroup, true)');
+        expect(solar3DSrc).to.include('isSystemScaleStormEntity');
     });
 });

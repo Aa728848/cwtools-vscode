@@ -23,7 +23,10 @@ export interface WpoUniforms {
     direction: { value: THREE.Vector2 };
     speed: { value: number };
     scale: { value: number };
+    bigScale: { value: number };
     offsetStrength: { value: number };
+    uvDir: { value: THREE.Vector2 };
+    bloomFactor: { value: number };
     erosion: { value: THREE.Vector4 };
 }
 
@@ -174,6 +177,7 @@ uniform float uWpoTime;
 uniform vec2 uWpoDir;
 uniform float uWpoSpeed;
 uniform float uWpoScale;
+uniform float uWpoBigScale;
 uniform float uWpoStrength;
 uniform float uWpoIsHologram;
 
@@ -205,16 +209,43 @@ const WPO_VERTEX_BODY = /* glsl */ `
                 + wpoNoise(position.zx * 0.2 + 6.0 * scroll);
         transformed.y += uWpoStrength * (n - 1.5);
     } else {
-        float n1 = (wpoNoise(uv * uWpoScale + scroll) - 0.5) * 2.0;
-        float n2 = (wpoNoise(uv * (uWpoScale * 0.9) + scroll * 0.9) - 0.5) * 2.0;
-        transformed += normalize(objectNormal) * (uWpoStrength * n1 * n2);
+        // 对齐 VertexPdxMeshWPO（pdxmesh.shader:275-293）：双尺度噪声沿法线偏移
+        float n1 = (wpoNoise(uv * uWpoBigScale + scroll) - 0.5) * 2.0;
+        float n2 = (wpoNoise(uv * uWpoScale + scroll * 0.9) - 0.5) * 2.0;
+#ifdef PDX_WPO_BASIC
+    #if defined( USE_ENVMAP ) || defined( USE_SKINNING )
+        vec3 wn = length(objectNormal) > 1e-5 ? normalize(objectNormal) : vec3(0.0, 1.0, 0.0);
+    #elif defined( PDX_WPO_HAS_NORMAL_ATTR )
+        vec3 wn = length(normal) > 1e-5 ? normalize(normal) : vec3(0.0, 1.0, 0.0);
+    #else
+        vec3 wn = vec3(0.0, 1.0, 0.0);
+    #endif
+#else
+        vec3 wn = length(objectNormal) > 1e-5 ? normalize(objectNormal) : vec3(0.0, 1.0, 0.0);
+#endif
+        transformed += wn * (uWpoStrength * n1 * n2);
     }
 }
 `;
 
 const EROSION_FRAGMENT_PREAMBLE = /* glsl */ `
+uniform float uWpoFragTime;
+uniform vec2 uWpoUvDir;
+uniform float uWpoBloomFactor;
+uniform float uWpoAnimateUv;
 uniform vec4 uPdxErosion;
 uniform float uPdxAlphaTestThreshold;
+`;
+
+const EROSION_FRAGMENT_MAP_PATCH = /* glsl */ `
+#ifdef USE_MAP
+    vec2 pdxWpoUv = uWpoAnimateUv > 0.5 ? vMapUv + uWpoUvDir * uWpoFragTime : vMapUv;
+    vec4 sampledDiffuseColor = texture2D( map, pdxWpoUv );
+    if (uWpoAnimateUv > 0.5) {
+        sampledDiffuseColor.a = texture2D( map, vMapUv ).a;
+    }
+    diffuseColor *= sampledDiffuseColor;
+#endif
 `;
 
 const EROSION_FRAGMENT_PATCH = /* glsl */ `
@@ -222,44 +253,93 @@ const EROSION_FRAGMENT_PATCH = /* glsl */ `
 {
     // 对齐 pdxmesh.shader:1083-1086：DISSOLVE_USE_EROSION = Erosion[0] * (1.0 - Erosion[2])
     float dissolveFactor = clamp(uPdxErosion.x * (1.0 - uPdxErosion.z), 0.0, 1.0);
-    gl_FragColor *= dissolveFactor;
+    gl_FragColor.rgb = clamp(gl_FragColor.rgb * uWpoBloomFactor * dissolveFactor, vec3(0.0), vec3(2.5));
+    gl_FragColor.a = clamp(gl_FragColor.a * dissolveFactor, 0.0, 1.0);
     if (uPdxAlphaTestThreshold > 0.0 && gl_FragColor.a < uPdxAlphaTestThreshold) discard;
 }
 `;
 
 export function installWpoOrErosionMaterial(
     mat: THREE.Material,
-    options: { isHologram?: boolean; isWpo?: boolean; alphaTest?: number; uvDir?: [number, number]; speed?: number } = {},
+    options: {
+        isHologram?: boolean;
+        isWpo?: boolean;
+        animateUv?: boolean;
+        hasNormalAttr?: boolean;
+        alphaTest?: number;
+        uvDir?: [number, number];
+        /** 兼容旧调用方参数名 */
+        speed?: number;
+        uvSpeed?: number;
+        wpoDir?: [number, number];
+        wpoSpeed?: number;
+        wpoScale?: number;
+        wpoBigScale?: number;
+        wpoOffsetStrength?: number;
+        bloomFactor?: number;
+    } = {},
 ): WpoUniforms {
+    const safeFinite = (v: number | undefined, fallback: number) =>
+        typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+    const uvSpeed = safeFinite(options.uvSpeed ?? options.speed, 0.0);
+    const uvDx = safeFinite(options.uvDir?.[0], 0);
+    const uvDy = safeFinite(options.uvDir?.[1], 0);
+    const wpoSpeed = safeFinite(options.wpoSpeed ?? options.speed, 0.04);
+    const wpoScale = Math.max(0.1, safeFinite(options.wpoScale, 3.0));
+    const wpoBigScale = Math.max(0.1, safeFinite(options.wpoBigScale, wpoScale));
+    const defaultStrength = options.isHologram ? 0.08 : 0.12;
+    // 当前未绑定 WPOMask.x 遮罩贴图，温和钳制顶点偏移振幅避免原版 offset_strength=3 在网格边界产生硬切棱角
+    const offsetStrength = Math.min(0.6, Math.max(0.0, safeFinite(options.wpoOffsetStrength, defaultStrength)));
+    const bloom = Math.min(2.0, Math.max(0.0, safeFinite(options.bloomFactor, 1.0)));
+
     const uniforms: WpoUniforms = {
         time: { value: 0.0 },
-        direction: { value: new THREE.Vector2(options.uvDir?.[0] ?? 1, options.uvDir?.[1] ?? 0) },
-        speed: { value: options.speed ?? 0.25 },
-        scale: { value: 3.0 },
-        offsetStrength: { value: options.isHologram ? 0.08 : 0.12 },
+        direction: { value: new THREE.Vector2(safeFinite(options.wpoDir?.[0] ?? options.uvDir?.[0], 1), safeFinite(options.wpoDir?.[1] ?? options.uvDir?.[1], 0)) },
+        speed: { value: wpoSpeed },
+        scale: { value: wpoScale },
+        bigScale: { value: wpoBigScale },
+        offsetStrength: { value: offsetStrength },
+        uvDir: { value: new THREE.Vector2(uvDx * uvSpeed, uvDy * uvSpeed) },
+        bloomFactor: { value: bloom },
         erosion: { value: new THREE.Vector4(1.0, 0.0, 0.0, 0.0) },
     };
 
+    const isBasicMat = mat instanceof THREE.MeshBasicMaterial;
+    const hasNormalAttr = options.hasNormalAttr !== false;
+    const shouldAnimate = Boolean(options.isWpo || options.isHologram || options.animateUv);
     mat.onBeforeCompile = (shader) => {
         shader.uniforms.uWpoTime = uniforms.time;
+        shader.uniforms.uWpoFragTime = uniforms.time;
         shader.uniforms.uWpoDir = uniforms.direction;
         shader.uniforms.uWpoSpeed = uniforms.speed;
         shader.uniforms.uWpoScale = uniforms.scale;
+        shader.uniforms.uWpoBigScale = uniforms.bigScale;
         shader.uniforms.uWpoStrength = uniforms.offsetStrength;
         shader.uniforms.uWpoIsHologram = { value: options.isHologram ? 1 : 0 };
+        shader.uniforms.uWpoUvDir = uniforms.uvDir;
+        shader.uniforms.uWpoBloomFactor = uniforms.bloomFactor;
+        shader.uniforms.uWpoAnimateUv = { value: options.animateUv ? 1 : 0 };
         shader.uniforms.uPdxErosion = uniforms.erosion;
         shader.uniforms.uPdxAlphaTestThreshold = { value: options.alphaTest ?? 0.0 };
 
         if (options.isWpo || options.isHologram) {
-            shader.vertexShader = WPO_VERTEX_PREAMBLE + shader.vertexShader;
+            const defines = [
+                isBasicMat ? '#define PDX_WPO_BASIC 1' : '',
+                hasNormalAttr ? '#define PDX_WPO_HAS_NORMAL_ATTR 1' : '',
+            ].filter(Boolean).join('\n');
+            // Three.js WebGLProgram 已默认声明 `attribute vec3 normal;`，此处仅按宏切换至 normal，避免 redefinition 或未声明 objectNormal
+            shader.vertexShader = `${defines}\n${WPO_VERTEX_PREAMBLE}${shader.vertexShader}`;
             shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', WPO_VERTEX_BODY);
         }
         shader.fragmentShader = EROSION_FRAGMENT_PREAMBLE + shader.fragmentShader;
+        if (options.animateUv) {
+            shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', EROSION_FRAGMENT_MAP_PATCH);
+        }
         shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', EROSION_FRAGMENT_PATCH);
     };
 
-    mat.customProgramCacheKey = () => `pdx-wpo-erosion-v1-${options.isWpo ? 1 : 0}${options.isHologram ? 1 : 0}-${options.alphaTest ?? 0}`;
-    if (options.isWpo || options.isHologram) {
+    mat.customProgramCacheKey = () => `pdx-wpo-erosion-v3-${isBasicMat ? 1 : 0}${hasNormalAttr ? 1 : 0}${options.isWpo ? 1 : 0}${options.isHologram ? 1 : 0}${options.animateUv ? 1 : 0}-${options.alphaTest ?? 0}`;
+    if (shouldAnimate) {
         const animatable = { time: uniforms.time };
         mat.userData.pdxAnimatable = animatable;
         registerAnimatables(animatable);

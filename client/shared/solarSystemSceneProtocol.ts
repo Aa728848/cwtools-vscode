@@ -25,6 +25,19 @@ export interface SolarResolvedMeshSetting {
     shader?: string;
 }
 
+export interface SolarEntityGameData {
+    shaderType?: string;
+    bloomFactor?: number;
+    uvAnimationSpeed?: number;
+    uvAnimationDirection?: [number, number];
+    dissolveOnDeath?: number;
+    wpoAnimationSpeed?: number;
+    wpoAnimationDirection?: [number, number];
+    wpoAnimationScale?: number;
+    wpoAnimationBigScale?: number;
+    wpoAnimationOffsetStrength?: number;
+}
+
 export interface SolarEntityAttachData {
     locatorName: string;
     entityName: string;
@@ -33,6 +46,8 @@ export interface SolarEntityAttachData {
     textureMap: Record<string, string>;
     scale?: number;
     meshScale?: number;
+    erosionIn?: number;
+    erosionOut?: number;
     locators: Array<{
         name: string;
         position?: [number, number, number];
@@ -40,12 +55,10 @@ export interface SolarEntityAttachData {
         scale?: number;
     }>;
     attachData?: SolarEntityAttachData[];
-    gameData?: {
-        bloomFactor?: number;
-        uvAnimationSpeed?: number;
-        uvAnimationDirection?: [number, number];
-        dissolveOnDeath?: number;
-    } | null;
+    gameData?: SolarEntityGameData | null;
+    defaultState?: string;
+    animations?: SolarEntityAnimationPayload[];
+    particleEvents?: SolarEntityParticleEvent[];
 }
 
 export interface SolarEntityAssetPayload {
@@ -54,6 +67,8 @@ export interface SolarEntityAssetPayload {
     meshBase64?: string;
     scale?: number;
     meshScale?: number;
+    erosionIn?: number;
+    erosionOut?: number;
     resolvedMeshSettings: SolarResolvedMeshSetting[];
     textureMap: Record<string, string>;
     locators: Array<{
@@ -63,12 +78,7 @@ export interface SolarEntityAssetPayload {
         scale?: number;
     }>;
     attachData?: SolarEntityAttachData[];
-    gameData?: {
-        bloomFactor?: number;
-        uvAnimationSpeed?: number;
-        uvAnimationDirection?: [number, number];
-        dissolveOnDeath?: number;
-    } | null;
+    gameData?: SolarEntityGameData | null;
     defaultState?: string;
     animations?: SolarEntityAnimationPayload[];
     particleEvents?: SolarEntityParticleEvent[];

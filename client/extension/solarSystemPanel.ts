@@ -30,6 +30,7 @@ import { loadEnvironmentPresets } from './worldgfxPresets';
 import {
     clearSolarSystemObjectsCache,
     loadSolarSystemObjects,
+    resolvePrefixedEntityName,
     resolveSolarEntityName,
     type SolarSystemObjectIndex,
 } from './solarSystemObjects';
@@ -182,10 +183,13 @@ export class SolarSystemPanel {
     private _textureCache: Map<string, string> = new Map();
     private _textureCacheSize = 0;
     private static readonly MAX_CACHE_BYTES = 50 * 1024 * 1024;
-    private static readonly MAX_SINGLE_MESH_BYTES = 16 * 1024 * 1024;
-    private static readonly MAX_SYSTEM_MESH_BYTES = 48 * 1024 * 1024;
+    // 放宽单模型/星系体积上限以容纳星系抑制器（~43MB）、巨型星基（~33MB）与太阳风暴（~34MB）等大型资产
+    private static readonly MAX_SINGLE_MESH_BYTES = 64 * 1024 * 1024;
+    private static readonly MAX_SYSTEM_MESH_BYTES = 128 * 1024 * 1024;
     private static readonly MAX_MODEL_ATTACH_DEPTH = 4;
     private static readonly MAX_MODEL_TEXTURES = 2000;
+    private static readonly MAX_ENTITY_PARTICLES = 16;
+    private static readonly MAX_SYSTEM_PARTICLES = 32;
     private _entityGraphCache: EntityGraph | null = null;
     private _meshBase64Cache: Map<string, string | null> = new Map();
     private _lastSystems: SolarSystem[] = [];
@@ -942,11 +946,13 @@ export class SolarSystemPanel {
             const stat = await fs.promises.stat(meshFilePath);
             if (stat.size > SolarSystemPanel.MAX_SINGLE_MESH_BYTES) {
                 budget.truncated = true;
+                SolarSystemPanel._getLog().appendLine(`SKIP mesh (single cap): ${meshFilePath} (${stat.size} bytes)`);
                 this._meshBase64Cache.set(meshFilePath, null);
                 return undefined;
             }
             if (budget.usedBytes + stat.size > SolarSystemPanel.MAX_SYSTEM_MESH_BYTES) {
                 budget.truncated = true;
+                SolarSystemPanel._getLog().appendLine(`SKIP mesh (system cap): ${meshFilePath} (${stat.size} bytes, used=${budget.usedBytes})`);
                 return undefined;
             }
             const buf = await fs.promises.readFile(meshFilePath);
@@ -958,6 +964,17 @@ export class SolarSystemPanel {
             this._meshBase64Cache.set(meshFilePath, null);
             return undefined;
         }
+    }
+
+    /** 精确查找失败时回退到大小写不敏感匹配，兼容脚本与 .asset 大小写不一致的实体引用 */
+    private _findEntityInGraph(graph: EntityGraph, name: string): EntityDefinition | undefined {
+        const direct = graph.entities.get(name);
+        if (direct) return direct;
+        const lower = name.toLowerCase();
+        for (const [k, v] of graph.entities) {
+            if (k.toLowerCase() === lower) return v;
+        }
+        return undefined;
     }
 
     private async _serializeEntity(
@@ -1019,7 +1036,7 @@ export class SolarSystemPanel {
             const nextVisited = new Set(visited);
             nextVisited.add(entity.name);
             for (const attach of entity.attaches) {
-                const child = graph.entities.get(attach.entityName);
+                const child = this._findEntityInGraph(graph, attach.entityName);
                 if (!child || nextVisited.has(child.name)) continue;
                 const serialized = await this._serializeEntity(child, graph, sharedTextureMap, budget, depth + 1, nextVisited, true);
                 attachData.push({
@@ -1030,9 +1047,14 @@ export class SolarSystemPanel {
                     textureMap: serialized.textureMap,
                     scale: serialized.scale,
                     meshScale: serialized.meshScale,
+                    erosionIn: serialized.erosionIn,
+                    erosionOut: serialized.erosionOut,
                     locators: serialized.locators,
                     attachData: serialized.attachData,
                     gameData: serialized.gameData,
+                    defaultState: serialized.defaultState,
+                    animations: serialized.animations,
+                    particleEvents: serialized.particleEvents,
                 });
             }
         }
@@ -1085,7 +1107,7 @@ export class SolarSystemPanel {
                 || st.name.toLowerCase() === 'idle';
             if (isDefaultOrIdle && st.particleEvents) {
                 for (const ev of st.particleEvents) {
-                    if (ev.particle && particleEvents.length < 6) {
+                    if (ev.particle && particleEvents.length < SolarSystemPanel.MAX_ENTITY_PARTICLES) {
                         particleEvents.push({
                             locator: ev.node,
                             particle: ev.particle,
@@ -1102,6 +1124,8 @@ export class SolarSystemPanel {
             meshBase64,
             scale: entity.scale,
             meshScale,
+            erosionIn: entity.erosionIn,
+            erosionOut: entity.erosionOut,
             resolvedMeshSettings,
             textureMap,
             locators: entity.locators.map(l => ({
@@ -1112,10 +1136,16 @@ export class SolarSystemPanel {
             })),
             attachData: attachData.length > 0 ? attachData : undefined,
             gameData: entity.gameData ? {
+                shaderType: entity.gameData.shaderType,
                 bloomFactor: entity.gameData.bloomFactor,
                 uvAnimationSpeed: entity.gameData.uvAnimationSpeed,
                 uvAnimationDirection: entity.gameData.uvAnimationDirection,
                 dissolveOnDeath: entity.gameData.dissolveOnDeath,
+                wpoAnimationSpeed: entity.gameData.wpoAnimationSpeed,
+                wpoAnimationDirection: entity.gameData.wpoAnimationDirection,
+                wpoAnimationScale: entity.gameData.wpoAnimationScale,
+                wpoAnimationBigScale: entity.gameData.wpoAnimationBigScale,
+                wpoAnimationOffsetStrength: entity.gameData.wpoAnimationOffsetStrength,
             } : null,
             defaultState: entity.defaultState,
             animations: animations.length > 0 ? animations : undefined,
@@ -1153,16 +1183,16 @@ export class SolarSystemPanel {
                         needed.add(resolved);
                         if (pcInfo && !entityToPlanetClass.has(resolved)) entityToPlanetClass.set(resolved, pcInfo);
                     }
-                    // 收集环世界分组中每一段的真实 3D 模型（如 ringworld_habitable_entity_01_entity）
+                    // 收集环世界分组中每一段的真实 3D 模型（优先使用 set_planet_entity 覆写）
                     if (body.ringGroup) {
                         for (const seg of body.ringGroup.segments) {
                             const segPc = seg.planetClass ? planetByKey.get(seg.planetClass) : undefined;
                             const segResolved = resolveSolarEntityName(
-                                segPc?.entity,
+                                seg.entity || segPc?.entity,
                                 seg.planetClass,
                                 'planet',
                                 sys.starClass,
-                                candidate => graph.entities.has(candidate),
+                                candidate => Boolean(this._findEntityInGraph(graph, candidate)),
                             );
                             if (segResolved) {
                                 needed.add(segResolved);
@@ -1177,9 +1207,16 @@ export class SolarSystemPanel {
             collectBodyEntities(sys.bodies);
             for (const mega of sys.megastructures) {
                 const def = objectIndex.megastructures.get(mega.type);
-                // 同时收集完成态与建造态实体，支持 3D 视图即时切换巨构阶段
+                // 同时收集完成态与建造态实体（无文化前缀的建造平台如 construction_platform_entity 自动按文化前缀兜底）
                 if (def?.entity) needed.add(def.entity);
-                if (def?.constructionEntity) needed.add(def.constructionEntity);
+                if (def?.constructionEntity) {
+                    const resolvedConstruction = resolvePrefixedEntityName(
+                        def.constructionEntity,
+                        mega.graphicalCulture,
+                        candidate => Boolean(this._findEntityInGraph(graph, candidate)),
+                    );
+                    needed.add(resolvedConstruction ?? def.constructionEntity);
+                }
             }
             for (const amb of sys.ambientObjects) {
                 const def = objectIndex.ambientObjects.get(amb.type);
@@ -1199,20 +1236,31 @@ export class SolarSystemPanel {
             const missingEntities: string[] = [];
             const budget = { usedBytes: 0, truncated: false };
             const neededParticles = new Set<string>();
+            // 递归收集根实体及所有 attach 子挂点中的默认状态粒子（如星门传送门挂点特效）
+            const collectParticleEvents = (node: { particleEvents?: SolarEntityParticleEvent[]; attachData?: SolarEntityAttachData[] }) => {
+                if (node.particleEvents) {
+                    for (const pe of node.particleEvents) {
+                        if (neededParticles.size < SolarSystemPanel.MAX_SYSTEM_PARTICLES) {
+                            neededParticles.add(pe.particle);
+                        }
+                    }
+                }
+                if (node.attachData) {
+                    for (const child of node.attachData) {
+                        collectParticleEvents(child);
+                    }
+                }
+            };
 
             for (const entityName of needed) {
                 if (requestId !== this._activeAssetRequestId || this._scanAbortController.signal.aborted) return;
-                const entity = graph.entities.get(entityName);
+                const entity = this._findEntityInGraph(graph, entityName);
                 if (!entity) {
                     missingEntities.push(entityName);
                     continue;
                 }
                 const base = await this._serializeEntity(entity, graph, sharedTextureMap, budget, 0, new Set());
-                if (base.particleEvents) {
-                    for (const pe of base.particleEvents) {
-                        if (neededParticles.size < 10) neededParticles.add(pe.particle);
-                    }
-                }
+                collectParticleEvents(base);
                 const pc = entityToPlanetClass.get(entityName);
                 assets[entityName] = {
                     ...base,

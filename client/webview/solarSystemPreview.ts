@@ -93,6 +93,7 @@ interface RingSegment {
     endLine: number;
     planetClass: string;
     name?: string;
+    entity?: string;
     startAngle: number;
     endAngle: number;
     color: string;

@@ -14,7 +14,7 @@ import { installStarMaterial } from './pdxShaderInjections/star';
 import { installGravitySnareMaterial } from './pdxShaderInjections/gravitySnare';
 import { installShipMaterial, type ShipFxFlags } from './pdxShaderInjections/shipEffects';
 import { installPlanetMaterial, installWpoOrErosionMaterial, type PlanetShaderVariant } from './pdxShaderInjections/planetEffects';
-import { unregisterAnimatables, type ShaderAnimatable } from './shaderAnimation';
+import { registerAnimatables, unregisterAnimatables, type ShaderAnimatable } from './shaderAnimation';
 
 interface StarSurfacePreset {
     lavaBrightColor?: [number, number, number] | null;
@@ -45,10 +45,16 @@ export interface ResolvedMeshSetting {
 }
 
 interface EntityGameData {
+    shaderType?: string;
     bloomFactor?: number;
     uvAnimationSpeed?: number;
     uvAnimationDirection?: [number, number];
     dissolveOnDeath?: number;
+    wpoAnimationSpeed?: number;
+    wpoAnimationDirection?: [number, number];
+    wpoAnimationScale?: number;
+    wpoAnimationBigScale?: number;
+    wpoAnimationOffsetStrength?: number;
 }
 
 interface EntityMaterialData {
@@ -593,10 +599,16 @@ export interface ResolvedTextures {
     shader: string;
     shaderCategory: ShaderCategory;
     definedCount: number;
+    shaderType?: string;
     uvAnimationSpeed?: number;
     uvAnimationDirection?: [number, number];
     bloomFactor?: number;
     dissolveOnDeath?: number;
+    wpoAnimationSpeed?: number;
+    wpoAnimationDirection?: [number, number];
+    wpoAnimationScale?: number;
+    wpoAnimationBigScale?: number;
+    wpoAnimationOffsetStrength?: number;
 }
 
 /**
@@ -642,10 +654,16 @@ export function resolveSubmeshTextures(
         shader,
         shaderCategory,
         definedCount,
+        shaderType: entity.gameData?.shaderType,
         uvAnimationSpeed: entity.gameData?.uvAnimationSpeed,
         uvAnimationDirection: entity.gameData?.uvAnimationDirection,
         bloomFactor: entity.gameData?.bloomFactor,
         dissolveOnDeath: entity.gameData?.dissolveOnDeath,
+        wpoAnimationSpeed: entity.gameData?.wpoAnimationSpeed,
+        wpoAnimationDirection: entity.gameData?.wpoAnimationDirection,
+        wpoAnimationScale: entity.gameData?.wpoAnimationScale,
+        wpoAnimationBigScale: entity.gameData?.wpoAnimationBigScale,
+        wpoAnimationOffsetStrength: entity.gameData?.wpoAnimationOffsetStrength,
     };
 
     if (debug) console.log(`[Material] Submesh ${submeshIndex} "${submeshName}" shader="${shader}" cat=${shaderCategory} defined=${definedCount} ms=${ms ? `found(${ms.name})` : 'none'} resolved=(${result.diffuse ? '✓' : '✗'}, ${result.normal ? '✓' : '✗'}, ${result.specular ? '✓' : '✗'})`);
@@ -705,8 +723,16 @@ async function upgradeAdditiveOrAlphaMaterial(
         return;
     }
     map.colorSpace = THREE.SRGBColorSpace;
+    const s = textures.shader.toLowerCase();
     const isAdditive = textures.shaderCategory === 'additive';
-    const isSimple = textures.shader.toLowerCase() === 'pdxmeshsimple';
+    const isSimple = s === 'pdxmeshsimple';
+    const isAnimateUv = s.includes('animateuv');
+    const isRippleUv = s.includes('rippleuv');
+    const animateAlpha = s.includes('animateuvalpha');
+    const bloom = typeof textures.bloomFactor === 'number' && Number.isFinite(textures.bloomFactor)
+        ? Math.max(0, Math.min(textures.bloomFactor, 2.0))
+        : 1.0;
+
     const material = new THREE.MeshBasicMaterial({
         map,
         transparent: !isSimple || isAdditive,
@@ -714,6 +740,62 @@ async function upgradeAdditiveOrAlphaMaterial(
         blending: isAdditive ? THREE.AdditiveBlending : THREE.NormalBlending,
         side: THREE.DoubleSide,
     });
+
+    // 对齐 pdxmesh.shader:1009-1070：支持 PdxMeshAlphaAdditiveAnimateUV 等着色器的 UV 滚动、水波纹与 bloom_factor
+    if (isAnimateUv || bloom !== 1.0) {
+        const uvSpeed = typeof textures.uvAnimationSpeed === 'number' && Number.isFinite(textures.uvAnimationSpeed)
+            ? textures.uvAnimationSpeed
+            : 0;
+        const uvDirX = textures.uvAnimationDirection?.[0] ?? 0;
+        const uvDirY = textures.uvAnimationDirection?.[1] ?? (s.includes('animateuvup') ? 1 : 0);
+        const uniforms = {
+            time: { value: 0.0 },
+            uvDir: { value: new THREE.Vector2(uvDirX * uvSpeed, uvDirY * uvSpeed) },
+            bloomFactor: { value: bloom },
+            isRipple: { value: isRippleUv ? 1.0 : 0.0 },
+            animateAlpha: { value: animateAlpha ? 1.0 : 0.0 },
+        };
+        material.onBeforeCompile = (shader) => {
+            shader.uniforms.uPdxAddTime = uniforms.time;
+            shader.uniforms.uPdxAddUvDir = uniforms.uvDir;
+            shader.uniforms.uPdxAddBloom = uniforms.bloomFactor;
+            shader.uniforms.uPdxAddRipple = uniforms.isRipple;
+            shader.uniforms.uPdxAddAnimAlpha = uniforms.animateAlpha;
+            shader.fragmentShader = `
+uniform float uPdxAddTime;
+uniform vec2 uPdxAddUvDir;
+uniform float uPdxAddBloom;
+uniform float uPdxAddRipple;
+uniform float uPdxAddAnimAlpha;
+` + shader.fragmentShader;
+            shader.fragmentShader = shader.fragmentShader.replace(
+                '#include <map_fragment>',
+                `#ifdef USE_MAP
+    vec2 pdxBaseUv = vMapUv;
+    vec2 pdxAnimUv = pdxBaseUv;
+    if (uPdxAddRipple > 0.5) {
+        vec2 rp = -1.0 + 2.0 * pdxBaseUv;
+        float rlen = max(length(rp), 1e-4);
+        pdxAnimUv = pdxBaseUv + (rp / rlen) * cos(rlen * 4.0 - uPdxAddTime * 8.0) * 0.03;
+    } else {
+        pdxAnimUv = pdxBaseUv + uPdxAddUvDir * uPdxAddTime;
+    }
+    vec4 sampledDiffuseColor = texture2D( map, pdxAnimUv );
+    if (uPdxAddAnimAlpha < 0.5) {
+        sampledDiffuseColor.a = texture2D( map, pdxBaseUv ).a;
+    }
+    sampledDiffuseColor.rgb = clamp(sampledDiffuseColor.rgb * uPdxAddBloom, vec3(0.0), vec3(2.5));
+    diffuseColor *= sampledDiffuseColor;
+#endif`,
+            );
+        };
+        material.customProgramCacheKey = () => `pdx-add-uv-v1-${isRippleUv ? 1 : 0}-${animateAlpha ? 1 : 0}`;
+        if (isAnimateUv) {
+            const animatable = { time: uniforms.time };
+            material.userData.pdxAnimatable = animatable;
+            registerAnimatables(animatable);
+        }
+    }
     await installFamilyMaterial(mesh, material, options, [map]);
 }
 
@@ -1053,17 +1135,20 @@ async function upgradePlanetFxMaterial(
         : s.includes('asteroid') ? 'asteroid'
         : s.includes('terra') ? 'terra'
         : 'planet';
-    const mat = new THREE.MeshStandardMaterial({
-        map: diffTex ?? undefined,
-        normalMap: normTex ?? undefined,
-        roughnessMap: specTex ?? undefined,
-        metalnessMap: specTex ?? undefined,
+    const matParams: THREE.MeshStandardMaterialParameters = {
         color: diffTex ? 0xffffff : 0x888888,
         metalness: specTex ? 1.0 : 0.08,
         roughness: specTex ? 1.0 : 0.78,
         envMapIntensity: options.getEnvMapIntensity(),
         side: variant === 'clouds' ? THREE.FrontSide : THREE.DoubleSide,
-    });
+    };
+    if (diffTex) matParams.map = diffTex;
+    if (normTex) matParams.normalMap = normTex;
+    if (specTex) {
+        matParams.roughnessMap = specTex;
+        matParams.metalnessMap = specTex;
+    }
+    const mat = new THREE.MeshStandardMaterial(matParams);
     const atmo = options.atmosphere?.();
     const uniforms = installPlanetMaterial(mat, variant, {
         atmosphereColor: atmo?.color,
@@ -1092,19 +1177,21 @@ async function upgradeWpoOrErosionMaterial(
     const s = textures.shader.toLowerCase();
     const isHologram = s.includes('hologram');
     const isWpo = s.includes('wpo');
-    const isAdditive = s.includes('additive') || isHologram;
     const isAlphaTest = s.includes('alphatest');
     const isAlphaBlend = s.includes('alphablend') || s.includes('erosion');
-    const mat = isAdditive
+    // 对齐 gfx/FX/pdxmesh.shader:1768-1806：PdxMeshWPO（不含 AlphaBlend）原版绑定 BlendStateAdditiveBlend + DepthStencilNoZWrite
+    const isAdditive = s.includes('additive') || isHologram || (isWpo && !s.includes('alphablend') && !isAlphaTest);
+    const animateUv = isWpo || s.includes('animateuv');
+    const mat = (isAdditive || (isWpo && !isAlphaTest))
         ? new THREE.MeshBasicMaterial({
-            map: diffTex ?? undefined,
+            ...(diffTex ? { map: diffTex } : {}),
             transparent: true,
             depthWrite: false,
-            blending: THREE.AdditiveBlending,
+            blending: isAdditive ? THREE.AdditiveBlending : THREE.NormalBlending,
             side: THREE.DoubleSide,
         })
         : new THREE.MeshStandardMaterial({
-            map: diffTex ?? undefined,
+            ...(diffTex ? { map: diffTex } : {}),
             color: diffTex ? 0xffffff : 0x888888,
             transparent: isAlphaBlend && !isAlphaTest,
             depthWrite: !isAlphaBlend || isAlphaTest,
@@ -1113,9 +1200,17 @@ async function upgradeWpoOrErosionMaterial(
     const uniforms = installWpoOrErosionMaterial(mat, {
         isHologram,
         isWpo,
+        animateUv,
+        hasNormalAttr: Boolean(mesh.geometry?.getAttribute('normal')),
         alphaTest: isAlphaTest ? 0.5 : 0.0,
         uvDir: textures.uvAnimationDirection,
-        speed: textures.uvAnimationSpeed,
+        uvSpeed: textures.uvAnimationSpeed,
+        wpoDir: textures.wpoAnimationDirection,
+        wpoSpeed: textures.wpoAnimationSpeed,
+        wpoScale: textures.wpoAnimationScale,
+        wpoBigScale: textures.wpoAnimationBigScale,
+        wpoOffsetStrength: textures.wpoAnimationOffsetStrength,
+        bloomFactor: textures.bloomFactor,
     });
     mat.userData.pdxWpoErosion = uniforms;
     await installFamilyMaterial(mesh, mat, options, [diffTex]);
@@ -1184,19 +1279,62 @@ async function upgradeStarMaterial(
 
 async function upgradeAtmosphereMaterial(
     mesh: THREE.Mesh,
-    _textures: ResolvedTextures,
+    textures: ResolvedTextures,
     options: MaterialUpgradeOptions,
 ): Promise<void> {
     const atmosphere = options.atmosphere?.();
-    const raw = atmosphere?.color ?? [0.35, 0.55, 0.9];
+    const isStarAtmo = textures.shader.toLowerCase().includes('atmospherestar');
+    const raw = atmosphere?.color ?? (isStarAtmo ? [1.0, 0.72, 0.35] : [0.35, 0.55, 0.9]);
     const safeC = (v: number | undefined, fb: number) => typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(2, v)) : fb;
-    const rawIntensity = typeof atmosphere?.intensity === 'number' && Number.isFinite(atmosphere.intensity) ? atmosphere.intensity : 1;
-    const material = new THREE.MeshBasicMaterial({
-        color: new THREE.Color().setRGB(safeC(raw[0], 0.35), safeC(raw[1], 0.55), safeC(raw[2], 0.9), THREE.SRGBColorSpace),
+    const rawIntensity = typeof atmosphere?.intensity === 'number' && Number.isFinite(atmosphere.intensity)
+        ? atmosphere.intensity
+        : (isStarAtmo ? 0.85 : 0.65);
+    const color = new THREE.Color().setRGB(safeC(raw[0], 0.35), safeC(raw[1], 0.55), safeC(raw[2], 0.9), THREE.SRGBColorSpace);
+    // 严格对齐 gfx/FX/pdxmesh.shader:921-998 / 2742-2775：
+    // 大气外罩必须渲染背面（BackSide）+ 加色混合 + 不写深度，并按 N·(-V) 幂次衰减，避免变成硬边实心圆盘。
+    const material = new THREE.ShaderMaterial({
+        uniforms: {
+            uAtmoColor: { value: color },
+            uAtmoIntensity: { value: Math.max(0, Math.min(1.5, rawIntensity)) },
+            uIsStarAtmo: { value: isStarAtmo ? 1.0 : 0.0 },
+        },
+        vertexShader: `
+varying vec3 vAtmoWorldPos;
+varying vec3 vAtmoWorldNormal;
+void main() {
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vAtmoWorldPos = wp.xyz;
+    vec3 wn = mat3(modelMatrix) * normal;
+    vAtmoWorldNormal = length(wn) > 1e-5 ? normalize(wn) : vec3(0.0, 1.0, 0.0);
+    gl_Position = projectionMatrix * viewMatrix * wp;
+}`,
+        fragmentShader: `
+uniform vec3 uAtmoColor;
+uniform float uAtmoIntensity;
+uniform float uIsStarAtmo;
+varying vec3 vAtmoWorldPos;
+varying vec3 vAtmoWorldNormal;
+void main() {
+    vec3 n = length(vAtmoWorldNormal) > 1e-5 ? normalize(vAtmoWorldNormal) : vec3(0.0, 1.0, 0.0);
+    vec3 toCam = cameraPosition - vAtmoWorldPos;
+    vec3 v = length(toCam) > 1e-5 ? normalize(toCam) : vec3(0.0, 0.0, 1.0);
+    float ndotl = clamp(dot(n, -v), 0.0, 1.0);
+    float glow;
+    float alpha;
+    if (uIsStarAtmo > 0.5) {
+        glow = pow(max(ndotl, 1e-6), 3.0) * uAtmoIntensity;
+        alpha = pow(max(ndotl, 1e-6), 4.0) * uAtmoIntensity;
+    } else {
+        float t = clamp(ndotl * 1.2, 0.0, 1.0);
+        glow = pow(max(t, 1e-6), 4.0) * uAtmoIntensity * 0.65;
+        alpha = pow(max(t, 1e-6), 4.0) * uAtmoIntensity * 0.75;
+    }
+    vec3 col = clamp(uAtmoColor * glow, vec3(0.0), vec3(1.8));
+    gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+}`,
         transparent: true,
-        opacity: Math.max(0, Math.min(1, rawIntensity)),
         depthWrite: false,
-        side: THREE.DoubleSide,
+        side: THREE.BackSide,
         blending: THREE.AdditiveBlending,
     });
     if (mesh.material instanceof THREE.Material) disposeEntityMaterial(mesh.material);

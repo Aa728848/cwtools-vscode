@@ -778,23 +778,49 @@ export class SolarSystem3DView {
         return undefined;
     }
 
-    /** 仅按可见核心网格计算包围球（排除 Collision/shadow 与可选的 atmosphere 外罩，防止恒星/行星缩放失真） */
+    /**
+     * 仅按可见核心网格计算真实包围球半径（排除 Collision/shadow 与可选的 atmosphere 外罩）。
+     * 直接基于变换后的可见顶点求到包围盒中心的最大欧氏距离，避免 `Box3.getBoundingSphere()`
+     * 将球体按立方体对角线虚大 √3 倍（导致行星缩放缩水 42%、标签悬空）。
+     */
     private computeCoreBoundingRadius(root: THREE.Object3D, excludeAtmosphere: boolean): number {
         root.updateMatrixWorld(true);
+        // 使用 root 父级空间（无父级时直接用世界空间），确保包含 root.scale 自身缩放
+        const invFrame = root.parent
+            ? new THREE.Matrix4().copy(root.parent.matrixWorld).invert()
+            : null;
+        const relMat = new THREE.Matrix4();
+        const v = new THREE.Vector3();
         const box = new THREE.Box3();
-        let hasAny = false;
+        const meshes: Array<{ pos: THREE.BufferAttribute | THREE.InterleavedBufferAttribute; mat: THREE.Matrix4 }> = [];
         root.traverse(obj => {
             const mesh = obj as THREE.Mesh;
             if (!mesh.isMesh || !mesh.geometry) return;
             const cat = String(mesh.userData?.pdxShaderCategory ?? '');
             if (cat === 'invisible') return;
             if (excludeAtmosphere && cat === 'atmosphere') return;
-            box.expandByObject(mesh);
-            hasAny = true;
+            const pos = mesh.geometry.getAttribute('position');
+            if (!pos || pos.count === 0) return;
+            if (invFrame) relMat.multiplyMatrices(invFrame, mesh.matrixWorld);
+            else relMat.copy(mesh.matrixWorld);
+            meshes.push({ pos, mat: relMat.clone() });
+            mesh.geometry.computeBoundingBox();
+            if (mesh.geometry.boundingBox && !mesh.geometry.boundingBox.isEmpty()) {
+                box.union(mesh.geometry.boundingBox.clone().applyMatrix4(relMat));
+            }
         });
-        if (!hasAny || box.isEmpty()) return 0;
-        const sphere = box.getBoundingSphere(new THREE.Sphere());
-        return Number.isFinite(sphere.radius) && sphere.radius > 0.001 ? sphere.radius : 0;
+        if (!meshes.length || box.isEmpty()) return 0;
+        const center = box.getCenter(new THREE.Vector3());
+        let maxR2 = 0;
+        for (const { pos, mat } of meshes) {
+            for (let i = 0; i < pos.count; i++) {
+                v.fromBufferAttribute(pos, i).applyMatrix4(mat);
+                const d2 = v.distanceToSquared(center);
+                if (d2 > maxR2) maxR2 = d2;
+            }
+        }
+        const radius = Math.sqrt(maxR2);
+        return Number.isFinite(radius) && radius > 0.001 ? radius : 0;
     }
 
     /**
@@ -1283,6 +1309,7 @@ export class SolarSystem3DView {
         // 3. 天体树（恒星、行星、卫星、伴星、环世界），并记录宿主天体缩放/尺寸/坐标供巨构与环境物体联动
         const bodyMetaByLine = new Map<number, { engineScale: number; displaySize: number; worldPos: THREE.Vector3 }>();
         let centerHostRadius = 0;
+        let centerMegaTopY = 0;
         const placeBodies = (bodies: Solar3DCelestialBody[], parentX: number, parentZ: number) => {
             for (const body of bodies) {
                 if (body.ringSegmentHidden) continue;
@@ -1523,7 +1550,9 @@ export class SolarSystem3DView {
             // 源码 CalcDisplayCoordinate 直接在显示坐标 X 与高度上叠加偏移（不随朝向旋转，且不使用 entity_offset.y）
             const mx = mega.resolvedX * s + off[0] * offsetScale * s;
             const mz = mega.resolvedY * s;
-            const basePlaneY = !this.readableScale && def?.placeOnPlanetPlane === false
+            // 可读与严格模式均保留 place_entity_on_planet_plane = no 的高度差（+150 引擎单位 = +15 脚本单位），
+            // 避免如盾门等轨道巨构被强行拍平并吞入中心大行星内部
+            const basePlaneY = def?.placeOnPlanetPlane === false
                 ? -DEFAULT_PLANET_PLANE * MODEL_TO_SCRIPT_SCALE
                 : 0;
             const my = basePlaneY + (def?.planeOffset ?? 0) * offsetScale * s;
@@ -1595,6 +1624,10 @@ export class SolarSystem3DView {
             }
 
             this.megaGroup.add(holder);
+            if (Math.hypot(mx, mz) < Math.max(4, centerHostRadius + 2)) {
+                const topY = my + Math.min(hitRadius, 4);
+                if (topY > centerMegaTopY) centerMegaTopY = topY;
+            }
             this.registerPickable(holder, { kind: 'megastructure', line: mega.line }, holder.position, hitRadius);
             this.addLabel(
                 `◆ ${this.opts.getLabel({ kind: 'megastructure', name: mega.name, key: mega.type })}`,
@@ -1680,12 +1713,13 @@ export class SolarSystem3DView {
         }
 
         // 6. 星基（starbases）与初始舰队（fleets）可视化标记
+        const centerClearanceY = Math.max(centerHostRadius, centerMegaTopY);
         for (const sb of sys.starbases ?? []) {
             const sx = sb.resolvedX * s;
             const sz = sb.resolvedY * s;
-            // 若星基位于中心天体上方，按宿主半径动态抬高避免与巨型行星穿模
+            // 若星基位于中心天体或中心轨道巨构上方，动态抬高避免穿模重叠
             const nearCenter = Math.hypot(sx, sz) < centerHostRadius + 4;
-            const sbY = nearCenter && centerHostRadius > 0 ? Math.max(6, centerHostRadius + 5.5) : 6;
+            const sbY = nearCenter && centerClearanceY > 0 ? Math.max(6, centerClearanceY + 5.5) : 6;
             const holder = new THREE.Group();
             holder.position.set(sx, sbY, sz);
             const core = new THREE.Mesh(

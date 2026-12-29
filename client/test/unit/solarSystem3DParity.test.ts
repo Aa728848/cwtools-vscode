@@ -45,6 +45,13 @@ describe('solar system 3D animation, attachment and ambient scale parity', () =>
     it('skips placeholder spheres for explicit empty locator entities and lifts center starbases above host body', () => {
         expect(webview).to.include('isExplicitEmptyEntity');
         expect(webview).to.include("meshLower === 'locator_mesh' || nameLower === 'empty_section_entity'");
-        expect(webview).to.include('const sbY = nearCenter && centerHostRadius > 0 ? Math.max(6, centerHostRadius + 5.5) : 6;');
+        expect(webview).to.include('const sbY = nearCenter && centerClearanceY > 0 ? Math.max(6, centerClearanceY + 5.5) : 6;');
+    });
+
+    it('computes real vertex bounding sphere radius and preserves place_entity_on_planet_plane=no height in readable mode', () => {
+        expect(webview).to.include('v.fromBufferAttribute(pos, i).applyMatrix4(mat);');
+        expect(webview).to.include('const invFrame = root.parent');
+        expect(webview).to.not.include('box.getBoundingSphere(new THREE.Sphere())');
+        expect(webview).to.include('const basePlaneY = def?.placeOnPlanetPlane === false');
     });
 });

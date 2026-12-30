@@ -58,5 +58,5 @@
 
 ## 未覆盖与实机边界
 - 尚未进入 VS Code 实机打开 `.gui` 预览验证九宫格、网格、进度条及滚动条显示效果；
-- `if_resolution` / `if_scaled_resolution` 规则层已补全，但 Webview 预览器切换分辨率下拉框时暂未动态套用子分支内的位置/尺寸覆写；
+- `if_resolution` / `if_scaled_resolution` 的规则层与 Webview 动态分辨率覆写均已实现；每次渲染使用 `resolveElementForResolution` 解析当前逻辑／缩放分辨率，切换分辨率不会改写源文件；
 - 复杂动态运行期内容（如脚本化 `text` 本地化插值、真实 `progressbartype` shader 渲染及 3D `portraitType` 肖像合成）不在静态 GUI 预览器范围内。

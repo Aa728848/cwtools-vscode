@@ -1,6 +1,6 @@
 {
   "_schema": "cwtools/stellaris-gui-window-baseline/v1",
-  "gameVersion": "v4.6.0",
+  "gameVersion": "v4.6.2",
   "windows": [
     {
       "file": "diplomacy_event_view.gui",

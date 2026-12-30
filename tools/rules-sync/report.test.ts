@@ -4,6 +4,7 @@ import {
     descriptionChangeWindow,
     diffKind,
     extractBlockParameters,
+    markUnverifiedModifierAdditions,
     type DocRule,
     type FolderFieldStats,
     type RuleKind,
@@ -133,5 +134,19 @@ describe('Stellaris rules sync parameter drift', () => {
         const diff = diffKind('effect', new Map([[key, same]]), new Map([[key, { ...same }]]), new Map());
 
         expect(diff.parameterDrift).to.have.length(0);
+    });
+
+    it('separates modifier additions absent from vanilla scripts into unverified mod documentation', () => {
+        const known = 'vanilla_modifier';
+        const fromMod = 'kuat_mod_only_modifier';
+        const game = new Map([
+            [`modifier:${known}`, docRule(known, 'modifier', '')],
+            [`modifier:${fromMod}`, docRule(fromMod, 'modifier', '')],
+        ]);
+        const diff = diffKind('modifier', game, new Map(), new Map());
+        markUnverifiedModifierAdditions(diff, new Set([known]));
+
+        expect(diff.added.map(entry => entry.name)).to.deep.equal([known]);
+        expect(diff.unverified?.map(entry => entry.name)).to.deep.equal([fromMod]);
     });
 });

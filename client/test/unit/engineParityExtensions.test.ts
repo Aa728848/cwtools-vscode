@@ -17,7 +17,6 @@ function loadWorldgfxPresets() {
     };
     moduleLoader._load = (id, parent, isMain) => id === 'vscode' ? vscodeStub : orig(id, parent, isMain);
     try {
-        // eslint-disable-next-line @typescript-eslint/no-require-imports
         return require('../../extension/worldgfxPresets') as typeof import('../../extension/worldgfxPresets');
     } finally {
         moduleLoader._load = orig;

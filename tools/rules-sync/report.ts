@@ -52,6 +52,8 @@ export interface KindDiff {
     parameterDrift?: DiffEntry[];
     /** Generated-modifier families excluded from added/removed. */
     excluded?: ExcludedFamily[];
+    /** Documented additions absent from every vanilla script; usually active mods in script_documentation. */
+    unverified?: DiffEntry[];
 }
 
 interface ExcludedFamily {
@@ -997,6 +999,47 @@ function filterGeneratedModifiers(diff: KindDiff, templates: Set<string>, dollar
         .sort((a, b) => b.count - a.count);
 }
 
+// ---------- vanilla-source verification for modifier docs ----------
+
+/** Collect modifiers actually defined or referenced as modifiers in vanilla scripts. */
+export function collectVanillaModifierHits(commonDir: string, names: readonly string[]): Set<string> {
+    const wanted = new Set(names.map(name => name.toLowerCase()));
+    const found = new Set<string>();
+    if (wanted.size === 0) return found;
+    const roots = [commonDir, path.join(path.dirname(commonDir), 'events')];
+    for (const root of roots) {
+        if (!fs.existsSync(root)) continue;
+        for (const file of walkFiles(root, candidate => candidate.toLowerCase().endsWith('.txt'))) {
+            const normalized = file.replace(/\\/g, '/').toLowerCase();
+            const isStaticModifierFile = /common\/(?:static_modifiers|scripted_modifiers)\//.test(normalized);
+            const lines = readText(file).split(/\r?\n/);
+            for (const line of lines) {
+                if (isStaticModifierFile) {
+                    const definition = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\{/);
+                    if (definition && wanted.has(definition[1]!.toLowerCase())) found.add(definition[1]!.toLowerCase());
+                }
+                for (const match of line.matchAll(/\b(?:add_modifier|remove_modifier|has_modifier|modifier)\s*=\s*([A-Za-z_][A-Za-z0-9_]*)/gi)) {
+                    const name = match[1]!.toLowerCase();
+                    if (wanted.has(name)) found.add(name);
+                }
+            }
+        }
+    }
+    return found;
+}
+
+/** Move documented additions that vanilla scripts never reference as modifiers out of the actionable diff. */
+export function markUnverifiedModifierAdditions(diff: KindDiff, vanillaModifiers: ReadonlySet<string>): void {
+    const present: DiffEntry[] = [];
+    const unverified: DiffEntry[] = [];
+    for (const entry of diff.added) {
+        if (vanillaModifiers.has(entry.name.toLowerCase())) present.push(entry);
+        else unverified.push(entry);
+    }
+    diff.added = present;
+    if (unverified.length > 0) diff.unverified = unverified;
+}
+
 // ---------- meta ----------
 
 function detectGameVersion(vanillaCommonDir: string): string {
@@ -1153,7 +1196,7 @@ function meta() {
 
 const tabs = [];
 for (const diff of DATA.diffs) {
-  tabs.push({ id: diff.kind, label: KIND_LABELS[diff.kind] || diff.kind, count: diff.added.length + diff.removed.length + diff.changed.length + (diff.parameterDrift || []).length, render: () => renderDiff(diff) });
+  tabs.push({ id: diff.kind, label: KIND_LABELS[diff.kind] || diff.kind, count: diff.added.length + diff.removed.length + diff.changed.length + (diff.parameterDrift || []).length + (diff.unverified || []).length, render: () => renderDiff(diff) });
 }
 tabs.push({ id: 'fields', label: 'Common 字段级参数', count: DATA.folders.reduce((n, f) => n + f.newFields.length + (f.missingSubtypes || []).length + (f.staleSubtypes || []).length + (f.covered ? 0 : 1), 0), render: renderFolders });
 tabs.push({ id: 'scope-contracts', label: 'Scope 契约', count: DATA.scopeContracts.findings.length, render: renderScopeContracts });
@@ -1183,6 +1226,7 @@ function cards() {
     if (diff.removed.length) items.push({ tab: diff.kind, cls: 'del', num: diff.removed.length, lbl: (KIND_LABELS[diff.kind] || diff.kind).split(' ')[0] + ' 移除' });
     if (diff.changed.length) items.push({ tab: diff.kind, cls: 'chg', num: diff.changed.length, lbl: (KIND_LABELS[diff.kind] || diff.kind).split(' ')[0] + ' 变更' });
     if ((diff.parameterDrift || []).length) items.push({ tab: diff.kind, cls: 'chg', num: diff.parameterDrift.length, lbl: (KIND_LABELS[diff.kind] || diff.kind).split(' ')[0] + ' 参数变更' });
+    if ((diff.unverified || []).length) items.push({ tab: diff.kind, cls: 'chg', num: diff.unverified.length, lbl: (KIND_LABELS[diff.kind] || diff.kind).split(' ')[0] + ' 未确认（疑似 Mod 文档）' });
   }
   const uncovered = DATA.folders.filter(f => !f.covered).length;
   const fieldCount = DATA.folders.reduce((n, f) => n + f.newFields.length, 0);
@@ -1261,7 +1305,10 @@ function renderDiff(diff) {
     + '<label><input type="checkbox" data-b="added" checked> 新增 (' + diff.added.length + ')</label>'
     + '<label><input type="checkbox" data-b="removed" checked> 移除 (' + diff.removed.length + ')</label>'
     + '<label><input type="checkbox" data-b="changed" checked> 变更 (' + diff.changed.length + ')</label>'
-    + '<label><input type="checkbox" data-b="parameterDrift" checked> 参数变更 (' + (diff.parameterDrift || []).length + ')</label></div>'
+    + '<label><input type="checkbox" data-b="parameterDrift" checked> 参数变更 (' + (diff.parameterDrift || []).length + ')</label>'
+    + ((diff.unverified || []).length ? '<label><input type="checkbox" data-b="unverified" checked> 未确认 (' + diff.unverified.length + ')</label>' : '')
+    + '</div>'
+    + ((diff.unverified || []).length ? '<div class="desc" style="margin-bottom:10px">以下新增项不在原版 common/ 或 events/ 脚本中，通常来自启用 Mod 的脚本日志，不计入原版漂移：' + diff.unverified.map(e => '<code>' + esc(e.name) + '</code>').join('、') + '</div>' : '')
     + (excludedTotal ? '<details class="inner" style="margin-bottom:10px"><summary>已排除 ' + excludedTotal + ' 个由规则动态生成的修正（' + excluded.length + ' 个模板，无需校对）</summary>'
       + '<table><thead><tr><th style="width:42%">生成模板</th><th style="width:12%">数量</th><th>示例</th></tr></thead><tbody>'
       + excluded.map(f => '<tr><td class="name">' + esc(f.template) + '</td><td>' + f.count + '</td><td class="name">' + esc(f.example) + '</td></tr>').join('')
@@ -1275,7 +1322,7 @@ function renderDiff(diff) {
   function rows() {
     const q = input.value.trim().toLowerCase();
     const buckets = [];
-    for (const [name, badge] of [['added', ['add', '新增']], ['removed', ['del', '移除']], ['changed', ['chg', '变更']], ['parameterDrift', ['chg', '参数变更']]]) {
+    for (const [name, badge] of [['added', ['add', '新增']], ['removed', ['del', '移除']], ['changed', ['chg', '变更']], ['parameterDrift', ['chg', '参数变更']], ['unverified', ['chg', '未确认']]]) {
       if (!wrap.querySelector('[data-b=' + name + ']').checked) continue;
       for (const e of diff[name]) {
         if (q && !(e.name.toLowerCase().includes(q) || (e.description || '').toLowerCase().includes(q) || (e.category || '').toLowerCase().includes(q))) continue;
@@ -1650,6 +1697,10 @@ function main() {
         const templates = inferGeneratedTemplates(allModifierNames, defNamesUnion);
         const modifierDiff = diffs.find(diff => diff.kind === 'modifier');
         if (modifierDiff) filterGeneratedModifiers(modifierDiff, templates, coverage.dollarPatterns, defNamesUnion);
+        if (modifierDiff && modifierDiff.added.length > 0) {
+            const hits = collectVanillaModifierHits(args.vanillaCommon, modifierDiff.added.map(entry => entry.name));
+            markUnverifiedModifierAdditions(modifierDiff, hits);
+        }
     }
 
     const data: ReportData = {
@@ -1684,7 +1735,7 @@ function main() {
     fs.writeFileSync(jsonPath, JSON.stringify(data, null, 2) + '\n', 'utf-8');
 
     for (const diff of diffs) {
-        console.log(`[report] ${diff.kind}: +${diff.added.length} -${diff.removed.length} ~${diff.changed.length}`);
+        console.log(`[report] ${diff.kind}: +${diff.added.length} -${diff.removed.length} ~${diff.changed.length}` + ((diff.unverified || []).length ? ` (${diff.unverified!.length} unverified, likely mod documentation)` : ''));
         if (diff.kind === 'effect' || diff.kind === 'trigger') {
             const parameterDrift = diff.parameterDrift ?? [];
             console.log(`[report] ${diff.kind} parameters: ~${parameterDrift.length}` + (parameterDrift.length ? ` (${parameterDrift.map(entry => entry.name).join(', ')})` : ''));

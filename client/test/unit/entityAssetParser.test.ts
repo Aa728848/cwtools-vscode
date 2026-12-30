@@ -43,6 +43,26 @@ entity = {
         expect(state.particleEvents).to.have.length(2);
     });
 
+    it('skips identifier-prefixed color blocks in game_data without losing the entity state or later entities', () => {
+        const parsed = parseAssetFile(`
+entity = {
+    name = "test_ship"
+    game_data = {
+        ship_color = hsv { 0.75 1.0 0.75 1.0 }
+    }
+    default_state = "idle"
+    state = { name = "idle" animation = "idle" }
+}
+entity = {
+    name = "following_ship"
+}
+`, 'test.asset');
+
+        expect(parsed.entities.map(entity => entity.name)).to.deep.equal(['test_ship', 'following_ship']);
+        expect(parsed.entities[0]!.defaultState).to.equal('idle');
+        expect(parsed.entities[0]!.states[0]!.animation).to.equal('idle');
+    });
+
     it('keeps animation and particle events on the same state variant', () => {
         const parsed = parseAssetFile(`
 entity = {

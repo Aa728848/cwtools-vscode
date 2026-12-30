@@ -2,7 +2,7 @@
 name: stellaris-interface-editing
 description: >-
   Stellaris Interface (.gui/.gfx) 核对、编辑与验收工作流。用于修改界面布局、控件位置和尺寸、margin、if_resolution/if_scaled_resolution、gridBoxType、OverlappingElementsBoxType、scrollbarType、按钮与效果引用、文本/本地化显示、sprite/九宫格、progressbar/pieChart，以及需要保留 custom_gui 或引擎绑定控件契约的 Mod 界面任务。
-allowed-tools: query_interface_knowledge, query_workspace_index, get_pdx_block, find_asset_candidates, get_diagnostics, gui_draft, open_in_visual_editor, capture_gui_preview, typed_pdx_write, read_file, edit_file, grep
+allowed-tools: query_interface_knowledge, query_workspace_index, get_pdx_block, find_asset_candidates, get_diagnostics, gui_draft, open_in_visual_editor, capture_gui_preview, read_file, edit_file, grep
 capability-domain: paradox
 ---
 

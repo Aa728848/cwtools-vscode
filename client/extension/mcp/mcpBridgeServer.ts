@@ -512,7 +512,7 @@ export class McpBridgeServer implements Disposable {
                         'Use query_cwt_schema for schema/entity shape and query_rules/query_scope before changing trigger/effect syntax.',
                         'Use get_ide_context to inspect the user active file, cursor selection, dirty buffers, and open visual editors.',
                         'Use open_in_visual_editor to open or refresh GUI, Entity, Particle, Solar System, Tech Tree, Event Chain, or Targeting Weight panels.',
-                        'When started with --allow-domain-writes, use write_localisation for .yml files (preserves UTF-8 BOM) and typed_pdx_write/candidate_transaction for guarded script edits.',
+                        'When started with --allow-domain-writes, use write_localisation for .yml files (preserves UTF-8 BOM) and the domain draft tools for guarded GUI, ship-design, and static-galaxy edits.',
                         'Read cwtools://skills/catalog and cwtools://skills/<name> for Paradox domain SOP skills.',
                     ],
                 };

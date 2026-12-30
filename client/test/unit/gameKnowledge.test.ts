@@ -10,7 +10,7 @@ describe('game knowledge', () => {
         expect(knowledge).to.include('query_rules');
         expect(knowledge).to.include('query_scope');
         expect(knowledge).to.include('query_cwt_schema');
-        expect(knowledge).to.include('query_types');
+        expect(knowledge).to.include('query_game_definitions');
         expect(knowledge).to.include('parse_pdx_fragment');
         expect(knowledge).to.include('query_override_modes');
         expect(knowledge).to.include('decision.requiredApproach');

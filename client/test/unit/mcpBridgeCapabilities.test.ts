@@ -13,15 +13,15 @@ function project(kind: WorkspaceProjectKind): WorkspaceProjectDetection {
 
 describe('MCP bridge project capabilities', () => {
     it('rejects cached tool calls for unsupported and ambiguous projects', () => {
-        expect(bridgeToolDenied(project('unsupported'), 'query_types')?.code).to.equal('project_not_supported');
-        expect(bridgeToolDenied(project('ambiguous'), 'query_types')?.code).to.equal('project_ambiguous');
+        expect(bridgeToolDenied(project('unsupported'), 'query_game_definitions')?.code).to.equal('project_not_supported');
+        expect(bridgeToolDenied(project('ambiguous'), 'query_game_definitions')?.code).to.equal('project_ambiguous');
     });
 
-    it('allows only the seven CWT-capable tools and rejects cached full-game calls', () => {
-        const tools = ['get_diagnostics', 'analyze_diagnostic_error', 'get_completion_at', 'document_symbols', 'workspace_symbols', 'go_to_definition', 'find_references'];
-        expect(filterBridgeTools([...tools, 'query_types'], project('cwt-only'))).to.deep.equal(tools);
+    it('allows only the five CWT-capable tools and rejects cached full-game calls', () => {
+        const tools = ['get_diagnostics', 'document_symbols', 'workspace_symbols', 'go_to_definition', 'find_references'];
+        expect(filterBridgeTools([...tools, 'query_game_definitions'], project('cwt-only'))).to.deep.equal(tools);
         expect(bridgeToolDenied(project('cwt-only'), 'get_diagnostics')).to.equal(undefined);
-        expect(bridgeToolDenied(project('cwt-only'), 'query_types')?.code).to.equal('tool_not_available_in_cwt_only');
+        expect(bridgeToolDenied(project('cwt-only'), 'query_game_definitions')?.code).to.equal('tool_not_available_in_cwt_only');
     });
 
     it('filters resources and maps cached resource denials', () => {

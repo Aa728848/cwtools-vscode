@@ -498,7 +498,7 @@ export class McpBridgeServer implements Disposable {
                     routes: [
                         { category: 'syntax', recommendedTools: ['get_diagnostics', 'get_pdx_block', 'query_cwt_schema', 'query_rules'] },
                         { category: 'localisation', recommendedTools: ['get_diagnostics', 'query_localisation_index', 'write_localisation'] },
-                        { category: 'scope', recommendedTools: ['query_scope', 'explain_scope', 'query_cwt_schema', 'query_rules', 'get_completion_at'] },
+                        { category: 'scope', recommendedTools: ['query_scope', 'explain_scope', 'query_cwt_schema', 'query_rules'] },
                         { category: 'reference', recommendedTools: ['go_to_definition', 'find_references', 'workspace_symbols'] },
                         { category: 'shader', recommendedTools: ['query_shader_symbol', 'query_shader_compile_unit', 'explain_shader_reachability', 'validate_shader'] },
                         { category: 'ide', recommendedTools: ['get_ide_context', 'open_in_visual_editor'] },
@@ -508,7 +508,7 @@ export class McpBridgeServer implements Disposable {
                 return {
                     status: 'ready',
                     hints: [
-                        'Use query_types before relying on a game ID.',
+                        'Use query_game_definitions before relying on a game ID, choosing the kind of identifier.',
                         'Use query_cwt_schema for schema/entity shape and query_rules/query_scope before changing trigger/effect syntax.',
                         'Use get_ide_context to inspect the user active file, cursor selection, dirty buffers, and open visual editors.',
                         'Use open_in_visual_editor to open or refresh GUI, Entity, Particle, Solar System, Tech Tree, Event Chain, or Targeting Weight panels.',

@@ -24,7 +24,7 @@ describe('MCP bridge protocol boundary', () => {
             jsonrpc: '2.0',
             id: 7,
             method: 'tools/call',
-            params: { name: 'query_types', arguments: {} },
+            params: { name: 'query_game_definitions', arguments: {} },
         }));
         expect(parsed.ok).to.equal(true);
         if (parsed.ok) {

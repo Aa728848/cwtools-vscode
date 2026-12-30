@@ -12211,7 +12211,7 @@ type Server(client: ILanguageClient) =
                                             else $" with expected type [{expectedTypeList}]"
                                         JsonValue.Record
                                             [| "ok",    JsonValue.Boolean false
-                                               "error", JsonValue.String $"Symbol '{name}' was not found{expectedHint}. Enumerate the current TypeDef with query_types or inspect its CWT schema before retrying." |]
+                                                "error", JsonValue.String $"Symbol '{name}' was not found{expectedHint}. Enumerate the current TypeDef with query_game_definitions(kind=type) or inspect its CWT schema before retrying." |]
                             Some result
 
                         // - cwtools.ai.exploreProject -

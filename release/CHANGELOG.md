@@ -1,5 +1,48 @@
 # Changelog
 
+## [3.15.0] - 2026-12-31
+
+### Interface 知识与编辑 / Interface Knowledge & Editing
+
+- **[特性] 重建 Interface 知识并加入源证据工作流（Rebuild Interface knowledge with source-grounded editing workflow）**：
+  - 将旧的 Wiki 快照替换为带 Stellaris 4.6 反编译、4.6.2 原版语料与仓库解析器证据的结构化知识，明确验证状态和静态预览边界；新增内置 `stellaris-interface-editing` 技能，MCP 现携带 4 项技能。
+  - `gui_draft` 扩展为可受控修改并删除白名单标量属性（字体、格式、文本、sprite 引用、frame、缩放、透明度和裁剪等），继续使用核心事务的 AST 复验、诊断和哈希保护。
+  - English: [Feature] Replaced the old Wiki snapshot with structured entries grounded in Stellaris 4.6 decompilation, local 4.6.2 Interface files, and repository parser/preview implementation, including verification status and known static-preview boundaries. Added the bundled `stellaris-interface-editing` skill, bringing the MCP skill set to four. Extended `gui_draft` with validated scalar-property add/set/delete support (text, font, format, sprite references, frame, scale, alpha, clipping, and related whitelisted fields) inside the existing AST revalidation, diagnostics, and hashed transaction flow.
+
+### 3D 与 2D 预览 / 3D and 2D Previews
+
+- **[特性] 实体预览可隐藏世界坐标轴（Hide world axes in entity preview）**：
+  - 实体预览工具栏新增默认勾选的三色世界坐标轴开关，仅影响坐标轴辅助对象，网格与定位器/变换手柄保持独立。
+  - English: [Feature] Added a default-on world-axes toggle to the entity preview toolbar; it only hides the RGB axis helper and leaves grids, locators, and transform handles independent.
+
+- **[修复] 星系预览对齐 4.6.2 游戏比例、默认尺寸与巨构变换（Align solar-system preview scale, default sizes, and megastructure transforms）**：
+  - 默认缩放改为严格游戏比例；旧版保存的默认 `readable` 状态一次性迁移，用户仍可手动切换到可读比例。行星类缺省/随机尺寸使用其 `planet_size` 范围中点，显式尺寸不变；巨构位置保留 `entity_offset` 的 X/Y 平面分量，默认朝向改由未叠加图形偏移的巨构坐标计算。
+  - 同步复核行星/恒星尺寸、环境物体与巨构偏移、随机朝向等源码行为；星系 2D/3D 预览共享这些解析与缩放结果。
+  - English: [Fix] Made strict game scale the default solar-system preview mode with a one-time state migration; explicit readably-scaled choices remain available. Used the midpoint of planet-class `planet_size` ranges for omitted/random sizes while preserving explicit sizes. Restored both planar `entity_offset` components for megastructure placement and derived default facing from the megastructure's own coordinates rather than the graphically offset position, after revalidating planet/star sizes, environmental objects, and random orientations against the engine source.
+
+### MCP 工具面、结果语义与技能 / MCP Tool Surface, Result Semantics & Skills
+
+- **[重构] 精简 MCP 工具并用单一入口覆盖同源查询（Consolidate the MCP tool surface around task-level entry points）**：
+  - 六个游戏定义查询合并为 `query_game_definitions(kind=...)`，精灵/声音候选合并为 `find_asset_candidates(kind=...)`；摘要、派发和版本说明已统一。工具总数从 62 降至 46，写入/初始化工具缩减为 5 个，`typed_pdx_write`、`candidate_transaction`、媒体转换/部署及诊断忽略项写入不再作为 Agent 工具暴露；草稿事务保留为 GUI、舰船和静态星系编辑器的内部机制并改用所属草稿工具授权。
+  - English: [Refactor] Merged the six game-definition queries into `query_game_definitions(kind=...)` and sprite/sound candidate search into `find_asset_candidates(kind=...)`; unified schemas, dispatch, and guidance. The exposed surface dropped from 62 to 46 tools, with five write/initialization tools remaining. Removed `typed_pdx_write`, `candidate_transaction`, media conversion/deployment tools, and diagnostic-ignore mutation from the Agent surface. Draft transactions now remain internal to the GUI, ship, and static-galaxy editors and authorize through the owning draft tool.
+
+- **[修复] 不再把查询失败伪装成空结果（Stop reporting failed lookups as empty success）**：
+  - 索引和本地化查询、符号回退、`verify_pdx_identifier`、`document_symbols`、IDE 工具及忽略诊断审计现在传播底层失败或 `inconclusive`，避免将服务不可用误判为对象不存在。
+  - English: [Fix] Workspace/localisation index queries, symbol fallbacks, `verify_pdx_identifier`, `document_symbols`, IDE tools, and ignored-diagnostic audits now propagate backend failures or `inconclusive` state instead of turning an unavailable service into evidence of absence.
+
+- **[修复] 对齐 4.6.2 技能与实体资产解析（Align 4.6.2 skills and entity-asset parsing）**：
+  - 索敌技能与工具描述更新至经 4.6.2 原版和反编译复核的基线；界面编辑技能移除已下线的通用事务写入指引；修正索敌技能引用不存在的工具注册表路径。实体资产解析器现在完整跳过 `identifier { ... }` 形式的值（如 `ship_color = hsv { ... }`），恢复 4.6.2 原版三个文件中的 170 个实体并添加回归测试。
+  - English: [Fix] Updated targeting guidance and tool metadata to a baseline rechecked against 4.6.2 scripts and decompilation; removed retired transaction-write guidance from interface editing and corrected stale registry references. The entity asset parser now skips complete identifier-prefixed values such as `ship_color = hsv { ... }`, restoring 170 entities from three 4.6.2 vanilla files with regression coverage.
+
+- **[维护] 规则审计区分原版与启用 Mod 的脚本文档（Separate mod-contributed script documentation from vanilla rule drift）**：
+  - 规则报告只把在原版 `common/` 或 `events/` 中实际定义或引用的 modifier 计为原版新增，其余列入 `unverified`；刷新 GUI 审计基线至 4.6.2。
+  - English: [Maintenance] The rules report now counts only modifiers defined or referenced in vanilla `common/` or `events/` as vanilla additions and lists the rest as `unverified`; refreshed the GUI audit baseline to 4.6.2.
+
+### 配套包版本 / Companion Packages
+
+- **[维护] 发布配套 npm 包与 DSH 工作台插件（Release companion npm packages and the DSH workbench plugin）**：
+  - 按依赖顺序发布 `cwtools-shared 0.10.0`、`cwtools-node 0.5.0`、`cwtools-mcp 0.7.0`，并发布依赖它们的 `dsh-cwtools 0.6.0`；扩展 `release/package.json` 与锁文件锁定 `cwtools-shared 0.10.0` 和 `cwtools-node 0.5.0`。
+  - English: [Maintenance] Released `cwtools-shared 0.10.0`, `cwtools-node 0.5.0`, and `cwtools-mcp 0.7.0` in dependency order, followed by `dsh-cwtools 0.6.0`. The extension release manifest and lockfile pin `cwtools-shared 0.10.0` and `cwtools-node 0.5.0`.
 ## [3.14.8] - 2026-12-29
 
 ### 3D 星系预览修复 / 3D Solar System Preview Fixes

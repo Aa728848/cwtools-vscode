@@ -136,6 +136,8 @@ export interface SolarSystemObjectDefsPayload {
         atmosphereColor?: [number, number, number];
         atmosphereIntensity?: number;
         atmosphereWidth?: number;
+        planetSizeMin?: number;
+        planetSizeMax?: number;
     }>;
 }
 

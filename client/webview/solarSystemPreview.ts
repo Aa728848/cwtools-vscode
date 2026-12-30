@@ -7,6 +7,7 @@ const vscode = acquireVsCodeApi();
 import { svgIcon } from './svgIcons';
 import { escapeHtml } from './webviewDom';
 import { SolarSystem3DView, type Solar3DSelection } from './solarSystem3D';
+import { resolvePreviewPlanetSize } from './solarSystemScale';
 import { EnvironmentUi, type EnvironmentUiState } from './environmentUi';
 import type { EnvironmentsMessage } from './environmentTypes';
 import type {
@@ -133,6 +134,7 @@ interface CelestialBody {
     resolvedOrbitRadius: number;
     resolvedOrbitAngle: number;
     resolvedSize: number;
+    sizeUsesClassDefault?: boolean;
     resolvedCount: number;
     extraInstances?: Array<{ orbitRadius: number; orbitAngle: number }>;
     isRingSegment?: boolean;
@@ -1438,7 +1440,13 @@ function drawBody(
 }
 
 function getDisplaySize(body: CelestialBody): number {
-    const size = Math.max(1, body.resolvedSize);
+    const classInfo = objectDefs?.planetClassEntities[body.planetClass];
+    const size = Math.max(1, resolvePreviewPlanetSize(
+        body.resolvedSize,
+        body.sizeUsesClassDefault,
+        classInfo,
+        15,
+    ));
     const typeScale = isStellarBody(body) ? STAR_DISPLAY_SIZE_MULTIPLIER : 1;
     // Planets and moons share one size scale; stellar bodies get extra visual weight.
     return size * BODY_DISPLAY_SIZE_SCALE * typeScale;

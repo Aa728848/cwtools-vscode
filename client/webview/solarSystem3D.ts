@@ -32,7 +32,7 @@ import type { ParticleEffect, ParticleTexturePayload } from './particleTypes';
 import { SkyboxEnvironment } from './skyboxEnvironment';
 import type { EnvironmentPreset } from './environmentTypes';
 import { SolarSystemNoiseRandom } from './solarSystemNoiseRandom';
-import { planetScaleForSystemZoom } from './solarSystemScale';
+import { planetScaleForSystemZoom, resolvePreviewPlanetSize } from './solarSystemScale';
 import type {
     SolarEntityAssetPayload,
     SolarEntityAttachData,
@@ -54,6 +54,7 @@ export interface Solar3DCelestialBody {
     resolvedOrbitRadius: number;
     resolvedOrbitAngle: number;
     resolvedSize: number;
+    sizeUsesClassDefault?: boolean;
     resolvedCount: number;
     extraInstances?: Array<{ orbitRadius: number; orbitAngle: number }>;
     ringGroup?: {
@@ -983,9 +984,12 @@ export class SolarSystem3DView {
             return entityScale;
         }
         const fallbackSize = isStar ? 25 : isGasGiant ? 25 : 15;
-        const planetSize = Number.isFinite(body.resolvedSize) && body.resolvedSize > 0
-            ? body.resolvedSize
-            : fallbackSize;
+        const planetSize = resolvePreviewPlanetSize(
+            body.resolvedSize,
+            body.sizeUsesClassDefault,
+            pcInfo,
+            fallbackSize,
+        );
         if (pcInfo?.isAsteroid) {
             return planetSize * 0.1 * entityScale;
         }
@@ -1007,9 +1011,12 @@ export class SolarSystem3DView {
         // 可读比例模式：结合 planet_size、entity_scale 与实体 scale（温和压缩），保证 恒星 > 巨行星 > 岩石行星 > 卫星 的层次
         const isGasGiant = body.planetClass === 'pc_gas_giant';
         const fallbackSize = isStar ? 25 : isGasGiant ? 22 : 12;
-        const effectiveSize = Number.isFinite(body.resolvedSize) && body.resolvedSize > 0
-            ? body.resolvedSize
-            : fallbackSize;
+        const effectiveSize = resolvePreviewPlanetSize(
+            body.resolvedSize,
+            body.sizeUsesClassDefault,
+            pcInfo,
+            fallbackSize,
+        );
         const classRatio = pcInfo?.entityScale && pcInfo.entityScale > 0 && !pcInfo.fixedEntityScale && !pcInfo.isAsteroid
             ? Math.max(0.75, Math.min(1.45, pcInfo.entityScale / (isStar ? 20 : 10)))
             : 1.0;
@@ -1568,9 +1575,10 @@ export class SolarSystem3DView {
             const offsetScale = def?.scaleOffset && hostMeta
                 ? hostMeta.engineScale * PLANET_TO_MEGASTRUCTURE_SCALE
                 : 1.0;
-            // 源码 CalcDisplayCoordinate 直接在显示坐标 X 与高度上叠加偏移（不随朝向旋转，且不使用 entity_offset.y）
+            // 源码 CalcDisplayCoordinate 直接在星系平面 X/Y 上叠加 entity_offset.x/y（不随朝向旋转）。
+            // 预览的 Three.js 世界把游戏平面 Y 映射到 Z，因此两个分量分别进入 mx 与 mz。
             const mx = mega.resolvedX * s + off[0] * offsetScale * s;
-            const mz = mega.resolvedY * s;
+            const mz = mega.resolvedY * s + off[1] * offsetScale * s;
             // 可读与严格模式均保留 place_entity_on_planet_plane = no 的高度差（+150 引擎单位 = +15 脚本单位），
             // 避免如盾门等轨道巨构被强行拍平并吞入中心大行星内部
             const basePlaneY = def?.placeOnPlanetPlane === false
@@ -1589,11 +1597,13 @@ export class SolarSystem3DView {
                 if (dx * dx + dz * dz > 1e-4) {
                     holder.rotation.y = Math.atan2(dx, dz);
                 }
-            } else if (mx * mx + mz * mz > 1e-4) {
-                // 默认对齐 NShipMovement::CalcWantedRotationForCoordinate: atan2(y, x)
-                holder.rotation.y = -Math.atan2(mz, mx);
+            } else if (mega.resolvedX * mega.resolvedX + mega.resolvedY * mega.resolvedY > 1e-4) {
+                // 默认朝向取巨构自身坐标，而不是叠加 entity_offset 后的显示位置。
+                // 对齐 NShipMovement::CalcWantedRotationForCoordinate: atan2(y, x)。
+                holder.rotation.y = -Math.atan2(mega.resolvedY, mega.resolvedX);
             } else {
-                holder.rotation.y = -(mega.resolvedAngleDeg * Math.PI) / 180;
+                // 游戏在坐标原点调用 atan2(0, 0) 得到 0；orbit_angle 不参与实体朝向。
+                holder.rotation.y = 0;
             }
             if (Math.abs(my) > 0.1) {
                 const guideGeo = new THREE.BufferGeometry().setFromPoints([

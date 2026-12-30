@@ -74,9 +74,29 @@ describe('solar system 3D animation, attachment and ambient scale parity', () =>
     });
 
     it('recomputes planet and host-following scales when the camera zoom settles', () => {
-        expect(webview).to.include("import { planetScaleForSystemZoom } from './solarSystemScale';");
+        expect(webview).to.include("from './solarSystemScale';");
         expect(webview).to.include("this.controls.addEventListener('end', () => this.schedulePlanetScaleRefresh());");
         expect(webview).to.include('return planetSize * 0.1 * entityScale * moonFactor * this.planetScaleFactor;');
         expect(webview).to.include('this.planetScaleFactor = this.gamePlanetScaleForCurrentCamera();');
+    });
+
+    it('propagates planet class size ranges and uses them when initializer size is absent', () => {
+        expect(host).to.include('planetSizeMin: info.planetSizeMin,');
+        expect(host).to.include('planetSizeMax: info.planetSizeMax,');
+        expect(protocol).to.include('planetSizeMin?: number;');
+        expect(webview).to.include("import { planetScaleForSystemZoom, resolvePreviewPlanetSize } from './solarSystemScale';");
+        expect(webview).to.include('body.sizeUsesClassDefault,');
+    });
+
+    it('applies both entity_offset components in the system plane', () => {
+        expect(webview).to.include('const mx = mega.resolvedX * s + off[0] * offsetScale * s;');
+        expect(webview).to.include('const mz = mega.resolvedY * s + off[1] * offsetScale * s;');
+        expect(webview).to.not.include('不使用 entity_offset.y');
+    });
+
+    it('does not use orbit_angle as orientation at the system origin', () => {
+        expect(webview).to.include('holder.rotation.y = -Math.atan2(mega.resolvedY, mega.resolvedX);');
+        expect(webview).to.include('holder.rotation.y = 0;');
+        expect(webview).to.not.include('holder.rotation.y = -(mega.resolvedAngleDeg * Math.PI) / 180;');
     });
 });

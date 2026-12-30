@@ -778,6 +778,8 @@ export class SolarSystemPanel {
                 atmosphereColor: info.atmosphereColor,
                 atmosphereIntensity: info.atmosphereIntensity,
                 atmosphereWidth: info.atmosphereWidth,
+                planetSizeMin: info.planetSizeMin,
+                planetSizeMax: info.planetSizeMax,
             };
         }
 
@@ -2423,4 +2425,3 @@ export class SolarSystemPanel {
 </html>`;
     }
 }
-

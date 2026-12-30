@@ -109,6 +109,7 @@ random_preview_test = {
         expect(randomBody.resolvedOrbitRadius).to.equal(10);
         expect(randomBody.moons.map(moon => moon.resolvedOrbitRadius)).to.deep.equal([10, 20]);
         expect(randomBody.resolvedSize).to.equal(15);
+        expect(randomBody.sizeUsesClassDefault).to.equal(true);
         expect(randomBody.resolvedCount).to.equal(1);
         expect(randomBody.resolvedOrbitAngle).to.be.at.least(0).and.lessThan(360);
         expect(second.bodies[1]!.resolvedOrbitAngle).to.equal(randomBody.resolvedOrbitAngle);
@@ -116,6 +117,7 @@ random_preview_test = {
         expect(rangedBody.resolvedOrbitRadius).to.equal(30);
         expect(rangedBody.resolvedOrbitAngle).to.equal(randomBody.resolvedOrbitAngle + 60);
         expect(rangedBody.resolvedSize).to.equal(15);
+        expect(rangedBody.sizeUsesClassDefault).to.equal(false);
         expect(rangedBody.resolvedCount).to.equal(3);
     });
 

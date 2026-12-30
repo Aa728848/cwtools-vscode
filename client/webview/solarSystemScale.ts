@@ -17,3 +17,22 @@ export function planetScaleForSystemZoom(zoom: number): number {
     }
     return PLANET_SCALE_SYSTEM[PLANET_SCALE_SYSTEM.length - 1]!;
 }
+
+/** Choose an explicit initializer size or the planet class's default range midpoint. */
+export function resolvePreviewPlanetSize(
+    resolvedSize: number,
+    usesClassDefault: boolean | undefined,
+    classRange: { planetSizeMin?: number; planetSizeMax?: number } | undefined,
+    fallback: number,
+): number {
+    if (!usesClassDefault && Number.isFinite(resolvedSize) && resolvedSize > 0) return resolvedSize;
+    const min = classRange?.planetSizeMin;
+    const max = classRange?.planetSizeMax;
+    if (typeof min === 'number' && Number.isFinite(min) && min > 0
+        && typeof max === 'number' && Number.isFinite(max) && max > 0) {
+        return (min + max) / 2;
+    }
+    if (typeof min === 'number' && Number.isFinite(min) && min > 0) return min;
+    if (typeof max === 'number' && Number.isFinite(max) && max > 0) return max;
+    return Number.isFinite(resolvedSize) && resolvedSize > 0 ? resolvedSize : fallback;
+}

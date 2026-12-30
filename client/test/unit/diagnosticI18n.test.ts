@@ -172,6 +172,9 @@ describe('diagnostic i18n enrichment', () => {
 
             const cw296Cycle = zh(`scripted_effect 'ca' contains a recursive cycle (ca -> cb -> ca), which cannot finish CEffectDatabase::PostInit initialization; break the cycle`, 'CW296');
             expect(cw296Cycle).to.include('ca').and.to.include('循环依赖');
+
+            const cw297 = zh(`Inline script references non-global scripted variable '@scale_time_Annihilator' defined in 'common/megastructures/exe_galatic_shipyard.txt' (Stellaris 4.6 CreateInlineScriptReader creates an isolated CReader that does not inherit parent or caller local @variables); move '@scale_time_Annihilator' to common/scripted_variables/ or pass it via an inline_script parameter`, 'CW297');
+            expect(cw297).to.include('@scale_time_Annihilator').and.to.include('exe_galatic_shipyard.txt').and.to.include('common/scripted_variables/');
         });
 
         it('translates brace/parse recovery errors', () => {            expect(zh("Missing '}' for '{' opened at line 12 col 4", 'CW001_MISSING_CLOSE_BRACE'))

@@ -647,6 +647,11 @@ const RULES: DiagnosticRule[] = [
         pattern: /^([a-z_]+) '([^']+)' contains a recursive cycle \(([^)]+)\), which cannot finish ([^ ]+) initialization/,
         zh: m => `${m[1]} '${m[2]}' 存在循环依赖(${m[3]}),无法完成群星 4.6 (${m[4]}) 初始化:请打断循环引用。`,
     },
+    {
+        codes: ['CW297'],
+        pattern: /^Inline script references non-global scripted variable '([^']+)' defined in '([^']+)'/,
+        zh: m => `inline_script 引用了定义在 '${m[2]}' 中的非全局脚本变量 '${m[1]}'(群星 4.6 CreateInlineScriptReader 会创建独立的 CReader,不会继承父文件/调用方的局部 @变量):请将 '${m[1]}' 移至 common/scripted_variables/,或通过 inline_script 参数传入。`,
+    },
 ];
 
 function codeOf(diag: EnrichableDiagnostic): string | undefined {

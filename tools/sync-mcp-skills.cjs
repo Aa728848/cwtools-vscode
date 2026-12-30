@@ -14,6 +14,7 @@ const skillNames = [
   'stellaris-inline-script-templating',
   'stellaris-parameter-patterns',
   'stellaris-expression-patterns',
+  'stellaris-interface-editing',
 ];
 
 function readDescription(markdown, name) {

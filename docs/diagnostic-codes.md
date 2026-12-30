@@ -989,6 +989,32 @@ same-named triggers do not create false cycles or depth inflation.
 条件子块，避免同名触发器误连成环或虚增深度。`inline_script` 本身无硬编码深度上限，
 不计入上述 `PostInit` 预算，但工程上仍建议控制在 `≤ 4` 层。
 
+## CW297
+
+**`inline_script` references non-global scripted variable (E)** — verified
+against Stellaris 4.6 decompiled `CreateInlineScriptReader` /
+`InternalCreateReader` (`CReader::CReader(CLexer*, bool)` initializes a fresh,
+empty local `SReaderVariable` list at `this + 0x3a8`), an `inline_script`
+cannot inherit local `@variables` defined in its caller file or parent
+`inline_script`. Likewise, `@variables` defined inside an `inline_script`
+stay scoped to that isolated child `CReader` and never propagate back to the
+caller or down to nested child templates.
+
+- Fix 1: move shared `@variable` definitions to `common/scripted_variables/*.txt`.
+- Fix 2: pass a caller-local `@variable` through an `inline_script` parameter
+  (`inline_script = { script = ... PARAM = @local_var }`), which the caller's
+  `CReader` evaluates before text substitution.
+
+`inline_script` 引用了非全局脚本变量（E）：经群星 4.6 反编译源码核实，
+`CreateInlineScriptReader` → `InternalCreateReader` 会构造全新的子 `CReader`，其局部
+`SReaderVariable` 列表（`this + 0x3a8`）初始化为空，**不会继承**调用方宿主文件或父模板
+中定义的非全局 `@变量`；同理，模板内部定义的 `@变量` 也仅在该子 `CReader` 自身后续语句
+可见，不会回传给调用方或传给再嵌套的子模板。
+
+- 修复方式 1：将共享常量提升至全局 `common/scripted_variables/*.txt`。
+- 修复方式 2：改由调用方通过 `inline_script` 参数传入（如 `PARAM = @local_var`），
+  实参会在调用方 `CReader` 中先求值后再替换进模板。
+
 ---
 
 # Shader diagnostics (CWFX) / Shader 诊断

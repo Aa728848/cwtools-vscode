@@ -30,9 +30,9 @@ describe('GUI rules, parser, layout, and preview parity', () => {
     });
 
     it('fixes gui_types.cwt, sprites.cwt, and bitmapfonts.cwt rule bugs', () => {
-        const guiCwt = fs.readFileSync(path.join(root, 'submodules/cwtools-stellaris-config/config/interface/gui_types.cwt'), 'utf8');
-        const sprCwt = fs.readFileSync(path.join(root, 'submodules/cwtools-stellaris-config/config/interface/sprites.cwt'), 'utf8');
-        const bmpCwt = fs.readFileSync(path.join(root, 'submodules/cwtools-stellaris-config/config/interface/bitmapfonts.cwt'), 'utf8');
+        const guiCwt = fs.readFileSync(path.join(root, 'submodules/cwtools-stellaris-config/config/interface/gui_types.cwt'), 'utf8').replace(/\r\n/g, '\n');
+        const sprCwt = fs.readFileSync(path.join(root, 'submodules/cwtools-stellaris-config/config/interface/sprites.cwt'), 'utf8').replace(/\r\n/g, '\n');
+        const bmpCwt = fs.readFileSync(path.join(root, 'submodules/cwtools-stellaris-config/config/interface/bitmapfonts.cwt'), 'utf8').replace(/\r\n/g, '\n');
 
         expect(guiCwt).to.not.include('show_sound = "select_click"');
         expect(guiCwt).to.include('show_sound = <sound_effect>');

@@ -37,7 +37,7 @@ capability-domain: paradox
 
 ### 2.1 `@var` 常量与 `@[ ... ]` 内联算式
 - **全局常量**：`common/scripted_variables/*.txt`（跨文件可用，如 `@building_the_VSDD_cost = 120000`、`@ag_ancient_ringworld_jumpdrive_cooldown`）。
-- **文件级常量**：写在单个 `.txt` 顶部，仅本文件生效（如 `@entity_x = 0`、`@BlackHoleMegaShipyard_fleet_count = 4`、`@subsidy_multiplier_basic = 0.15`）。
+- **文件级常量**：写在单个 `.txt` 顶部，仅本文件**自身 `CReader`** 生效（如 `@entity_x = 0`、`@subsidy_multiplier_basic = 0.15`）；**不会**被该文件调用的 `inline_script` 继承，也**不会**在模板与调用方/子模板之间双向传播（`CW297`）。被 `inline_script` 直接引用的常量必须放在 `common/scripted_variables/*.txt`，或改为由调用方以 `PARAM = @local_var` 传参（实参会在调用方 `CReader` 中先求值再替换）。
 - **内联算式 `@[ ... ]`**：加载期求值，适合基于基础变量派生缩放值：
   ```pdx
   subtract_variable = {
@@ -260,3 +260,4 @@ controller? = { NOR = { ... } }
 8. **嵌套模板批量改参串改或注释误伤**：批量重命名参数时须分两步——先按**目标子模板**的映射表只改调用块中的 `script` 路径和左侧参数键（绝不改右侧值或原版路径如 `trait/subtitle/council_*`），再按**父模板**映射表改自身的 `$P$`/`[[P]`；头部 `# 参数说明：` 块只替换明确的 `$OLD$` 引用，不要全文盲替换备注里的散落英文单词（如 `GFX ID` 中的 `ID`），且必须严格保留行尾换行符。
 9. **纯字符串列表字段内部禁用 `inline_script`（`CW293`）**：`convert_to`、`building_sets`、`upgrades`、`prerequisites`、`zone_slots`、`size_restriction`、`class_restriction`、`tags`、`ai_tags`、`point_defence_targets` 在群星 4.6 源码中只逐项读取字面量字符串，不能在其 `{ ... }` 内写 `inline_script`；如需模板化，必须从外层定义块一级整块输出整个字段。
 10. **超出 `PostInit` 递归深度上限或引入循环依赖（`CW296`）**：`scripted_effect` 严守 `≤ 5` 层、`scripted_trigger` 与 `script_value` 严守 `≤ 10` 层（本地化 `$KEY$` 上限 `98` 层）；`inline_script` 虽无硬编码上限，仍建议控制在 `≤ 4` 层。
+11. **在 `inline_script` 中直接引用非全局 `@变量`（`CW297`）**：群星 4.6 `CreateInlineScriptReader` 为每次展开创建全新的 `CReader`（局部 `SReaderVariable` 表初始为空），**无法继承**调用方宿主文件或父模板定义的非全局 `@var`（含 `@[...]` 内引用的变量和动态拼接的 `@prefix_$PARAM$`）；模板自身定义的 `@var` 也不会回传调用方或传给子模板。须提升至 `common/scripted_variables/*.txt`，或通过调用参数 `PARAM = @local_var` 传入。

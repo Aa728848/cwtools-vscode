@@ -30,6 +30,7 @@ interface PersistedViewState {
     showAmbients?: boolean;
     showBoundaries?: boolean;
     scaleMode?: 'readable' | 'true';
+    scaleModeVersion?: number;
     inspectorCollapsed?: boolean;
     inspectorWidth?: number;
 }
@@ -287,7 +288,12 @@ let showAmbients = persistedViewState.showAmbients ?? true;
 let showBoundaries = persistedViewState.showBoundaries ?? true;
 let workspaceMode: WorkspaceMode = persistedViewState.workspaceMode ?? '3d';
 let editMode = false;
-let scaleMode: 'readable' | 'true' = persistedViewState.scaleMode ?? 'readable';
+// Version the preference once so legacy state created while readable scale was
+// the implicit default is migrated to game scale; later explicit choices persist.
+const SCALE_MODE_VERSION = 2;
+let scaleMode: 'readable' | 'true' = persistedViewState.scaleModeVersion === SCALE_MODE_VERSION
+    ? (persistedViewState.scaleMode ?? 'true')
+    : 'true';
 const BODY_DISPLAY_SIZE_SCALE = 0.6;
 const STAR_DISPLAY_SIZE_MULTIPLIER = 1.00;
 // Stellaris hard limit: no body may exist beyond this orbit distance from the system center
@@ -335,6 +341,7 @@ function persistViewState(): void {
         showAmbients,
         showBoundaries,
         scaleMode,
+        scaleModeVersion: SCALE_MODE_VERSION,
         inspectorCollapsed: document.body.classList.contains('inspector-collapsed'),
         inspectorWidth: sidePanel?.getBoundingClientRect().width,
     } satisfies PersistedViewState);

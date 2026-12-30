@@ -269,7 +269,7 @@ ring_irregular_test = {
         expect(ringAnchor.ringGroup?.totalAngle).to.equal(90);
     });
 
-    it('points entity_face_object offset toward target (minus 90 deg) and supports use_3d_location', () => {
+    it('keeps entity_face_object orientation separate from the entity_offset direction', () => {
         const [system] = parseSolarSystemFile(`
 face_target_test = {
     class = sc_g
@@ -292,15 +292,45 @@ face_target_test = {
     }
 }
 `);
-        // anchor_planet 在 (-100, 0)，use_3d_location = yes 时不再叠加 (7, 0) 偏移；
-        // 朝向 system_star (0, 0) 的方向为 +X，偏移 10 后应落在 (-90, 0)
+        // anchor_planet 在 (-100, 0)，use_3d_location = yes 时不叠加 (7, 0) 的轨道偏移。
+        // entity_face_object 不参与 entity_offset，未设置 base_angle_towards 时按 0° 放置，
+        // 即 (-sin(0), cos(0)) * 10 = (0, 10)。
         const vfx = system!.ambientObjects[0]!;
-        expect(vfx.resolvedX).to.be.closeTo(-90, 1e-6);
-        expect(vfx.resolvedY).to.be.closeTo(0, 1e-6);
+        expect(vfx.resolvedX).to.be.closeTo(-100, 1e-6);
+        expect(vfx.resolvedY).to.be.closeTo(10, 1e-6);
         expect(vfx.hasFaceTarget).to.equal(true);
+        expect(vfx.instances[0]!.angleDeg).to.be.closeTo(-95.710593, 1e-5);
         expect(vfx.use3dLocation).to.equal(true);
         expect(vfx.entityScaleToSize).to.equal(true);
         expect(vfx.locationBodyLine).to.equal(system!.bodies[1]!.line);
+    });
+
+    it('uses base_angle_towards for offset placement without implying an entity_face_object target', () => {
+        const [system] = parseSolarSystemFile(`
+base_angle_test = {
+    class = sc_g
+    planet = { class = star orbit_distance = 0 orbit_angle = 0 }
+    planet = {
+        class = pc_continental
+        orbit_distance = 100
+        orbit_angle = 0
+        init_effect = { save_event_target_as = base_planet }
+    }
+    init_effect = {
+        create_ambient_object = {
+            type = placed_vfx
+            location = event_target:base_planet
+            base_angle_towards = system_star
+            entity_offset = 10
+            use_3d_location = yes
+        }
+    }
+}
+`);
+        const vfx = system!.ambientObjects[0]!;
+        expect(vfx.resolvedX).to.be.closeTo(-90, 1e-6);
+        expect(vfx.resolvedY).to.be.closeTo(0, 1e-6);
+        expect(vfx.hasFaceTarget).to.equal(false);
     });
 
     it('places random_pos megastructures deterministically according to build_type', () => {

@@ -31,6 +31,8 @@ import { ParticleRenderer } from './particleRenderer';
 import type { ParticleEffect, ParticleTexturePayload } from './particleTypes';
 import { SkyboxEnvironment } from './skyboxEnvironment';
 import type { EnvironmentPreset } from './environmentTypes';
+import { SolarSystemNoiseRandom } from './solarSystemNoiseRandom';
+import { planetScaleForSystemZoom } from './solarSystemScale';
 import type {
     SolarEntityAssetPayload,
     SolarEntityAttachData,
@@ -180,8 +182,6 @@ const DEFAULT_PLANET_PLANE = -150.0;
 const ASTEROID_PLANE = -100.0;
 const PLANET_TO_MEGASTRUCTURE_SCALE = 0.045;
 const MOON_SCALE = 0.7;
-// ZOOM_STEPS_SYSTEM_PERCENTAGES = 1.0 档位对应的 PLANET_SCALE_SYSTEM 基准值
-const PLANET_SCALE_SYSTEM_DEFAULT = 0.5;
 
 const FALLBACK_CULTURES = [
     'mammalian_01',
@@ -283,6 +283,8 @@ export class SolarSystem3DView {
     private showAmbients = true;
     private showBoundaries = true;
     private readableScale = true;
+    private planetScaleFactor = planetScaleForSystemZoom(1.0);
+    private planetScaleRefreshTimer: number | null = null;
 
     private labels: LabelEntry[] = [];
     private pickables = new Map<number, PickableMeta>();
@@ -371,6 +373,7 @@ export class SolarSystem3DView {
             this.controls.addEventListener('change', () => {
                 this.needsRender = true;
             });
+            this.controls.addEventListener('end', () => this.schedulePlanetScaleRefresh());
 
             this.envController = new SkyboxEnvironment(renderer, this.scene, this.camera, {
                 hideDefaults: () => {
@@ -511,6 +514,7 @@ export class SolarSystem3DView {
         }
         this.controls.update();
         this.needsRender = true;
+        this.schedulePlanetScaleRefresh();
     }
 
     fit(includeBoundaries = false): void {
@@ -534,6 +538,7 @@ export class SolarSystem3DView {
         this.camera.position.copy(this.controls.target).add(offset);
         this.controls.update();
         this.needsRender = true;
+        this.schedulePlanetScaleRefresh();
     }
 
     resize(): void {
@@ -552,6 +557,8 @@ export class SolarSystem3DView {
         this.disposed = true;
         this.active = false;
         this.meshEpoch++;
+        if (this.planetScaleRefreshTimer !== null) window.clearTimeout(this.planetScaleRefreshTimer);
+        this.planetScaleRefreshTimer = null;
         this.lifetime.abort();
         if (this.rafId) cancelAnimationFrame(this.rafId);
         this.clearSceneGroups();
@@ -570,6 +577,25 @@ export class SolarSystem3DView {
 
     private scaleFactor(): number {
         return this.readableScale ? ORBIT_RENDER_READABLE : 1.0;
+    }
+
+    /** Game camera zoom is the distance from the orbit target divided by the system radius. */
+    private gamePlanetScaleForCurrentCamera(): number {
+        const system = this.currentSystem;
+        if (!system || !this.controls) return planetScaleForSystemZoom(1.0);
+        const distance = this.camera.position.distanceTo(this.controls.target);
+        return planetScaleForSystemZoom(distance / Math.max(1, system.innerRadius));
+    }
+
+    private schedulePlanetScaleRefresh(): void {
+        if (this.readableScale || !this.currentSystem) return;
+        if (this.planetScaleRefreshTimer !== null) window.clearTimeout(this.planetScaleRefreshTimer);
+        this.planetScaleRefreshTimer = window.setTimeout(() => {
+            this.planetScaleRefreshTimer = null;
+            if (this.disposed || this.readableScale || !this.currentSystem) return;
+            const nextFactor = this.gamePlanetScaleForCurrentCamera();
+            if (Math.abs(nextFactor - this.planetScaleFactor) > 0.005) this.rebuildScene(false);
+        }, 120);
     }
 
     private async applySystemEnvironment(): Promise<void> {
@@ -964,7 +990,7 @@ export class SolarSystem3DView {
             return planetSize * 0.1 * entityScale;
         }
         const moonFactor = body.bodyType === 'moon' ? MOON_SCALE : 1.0;
-        return planetSize * 0.1 * entityScale * moonFactor * PLANET_SCALE_SYSTEM_DEFAULT;
+        return planetSize * 0.1 * entityScale * moonFactor * this.planetScaleFactor;
     }
 
     private computeBodyVisualRadius(
@@ -1219,6 +1245,8 @@ export class SolarSystem3DView {
         this.clearSceneGroups();
         const sys = this.currentSystem;
         if (!sys) { this.needsRender = true; return; }
+        if (fitCamera) this.fit(false);
+        this.planetScaleFactor = this.gamePlanetScaleForCurrentCamera();
 
         const s = this.scaleFactor();
         let realMeshCount = 0;
@@ -1626,6 +1654,7 @@ export class SolarSystem3DView {
         }
 
         // 5. 环境物体（ambient_objects）：对齐 CAmbientObjectGraphicsManager
+        const ambientYawRandom = new SolarSystemNoiseRandom(1234);
         for (const amb of sys.ambientObjects) {
             const def = this.currentObjectDefs?.ambientObjects[amb.type];
             const asset = this.findAssetByName(def?.entity);
@@ -1641,7 +1670,6 @@ export class SolarSystem3DView {
             const effectiveScale = isScaledToHost
                 ? baseScale * hostMeta!.displaySize
                 : baseScale;
-            const yawRand = mulberry32(amb.line * 7919 + 17);
             const isStorm = asset ? this.isSystemScaleStormEntity(def?.entity, asset) : false;
 
             for (let i = 0; i < amb.instances.length; i++) {
@@ -1655,7 +1683,7 @@ export class SolarSystem3DView {
                 // 未显式指定 entity_face_object 时，源码按随机绕 Y 轴旋转
                 holder.rotation.y = amb.hasFaceTarget
                     ? -(inst.angleDeg * Math.PI) / 180
-                    : yawRand() * Math.PI * 2;
+                    : ambientYawRandom.nextYawRadians();
 
                 const loaded = asset ? this.buildAssetGroup(asset, epoch) : null;
                 let hitRadius = 3.5;
@@ -1707,7 +1735,6 @@ export class SolarSystem3DView {
         this.boundaryGroup.visible = this.showBoundaries;
         this.refreshSelectionRing();
 
-        if (fitCamera) this.fit(false);
         this.opts.onStatus(realMeshCount > 0 ? `3D (${realMeshCount} mesh)` : '3D');
         this.needsRender = true;
     }

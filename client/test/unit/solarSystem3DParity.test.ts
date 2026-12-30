@@ -7,6 +7,7 @@ describe('solar system 3D animation, attachment and ambient scale parity', () =>
     const protocol = fs.readFileSync(path.join(root, 'client/shared/solarSystemSceneProtocol.ts'), 'utf8');
     const host = fs.readFileSync(path.join(root, 'client/extension/solarSystemPanel.ts'), 'utf8');
     const webview = fs.readFileSync(path.join(root, 'client/webview/solarSystem3D.ts'), 'utf8');
+    const preview = fs.readFileSync(path.join(root, 'client/webview/solarSystemPreview.ts'), 'utf8');
 
     it('forwards locator parentJoint and resolves two-step .anim files relative to mesh directory', () => {
         expect(protocol).to.match(/parentJoint\?:\s*string;/);
@@ -55,5 +56,27 @@ describe('solar system 3D animation, attachment and ambient scale parity', () =>
         expect(webview).to.include('const invFrame = root.parent');
         expect(webview).to.not.include('box.getBoundingSphere(new THREE.Sphere())');
         expect(webview).to.include('const basePlaneY = def?.placeOnPlanetPlane === false');
+    });
+
+    it('defaults to game scale and migrates legacy implicit readable state once', () => {
+        expect(preview).to.include('const SCALE_MODE_VERSION = 2;');
+        expect(preview).to.include('persistedViewState.scaleModeVersion === SCALE_MODE_VERSION');
+        expect(preview).to.include("? (persistedViewState.scaleMode ?? 'true')");
+        expect(preview).to.include(": 'true';");
+        expect(preview).to.include('scaleModeVersion: SCALE_MODE_VERSION,');
+    });
+
+    it('uses the game noise generator and seed for unoriented ambient yaw', () => {
+        expect(webview).to.include("import { SolarSystemNoiseRandom } from './solarSystemNoiseRandom';");
+        expect(webview).to.include('const ambientYawRandom = new SolarSystemNoiseRandom(1234);');
+        expect(webview).to.include(': ambientYawRandom.nextYawRadians();');
+        expect(webview).to.not.include('yawRand() * Math.PI * 2');
+    });
+
+    it('recomputes planet and host-following scales when the camera zoom settles', () => {
+        expect(webview).to.include("import { planetScaleForSystemZoom } from './solarSystemScale';");
+        expect(webview).to.include("this.controls.addEventListener('end', () => this.schedulePlanetScaleRefresh());");
+        expect(webview).to.include('return planetSize * 0.1 * entityScale * moonFactor * this.planetScaleFactor;');
+        expect(webview).to.include('this.planetScaleFactor = this.gamePlanetScaleForCurrentCamera();');
     });
 });

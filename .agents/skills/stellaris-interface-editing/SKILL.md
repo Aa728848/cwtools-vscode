@@ -29,7 +29,7 @@ capability-domain: paradox
 
 ## 采集当前事实
 
-- 用 get_pdx_block 或 query_workspace_index 读取完整的目标块和父容器，不能只看知识工具的摘要。
+- 用 get_pdx_block 读取完整的目标块，并用 read_file 补读父容器上下文；query_workspace_index 只用于定位，不能只看知识工具或索引摘要。
 - .gui 中的 GFX_* 或精灵名必须继续沿 .gfx 链追到 textureFile、noOfFrames、horizontal、borderSize 和 default_frame。
 - effectButtonType 的效果标识必须追到当前项目或原版的脚本定义，例如 common/button_effects；不要只改名称。
 - custom_gui、事件窗口和引擎绑定的命名控件要先查明引用方。工具没有列出引用不等于没人引用。
@@ -44,8 +44,8 @@ capability-domain: paradox
 - if_resolution 使用逻辑屏幕尺寸；if_scaled_resolution 先按 UI 缩放折算。不要在一个分支里顺手改动不属于该分辨率的基线值。
 - gridBoxType 与 OverlappingElementsBoxType 的子控件位置由父布局计算；避免在父级布局已生效时重复手工定位。
 - 修改 sprite 时一并检查帧数、方向、边框和默认帧；修改滚动条时保持 track、slider 和按钮的方向一致。
--- 修改 position/size，或 text、font、format、maxWidth/maxHeight、sprite 引用、frame、orientation、origo、scale、rotation、alpha、clipping 等白名单标量属性时，使用 gui_draft 的 begin/update/validate/commit 流程，并遵守显式写入授权。
--- 需要改 margin、resolution 条件块、布局容器、按钮效果或增删子元素时，使用可审计的通用事务写入流程。不要用 gui_draft 超出其能力，也不要绕过诊断直接覆盖整文件。
+- 修改 position/size，或 text、font、format、maxWidth/maxHeight、sprite 引用、frame、orientation、origo、scale、rotation、alpha、clipping 等白名单标量属性时，使用 gui_draft 的 begin/update/validate/commit 流程，并遵守显式写入授权。
+- 需要改 margin、resolution 条件块、布局容器、按钮效果或增删子元素时，使用 edit_file 等通用文本编辑，按 get_pdx_block 返回的精确块边界改写；完成后重新运行诊断并验收预览。不要用 gui_draft 超出其能力，也不要绕过诊断直接覆盖整文件。
 
 ## 验证
 

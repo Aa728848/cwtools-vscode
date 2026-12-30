@@ -1,14 +1,14 @@
 ---
 name: stellaris-targeting-weights
 description: >-
-  Stellaris 4.6.0 舰船索敌与开火目标权重机制知识库（一手反编译源码核验版）。用于回答索敌 / 目标权重 / target weight / targeting / 开火目标（fire target）选择、舰船主目标（ship main target）、盾甲仇恨（shield & armor aggro）传言、`target_weights` 与 `ship_target_weight_mult` 怎么写、`target_focus` single/spread 区别、以及 `ai_weight` 与战斗索敌权重的区别等一切问题。内置两阶段乘法链公式与 10/50 tick 节流、19 个 defines 速查（含 4.6 新增不活跃强制脱战）、原版与 CWT 规则取证路径、十条常见误区。凡出现"为什么我的船不打那个目标""怎么让 AI 优先打小型舰""索敌权重怎么调"之类提问，先加载本技能再回答。
+  Stellaris 4.6.2 舰船索敌与开火目标权重机制知识库（一手反编译源码核验版）。用于回答索敌 / 目标权重 / target weight / targeting / 开火目标（fire target）选择、舰船主目标（ship main target）、盾甲仇恨（shield & armor aggro）传言、`target_weights` 与 `ship_target_weight_mult` 怎么写、`target_focus` single/spread 区别、以及 `ai_weight` 与战斗索敌权重的区别等一切问题。内置两阶段乘法链公式与 10/50 tick 节流、19 个 defines 速查（含 4.6 新增不活跃强制脱战）、原版与 CWT 规则取证路径、十条常见误区。凡出现"为什么我的船不打那个目标""怎么让 AI 优先打小型舰""索敌权重怎么调"之类提问，先加载本技能再回答。
 allowed-tools: query_targeting_weight, query_cwt_schema, query_rules, search_rule_capabilities, explain_scope, query_project_knowledge, explore_pdx_project, compare_definition_with_vanilla, grep, read_file
 capability-domain: both
 ---
 
 # Stellaris 舰船索敌权重机制技能 (Stellaris Targeting Weights Skill)
 
-本技能内置 **Stellaris 4.6.0**（Corona Borealis `5d0adbc59353f1e9b085e0a2c4cb3d1a`）一手反编译源码核验后的舰船索敌机制解读，覆盖 Stage 1 舰船层权重 `W(ship)`、Stage 2 武器层分数 `S(weapon)`、节流周期、`target_focus` (`single`/`spread`) 行为、`use_ship_main_target` 分派、全部脚本可调点与取证路径。
+本技能覆盖 Stage 1 舰船层权重 `W(ship)`、Stage 2 武器层分数 `S(weapon)`、节流周期、`target_focus` (`single`/`spread`) 行为、`use_ship_main_target` 分派、全部脚本可调点与取证路径。机制结构以 4.6.0 反编译为一手溯源基线（Corona Borealis `5d0adbc59353f1e9b085e0a2c4cb3d1a`），全部 19 个索敌 define、脱战 define、`target_weights` 与 `use_ship_main_target` 示例及核心目标选择分支已按 **Stellaris 4.6.2 (9281)** 原版脚本和 4.6.2 反编译复核；文中仍标为 4.6.0 的结构偏移与旧行号只用于定位该基线，不作为 4.6.2 二进制 ABI 契约。
 
 本仓库内的完整机制文档见 [docs/better_stellaris/17_ship_targeting_weights.md](../../../docs/better_stellaris/17_ship_targeting_weights.md)，伤害侧姊妹篇见 [docs/better_stellaris/16_combat_damage_resolution.md](../../../docs/better_stellaris/16_combat_damage_resolution.md)。
 
@@ -156,9 +156,9 @@ else (targetFocus == 1 spread 或 IsConfused):
 
 ### 2.1 defines（`common/defines/00_defines.txt`，`NCombat` / `NShip` 块）
 
-下表 19 条即"索敌可调 defines"全集（加附 4.6.0 新增不活跃强制脱战），规则侧位于 `submodules/cwtools-stellaris-config/config/common/defines.cwt`，均已补齐 `###` 公式文档（悬停与补全可见）。
+下表 19 条即"索敌可调 defines"全集（加附 4.6 新增不活跃强制脱战），数值已在 4.6.2 原版逐项复核且与 4.6.0 一致，规则侧位于 `submodules/cwtools-stellaris-config/config/common/defines.cwt`，均已补齐 `###` 公式文档（悬停与补全可见）。
 
-| # | 符号 | define 名 | 4.6.0 值 | 作用环节 |
+| # | 符号 | define 名 | 4.6.2 值（同 4.6.0） | 作用环节 |
 |---|---|---|---|---|
 | 1 | κsize | `COMBAT_SHIP_TARGETING_SIZE_MULT` | 0.03 | 尺寸项斜率 |
 | 2 | σmax | `COMBAT_SHIP_TARGETING_SIZE_MAX` | 10 | 尺寸封顶 |
@@ -240,18 +240,18 @@ S(weapon) = S2 + wk          wk = target_weights 表中该目标船尺寸名对�
 
 ### 3.3 本技能可用的只读工具（`allowed-tools` 核对表）
 
-| 工具 | 用途 | 分类（`client/extension/ai/tools/registry.ts`） |
+| 工具 | 用途 | 分类来源（cwtools-shared / DSH 适配） |
 |---|---|---|
-| `query_targeting_weight` | 按共享公式（`cwtools-shared`，已对齐 4.6.0）分解舰船层/武器层索敌权重链 | `paradox` / `workspace_read`（`isReadOnly = true`） |
-| `query_cwt_schema` | 查 CWT 规则 schema（字段类型、alias） | `paradox` / `workspace_read` |
-| `query_rules` | 查规则定义内容 | `paradox` / `workspace_read` |
-| `search_rule_capabilities` | 搜索规则能力/触发器效果 | `paradox` / `workspace_read` |
-| `explain_scope` | 解释 scope 与支持域 | `paradox` / `workspace_read` |
-| `query_project_knowledge` | 查项目内策展知识包（机制说明入口） | `paradox` / `workspace_read` |
-| `explore_pdx_project` | 跨文件结构化探索 mod 工程 | `paradox` / `workspace_read`（`lsp-limited`） |
-| `compare_definition_with_vanilla` | mod 定义 vs 原版定义对比（字段改动核对） | `paradox` / `workspace_read`（`lsp-limited`） |
-| `grep` | 全文检索 mod 与规则文件 | `shared` / `workspace_read`（`always`） |
-| `read_file` | 读取具体文件/行区间 | `shared` / `workspace_read`（`always`） |
+| `query_targeting_weight` | 按 `cwtools-shared` 共享公式分解舰船层/武器层索敌权重链；只读，非 CWT-only | `tools/registry.ts` 元数据（`workspace_read`、`isReadOnly = true`、`mcpSupportsCwtOnly = false`）；dsh-cwtool 将其映射为 Stellaris 专用 |
+| `query_cwt_schema` | 查 CWT 规则 schema（字段类型、alias） | 只读；`workspace_read` |
+| `query_rules` | 查规则定义内容 | 只读；`workspace_read` |
+| `search_rule_capabilities` | 搜索规则能力/触发器效果 | 只读；`workspace_read` |
+| `explain_scope` | 解释 scope 与支持域 | 只读；`workspace_read` |
+| `query_project_knowledge` | 查项目内策展知识包（机制说明入口） | 只读；`workspace_read` |
+| `explore_pdx_project` | 跨文件结构化探索 mod 工程 | 只读；`workspace_read`、`lsp-limited` |
+| `compare_definition_with_vanilla` | mod 定义 vs 原版定义对比（字段改动核对） | 只读；`workspace_read`、`lsp-limited` |
+| `grep` | 全文检索 mod 与规则文件 | 宿主通用只读检索工具 |
+| `read_file` | 读取具体文件/行区间 | 宿主通用只读工具 |
 
 扩展还提供可视化分析面板 **Analyze Targeting Weights**（`cwtools.targetWeights.open` / `cwtools.targetWeights.openAtCursor`，`client/extension/targetWeightPanel.ts`），与 `query_targeting_weight` 及 MCP 面共用 `submodules/cwtools-mcp/packages/cwtools-shared/src/tools/targetingWeights.ts` 的唯一实现。
 

@@ -66,6 +66,7 @@ const i18n: Record<string, { en: string; zh: string }> = {
     focus:          { en: 'Focus (F)',                     zh: '聚焦 (F)' },
     wireframe:      { en: 'Wireframe',                     zh: '线框' },
     locators:       { en: 'Locators',                      zh: '定位器' },
+    worldAxes:      { en: 'World axes',                    zh: '世界坐标轴' },
     disableNormals: { en: 'Disable Normals',               zh: '禁用法线' },
     bones:          { en: 'Bones',                          zh: '骨骼' },
     loading:        { en: 'Loading...',                     zh: '加载中...' },
@@ -216,6 +217,7 @@ const draftSummaryFiles = document.getElementById('draft-summary-files')!;
 const entityNameEl = toolbar.querySelector('.entity-name') as HTMLElement;
 const wireframeToggle = document.getElementById('chk-wireframe') as HTMLInputElement;
 const locatorToggle = document.getElementById('chk-locators') as HTMLInputElement;
+const worldAxesToggle = document.getElementById('chk-world-axes') as HTMLInputElement;
 const meshLocatorToggle = document.getElementById('chk-mesh-locators') as HTMLInputElement;
 const gridSnapToggle = document.getElementById('chk-grid-snap') as HTMLInputElement;
 const rotationSnapToggle = document.getElementById('chk-rotation-snap') as HTMLInputElement;
@@ -620,6 +622,7 @@ function initThree() {
     worldAxesHelper = new THREE.AxesHelper(1.5);
     worldAxesHelper.name = '__world_axes_helper';
     worldAxesHelper.renderOrder = 20;
+    worldAxesHelper.visible = worldAxesToggle.checked;
     const axesMaterial = worldAxesHelper.material;
     for (const material of Array.isArray(axesMaterial) ? axesMaterial : [axesMaterial]) {
         material.depthTest = false;
@@ -3759,6 +3762,10 @@ wireframeToggle.addEventListener('change', () => {
 locatorToggle.addEventListener('change', () => {
     refreshLocatorVisualVisibility();
     if (!locatorToggle.checked) deselectLocator();
+});
+
+worldAxesToggle.addEventListener('change', () => {
+    if (worldAxesHelper) worldAxesHelper.visible = worldAxesToggle.checked;
 });
 
 meshLocatorToggle.addEventListener('change', () => {

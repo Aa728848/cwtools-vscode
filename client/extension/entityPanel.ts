@@ -2334,6 +2334,10 @@ export class EntityPanel {
             <input type="checkbox" id="chk-locators" checked>
             <div class="icon-btn-content"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg></div>
         </label>
+        <label class="toolbar-checkbox-btn" data-i18n-title="worldAxes">
+            <input type="checkbox" id="chk-world-axes" checked>
+            <div class="icon-btn-content"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="12" y1="12" x2="21" y2="12"/><line x1="12" y1="12" x2="12" y2="3"/><line x1="12" y1="12" x2="4" y2="20"/><circle cx="12" cy="12" r="2"/></svg></div>
+        </label>
         <label class="toolbar-checkbox-btn" title="${locale.startsWith('zh') ? '显示 Mesh 自带定位器' : 'Show mesh locators'}">
             <input type="checkbox" id="chk-mesh-locators" checked>
             <div class="icon-btn-content"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2 3.5 6.5 12 11l8.5-4.5L12 2Z"/><path d="M3.5 6.5V16L12 21l8.5-5V6.5M12 11v10"/><circle cx="12" cy="11" r="2.2" fill="currentColor" stroke="none"/></svg></div>

@@ -136,7 +136,5 @@
     "configuration.stellarisLanguageServices.shipIcons.meshOverrides.description": "Manual model replacement per ship size, used by the \"Generate Ship Icon Sheet from Models\" command. Each key is a ship size; the value is an entity name or a .mesh path relative to the game root, or a list of them. Entries ending in .mesh are read as paths, the rest as entity names; a non-empty list replaces that size's resolved section chain.",
     "configuration.stellarisLanguageServices.diagnostics.ignoredKeys.description": "Diagnostic codes or message fragments suppressed in this workspace. The legacy ai.ignoredDiagnostics value is read as a compatibility fallback.",
     "configuration.stellarisLanguageServices.diagnostics.enhanced.description": "Enrich CWTools diagnostics with localized explanations and related information.",
-    "commands.cwtools.ai.manageIgnoredDiagnostics.title": "Manage Ignored Diagnostics",
-    "configuration.stellarisLanguageServices.media.imageMagickPath.description": "ImageMagick executable used by convert_image_to_dds. Leave empty to use magick from PATH.",
-    "configuration.stellarisLanguageServices.media.ffmpegPath.description": "ffmpeg executable used by convert_audio. Leave empty to use ffmpeg from PATH."
+    "commands.cwtools.ai.manageIgnoredDiagnostics.title": "Manage Ignored Diagnostics"
 }

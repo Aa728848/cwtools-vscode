@@ -14,6 +14,8 @@ cwtools-mcp 的工具按底层命令逐个暴露：六个游戏定义查询各�
 - 删除 `get_lsp_status`：每个依赖加载的结果已携带 readiness，独立健康快照没有新的任务证据。
 - 删除 `get_completion_at` 及仅由它使用的 cwtools-shared 补全函数：补全候选属于编辑器交互，Agent 应使用规则、schema 和定义查询；后端的 `cwtools.ai.getCompletionContext` 也不再是必需命令。
 - 删除 `get_entity_info`：单文件缓存摘要与 `explore_pdx_project` 的实时语义图重复，后端 `cwtools.ai.getEntityInfo` 不再是必需命令。
+- 删除 `convert_image_to_dds`、`convert_audio`、`deploy_mod_asset`：它们分别封装外部转换程序和普通文件复制，不提供 CWTools 解析证据，也没有技能依赖；只适用于某一主机的便利封装不应占用通用 Agent 工具面。对应实现、测试、宿主命令端口与扩展的媒体路径设置一并删除。
+- 删除 `remove_ignored_diagnostic`：它修改用户诊断忽略项而非 Mod 内容，保留只读的 `get_ignored_diagnostics` 用于核对被隐藏的诊断，忽略项由用户自行管理。
 - 保留 `get_semantic_catalog`：独立 dsh-cwtools 工作台的 Event 视图用它构建跨文件事件图，它仍有非 Agent 的结构化消费方；本轮不把它误删成无效能力。
 - 保留 `query_interface_knowledge`、`query_targeting_weight` 等结构化知识或计算入口，因为对应技能把它们当作事实来源或计算原语；知识本身已在技能中，不代表可计算查询也是冗余。
 
@@ -25,7 +27,8 @@ cwtools-mcp 的工具按底层命令逐个暴露：六个游戏定义查询各�
 
 ## Consequences
 
-- 工具目录从 62 个入口降为 52 个，工具定义文本从约 87,252 字符降为约 80,769 字符；八个旧查询入口收为两个新的族入口。
+- 工具目录从 62 个入口降为 48 个，工具定义文本从约 87,252 字符降为约 77,138 字符；八个旧查询入口收为两个新的族入口。
+- 写入/初始化工具保留七个：`gui_draft`、`ship_design_draft`、`static_galaxy_draft`、`write_localisation`、`typed_pdx_write`、`candidate_transaction`、`initialize_project`。
 - 旧名称不再是可调用或可披露的工具；扩展桥、dsh-cwtools 设置页与提示、工作台 UI、内置技能和回归测试都已改用新入口。
 - cwtools-shared 不再要求后端实现 `cwtools.ai.getEntityInfo` 或 `cwtools.ai.getCompletionContext`。
-- 相关改动在 cwtools-mcp 通过完整契约测试；dsh-cwtools 的 Host/Client 测试与类型检查通过；主扩展类型检查及受影响的桥接 / 知识测试通过。未声称运行主扩展完整单测或真实游戏项目写入验证。
+- 相关改动在 cwtools-mcp 通过完整契约测试；dsh-cwtools 的 143 项测试与类型检查通过；主扩展类型检查及受影响的设置、桥接与知识测试通过。未声称运行主扩展完整单测或真实游戏项目写入验证。

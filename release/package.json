@@ -884,16 +884,6 @@
                         "type": "boolean",
                         "default": true,
                         "description": "%configuration.stellarisLanguageServices.diagnostics.enhanced.description%"
-                    },
-                    "stellarisLanguageServices.media.imageMagickPath": {
-                        "type": "string",
-                        "default": "",
-                        "description": "%configuration.stellarisLanguageServices.media.imageMagickPath.description%"
-                    },
-                    "stellarisLanguageServices.media.ffmpegPath": {
-                        "type": "string",
-                        "default": "",
-                        "description": "%configuration.stellarisLanguageServices.media.ffmpegPath.description%"
                     }
                 }
             },

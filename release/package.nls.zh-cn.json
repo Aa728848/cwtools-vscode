@@ -136,7 +136,5 @@
     "configuration.stellarisLanguageServices.shipIcons.meshOverrides.description": "按舰船尺寸手动指定模型，供「从模型生成舰船顶部图标表」命令使用。键是舰船尺寸，值是实体名或相对游戏根的 .mesh 路径，也可以是多条组成的数组；以 .mesh 结尾的条目按路径读取，其余按实体名解析。非空列表会替代该尺寸原本解析出的分段链。",
     "configuration.stellarisLanguageServices.diagnostics.ignoredKeys.description": "在当前工作区忽略的诊断代码或消息片段。为兼容旧配置，仍会读取 ai.ignoredDiagnostics。",
     "configuration.stellarisLanguageServices.diagnostics.enhanced.description": "使用本地化说明和关联信息增强 CWTools 诊断。",
-    "commands.cwtools.ai.manageIgnoredDiagnostics.title": "管理忽略的诊断",
-    "configuration.stellarisLanguageServices.media.imageMagickPath.description": "convert_image_to_dds 使用的 ImageMagick 可执行文件。留空则使用 PATH 中的 magick。",
-    "configuration.stellarisLanguageServices.media.ffmpegPath.description": "convert_audio 使用的 ffmpeg 可执行文件。留空则使用 PATH 中的 ffmpeg。"
+    "commands.cwtools.ai.manageIgnoredDiagnostics.title": "管理忽略的诊断"
 }

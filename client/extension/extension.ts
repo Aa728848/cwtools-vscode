@@ -1246,8 +1246,6 @@ export async function activate(context: ExtensionContext) {
 		lspHost: bridgeLspHost,
 		enableWrites: true,
 		allowedTools: [...MCP_WRITE_TOOL_NAMES],
-		imageMagickPath: workspace.getConfiguration('stellarisLanguageServices.media').get<string>('imageMagickPath', ''),
-		ffmpegPath: workspace.getConfiguration('stellarisLanguageServices.media').get<string>('ffmpegPath', ''),
 		forceStart: false,
 	});
 	bridgeHost.ide = createIdeHost(workspaceRoot || process.cwd(), context.extensionPath, indexService, path.join(context.globalStorageUri.fsPath, 'gui-evidence'));

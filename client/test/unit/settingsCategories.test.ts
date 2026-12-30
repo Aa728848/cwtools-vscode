@@ -26,7 +26,6 @@ describe('extension settings categories', () => {
 		expect(new Set(settingKeys).size).to.equal(settingKeys.length);
 		expect(settingKeys).to.include('stellarisLanguageServices.editor.codeLens.enabled');
 		expect(settingKeys).to.include('stellarisLanguageServices.diagnostics.ignoredKeys');
-		expect(settingKeys).to.include('stellarisLanguageServices.media.ffmpegPath');
 
 		for (const filename of ['package.nls.json', 'package.nls.zh-cn.json', 'package.nls.zh.json']) {
 			const messages = JSON.parse(fs.readFileSync(path.resolve(path.dirname(manifestPath), filename), 'utf8')) as Record<string, unknown>;

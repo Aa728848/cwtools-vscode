@@ -11015,14 +11015,27 @@ type Server(client: ILanguageClient) =
                             | Choice2Of2 error -> Some error
                             | Choice1Of2 limit ->
                                 let kindFilter = shaderStringProperty "kind" fields |> Option.defaultValue "all"
-                                let validKinds = set [ "all"; "effect"; "maincode"; "constantbuffer"; "state" ]
+                                let validKinds =
+                                    set
+                                        [ "all"
+                                          "effect"
+                                          "maincode"
+                                          "constantbuffer"
+                                          "state"
+                                          "struct"
+                                          "sampler"
+                                          "resource"
+                                          "hlsl_type"
+                                          "hlsl_function"
+                                          "hlsl_variable"
+                                          "macro" ]
 
                                 if not (validKinds.Contains kindFilter) then
                                     Some(
                                         shaderErrorJson
                                             operation
                                             "kind"
-                                            (sprintf "unknown kind \"%s\"; expected one of: all, effect, maincode, constantbuffer, state." kindFilter)
+                                            (sprintf "unknown kind \"%s\"; expected one of: %s." kindFilter (String.concat ", " (Set.toList validKinds)))
                                     )
                                 else
                                     let filter = shaderStringProperty "filter" fields

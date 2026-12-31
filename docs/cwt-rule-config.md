@@ -532,6 +532,10 @@ Support: Shared.
 
 Use aliases when a structure appears in several files or represents a stable game concept. Avoid broad catch-all aliases that hide the domain meaning.
 
+### Declarative Shader Schema
+
+Stellaris Shader render-state and Sampler constraints live in `config/shader/state_constraints.cwt` under standard `enums` plus `alias[shader:state_rules]`. The `shader` alias group is a CWT data contract consumed by `PdxShaderSemantics`, not a game-file type or validation rule. Field leaves use ordinary CWT kinds such as `bool`, `int`, `float`, and `enum[...]`; WriteMask uses a quoted `re:` literal pattern with `## completion_type` naming its sample enum. Changing that file updates Shader diagnostics and completion after rules reload. Include precedence, effect references, HLSL binding, stage restrictions, and ABI evidence remain backend semantics because they require graph/compilation behavior that field rules cannot express.
+
 ### Scopes and Links
 
 Scopes:
@@ -1402,6 +1406,10 @@ immediate = {
 支持：Shared。
 
 当结构在多个文件中出现，或代表稳定游戏概念时，适合抽成 alias。不要创建过宽的兜底 alias，让领域含义变模糊。
+
+### 声明式 Shader Schema
+
+Stellaris Shader 的渲染状态与 Sampler 约束维护在 `config/shader/state_constraints.cwt`，使用标准 `enums` 与 `alias[shader:state_rules]`。`shader` alias 组是供 `PdxShaderSemantics` 读取的 CWT 数据契约，不是游戏文件类型或校验规则。字段叶子使用普通 CWT 类型，如 `bool`、`int`、`float`、`enum[...]`；WriteMask 使用带引号的 `re:` 字面量模式，并用 `## completion_type` 指向补全样例枚举。修改该文件后，规则重载会同步更新 Shader 诊断与补全。Include 优先级、Effect 引用、HLSL 绑定、阶段约束和 ABI 证据仍留在后端，因为它们依赖字段规则无法表达的图遍历与编译行为。
 
 ### 作用域与链接
 

@@ -108,56 +108,84 @@
           "comment": "Effect EffectName",
           "match": "\\b(Effect)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
-            "1": { "name": "keyword.control.pdx-shader" },
-            "2": { "name": "entity.name.function.effect.pdx-shader" }
+            "1": {
+              "name": "keyword.control.pdx-shader"
+            },
+            "2": {
+              "name": "entity.name.function.effect.pdx-shader"
+            }
           }
         },
         {
           "comment": "MainCode ShaderEntryName",
           "match": "\\b(MainCode)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
-            "1": { "name": "keyword.control.pdx-shader" },
-            "2": { "name": "entity.name.function.maincode.pdx-shader" }
+            "1": {
+              "name": "keyword.control.pdx-shader"
+            },
+            "2": {
+              "name": "entity.name.function.maincode.pdx-shader"
+            }
           }
         },
         {
           "comment": "VertexStruct StructName",
           "match": "\\b(VertexStruct)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
-            "1": { "name": "storage.type.struct.pdx-shader" },
-            "2": { "name": "entity.name.type.struct.pdx-shader" }
+            "1": {
+              "name": "storage.type.struct.pdx-shader"
+            },
+            "2": {
+              "name": "entity.name.type.struct.pdx-shader"
+            }
           }
         },
         {
           "comment": "ConstantBuffer( BufferName, slot, offset )",
           "match": "\\b(ConstantBuffer)\\s*\\(\\s*([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
-            "1": { "name": "storage.type.buffer.pdx-shader" },
-            "2": { "name": "entity.name.type.buffer.pdx-shader" }
+            "1": {
+              "name": "storage.type.buffer.pdx-shader"
+            },
+            "2": {
+              "name": "entity.name.type.buffer.pdx-shader"
+            }
           }
         },
         {
           "comment": "BlendState StateName",
           "match": "\\b(BlendState)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
-            "1": { "name": "keyword.control.pdx-shader" },
-            "2": { "name": "entity.name.type.state.pdx-shader" }
+            "1": {
+              "name": "keyword.control.pdx-shader"
+            },
+            "2": {
+              "name": "entity.name.type.state.pdx-shader"
+            }
           }
         },
         {
           "comment": "DepthStencilState StateName",
           "match": "\\b(DepthStencilState)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
-            "1": { "name": "keyword.control.pdx-shader" },
-            "2": { "name": "entity.name.type.state.pdx-shader" }
+            "1": {
+              "name": "keyword.control.pdx-shader"
+            },
+            "2": {
+              "name": "entity.name.type.state.pdx-shader"
+            }
           }
         },
         {
           "comment": "RasterizerState StateName",
           "match": "\\b(RasterizerState)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
-            "1": { "name": "keyword.control.pdx-shader" },
-            "2": { "name": "entity.name.type.state.pdx-shader" }
+            "1": {
+              "name": "keyword.control.pdx-shader"
+            },
+            "2": {
+              "name": "entity.name.type.state.pdx-shader"
+            }
           }
         }
       ]
@@ -203,7 +231,7 @@
           "patterns": [
             {
               "name": "support.constant.state.pdx-shader",
-              "match": "\\b(SRC_ALPHA|INV_SRC_ALPHA|ONE|ZERO|SRC_COLOR|INV_SRC_COLOR|DEST_ALPHA|INV_DEST_ALPHA|DEST_COLOR|INV_DEST_COLOR|RED|GREEN|BLUE|ALPHA|RED\\|GREEN\\|BLUE|RED\\|GREEN\\|BLUE\\|ALPHA|none|cw|ccw|CULL_NONE|CULL_BACK|CULL_FRONT|solid|wireframe|FILL_SOLID|FILL_WIREFRAME|DEPTH_WRITE_ALL|DEPTH_WRITE_ZERO)\\b"
+              "match": "(?i)\\b(?:zero|one|src_color|inv_src_color|src_alpha|inv_src_alpha|dest_alpha|inv_dest_alpha|dest_color|inv_dest_color|src_alpha_sat|blend_factor|inv_blend_factor|src1_color|inv_src1_color|src1_alpha|inv_src1_alpha|blend_op_add|blend_op_subtract|blend_op_rev_subtract|blend_op_min|blend_op_max|none|point|linear|anisotropic|wrap|mirror_once|mirror|clamp|border|2d|3d|shadow|cube|cull_none|cull_front|cull_back|front|back|fill_wireframe|fill_solid|depth_write_zero|depth_write_all|comparison_never|comparison_less|comparison_equal|comparison_less_equal|comparison_greater|comparison_not_equal|comparison_greater_equal|comparison_always|stencil_op_keep|stencil_op_zero|stencil_op_replace|stencil_op_incr_sat|stencil_op_decr_sat|stencil_op_invert|stencil_op_incr|stencil_op_decr|all|red|green|blue|alpha)\\b"
             },
             {
               "name": "constant.character.escape.pdx-shader",

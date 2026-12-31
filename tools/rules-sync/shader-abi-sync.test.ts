@@ -165,8 +165,6 @@ describe('Stellaris Shader ABI auto merge', () => {
         expect(result.audit.game_version).to.equal('4.4.7');
         expect(result.audit.confirmed_engine_entries).to.deep.equal([
             'engineeffect|gfx/fx/main.shader',
-            'neweffect|gfx/fx/extra.shader',
-            'othereffect|gfx/fx/main.shader',
         ]);
         const universe = result.audit.candidate_universe as Record<string, unknown>;
         expect(universe).to.include({
@@ -224,6 +222,7 @@ describe('Stellaris Shader ABI auto merge', () => {
         const entries = result.catalog.entries as Array<Record<string, unknown>>;
         expect(entries).to.have.length(3);
         expect(entries.every(entry => entry.evidence === 'automatic_inventory')).to.equal(true);
+        expect(result.audit.confirmed_engine_entries).to.deep.equal([]);
         expect(result.mergeReport.from_version).to.equal('unknown');
         expect(result.rendererContracts).to.equal(undefined);
         const contracts = result.mergeReport.renderer_contracts as { skipped: boolean };

@@ -9,7 +9,8 @@ const INVENTORY_SCHEMA = 'cwtools/shader-abi-inventory/v1';
 const MERGE_REPORT_SCHEMA = 'cwtools/shader-abi-merge-report/v1';
 const AUTO_EVIDENCE = 'automatic_inventory';
 const AUTO_NOTE = 'Auto-registered from the gfx/FX inventory scan; not reviewed engine evidence.';
-const CATALOG_REVIEW_POLICY = 'Entries are auto-registered from the gfx/FX inventory scan with automatic_inventory evidence and classify as engine entry points. Manually reviewed entries keep their original evidence across version upgrades while their declaration still exists.';
+const RENDERER_SCHEMA = 'cwtools/sprite-renderer-contracts v1. Version-matched mappings curated from the official Stellaris interface and gfx/FX corpus. A contract confirms only the listed Effect entry points for the exact renderer subtype and shader file.';
+const CATALOG_REVIEW_POLICY = 'Entries with automatic_inventory evidence record scanned Effect declarations and never classify as engine entry points. Only manually reviewed evidence can classify an Effect as engine_hardcoded. Reviewed entries keep their evidence across version upgrades while their declaration still exists.';
 const EVIDENCE = new Set(['manual_runtime_test', 'executable_observation', 'official_vanilla_contract', AUTO_EVIDENCE]);
 const RENAME_POLICIES = new Set(['forbidden', 'allowed']);
 
@@ -170,7 +171,6 @@ function mergeRendererContracts(
     if (!isRecord(value) || !Array.isArray(value.contracts)) {
         return { document: undefined, kept: 0, dropped: [] };
     }
-    const schema = typeof value._schema === 'string' && value._schema.trim() ? value._schema : 'cwtools/sprite-renderer-contracts v1';
     const keptContracts: unknown[] = [];
     const dropped: DroppedRendererContract[] = [];
     const seen = new Set<string>();
@@ -205,7 +205,7 @@ function mergeRendererContracts(
         keptContracts.push({ ...item, game: inventory.game, game_version: inventory.gameVersion });
     });
     return {
-        document: { _schema: schema, contracts: keptContracts },
+        document: { _schema: RENDERER_SCHEMA, contracts: keptContracts },
         kept: keptContracts.length,
         dropped,
     };
@@ -266,7 +266,10 @@ export function buildShaderAbiAutoMerge(input: ShaderAbiAutoMergeInput): ShaderA
     }
 
     const entries = [...carried, ...added].sort((left, right) => catalogIdentity(left).localeCompare(catalogIdentity(right)));
-    const confirmedIdentities = entries.map(catalogIdentity).sort();
+    const confirmedIdentities = entries
+        .filter(entry => entry.evidence !== AUTO_EVIDENCE)
+        .map(catalogIdentity)
+        .sort();
 
     const contracts = mergeRendererContracts(input.existingRendererContracts, inventory, declarationIdentities);
 

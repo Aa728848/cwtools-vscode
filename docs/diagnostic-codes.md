@@ -1037,12 +1037,12 @@ MainCode name, or add the file that defines it to `Includes`.
 
 Effect 引用了未定义的 `VertexShader` / `PixelShader` / `GeometryShader` MainCode（解析范围是当前编译单元：根 `.shader` 文件及其 `Includes` 传递闭包）。检查名称拼写，或把定义该 MainCode 的文件加入 `Includes`。
 
-Note: vanilla Stellaris 4.4.6 ships a few such references
+Note: vanilla Stellaris 4.6.2 ships a few such references
 (`PixelLineLegacy`, `VertexPdxMeshShieldHitEffectSkinned`) that resolve to
 nothing on disk — they are engine-provided or legacy entry points, recorded as
 pending-classification compatibility samples. Do not auto-fix them.
 
-注意:原版 Stellaris 4.4.6 中存在少量此类引用(`PixelLineLegacy`、
+注意:原版 Stellaris 4.6.2 中存在少量此类引用(`PixelLineLegacy`、
 `VertexPdxMeshShieldHitEffectSkinned`),在磁盘上没有对应定义,可能是引擎内置
 或遗留入口,已记录为待分类兼容样本。**不要**对它们应用自动修复。
 
@@ -1119,6 +1119,23 @@ selected malformed token and must not guess an engine identifier.
 delimiter 没有匹配 opener。该错误属于局部语法失败；修复只能替换明确选中的
 错误 token，不得猜测引擎标识符。
 
+## CWFX401
+
+**Invalid Shader state/Sampler enum value (W)** — a BlendState, DepthStencilState,
+RasterizerState, or Sampler field contains a literal outside the set accepted by
+the Stellaris 4.6.2 parser. Field names, enum members, scalar kinds, and the
+WriteMask literal regex come from `config/shader/state_constraints.cwt`; changing
+that CWT data updates both validation and completion without a backend rebuild. Filters, address modes, texture types, blend
+factors/operations, write masks, comparisons, stencil operations, cull modes, and
+fill modes are checked from `GfxStringToFilterType`, `GfxStringToTextureType`,
+`GfxStringToBlendMode`, `GfxStringToWriteMask`, and the depth/fill/cull converters.
+Write masks are `ALL` or `|` combinations of `RED`/`GREEN`/`BLUE`/`ALPHA`; numeric
+masks such as `0x0F` are not accepted. Compile-time expressions and macros are
+intentionally skipped. No automatic rewrite is offered because changing state
+semantics is an art-direction/engine-behavior decision.
+
+**Shader 渲染状态/Sampler 枚举值错误 (W)** — BlendState、DepthStencilState、RasterizerState 或 Sampler 的字面量不属于 Stellaris 4.6.2 解析器接受的集合。字段名、枚举成员、标量种类与 WriteMask 字面量正则来自 `config/shader/state_constraints.cwt`，修改该 CWT 数据即可同时更新校验与补全，无需改后端代码。诊断按 `GfxStringToFilterType`、`GfxStringToTextureType`、`GfxStringToBlendMode`、`GfxStringToWriteMask` 及深度/填充/剔除转换函数核对过滤器、寻址模式、纹理类型、混合因子/运算、写掩码、比较、模板操作、剔除与填充模式。写掩码只能是 `ALL` 或 `RED`/`GREEN`/`BLUE`/`ALPHA` 的 `|` 组合，`0x0F` 这类数值掩码不合法。编译期表达式与宏会被跳过。由于修改状态语义会影响画面与引擎行为，不提供自动改写。
+
 ## CWFX402
 
 **Stage-restricted intrinsic used from a vertex entry (W)** — a pixel-stage
@@ -1140,6 +1157,17 @@ is never automatic because engine and renderer bindings may be ABI-sensitive.
 **潜在资源寄存器冲突 (W)** — 两个声明可在同一平台变体生效，并使用相同
 register class/index；presence condition 互斥的声明不冲突。由于引擎与 renderer
 绑定可能属于 ABI，绝不自动改寄存器编号。
+
+## CWFX404
+
+**Invalid Shader boolean or numeric literal (W)** — a verified boolean property
+(`BlendEnable`, `AlphaTest`, `FrontCCW`, or `DepthEnable`) must be
+`yes`/`no`/`true`/`false`, and verified numeric Sampler fields (`MaxAnisotropy`,
+`Index`, or `MipMapLodBias`) must parse as a finite integer or floating-point
+number. Macro and expression values are skipped. This is a local literal check;
+no quick fix guesses the intended value.
+
+**Shader 布尔或数值字面量错误 (W)** — 已核实的布尔字段（`BlendEnable`、`AlphaTest`、`FrontCCW`、`DepthEnable`）必须为 `yes`/`no`/`true`/`false`；已核实的 Sampler 数值字段（`MaxAnisotropy`、`Index`、`MipMapLodBias`）必须能解析为有限整数或浮点数。宏和表达式值会被跳过。该检查只验证局部字面量，不猜测应改成什么数值。
 
 ## Target taxonomy for new codes / 新错误码的目标分组
 

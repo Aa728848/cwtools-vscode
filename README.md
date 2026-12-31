@@ -19,7 +19,7 @@ Core language features cover Stellaris, Hearts of Iron IV, Europa Universalis IV
 | --- | --- |
 | Script & localisation | Diagnostics, completion, hover (with Stellaris engine-cost and hardcoded-behaviour notes), go-to-definition, references, symbols, CodeLens, inlay hints, and aura tooltip localisation generation. |
 | Visual editors | Interactive views for Stellaris GUI, global ship designs, 3D solar systems, static galaxies, entities, animations, particles, technology trees, event chains, weapon targeting weights, and ship top-icon DDS sheets. |
-| Shader editing | Compile-unit-aware diagnostics, navigation, completion, formatting, rename, and semantic highlighting for `.shader` and `.fxh` files. |
+| Shader editing | Compile-unit-aware diagnostics, navigation, completion, formatting, rename, and semantic highlighting for `.shader` and `.fxh` files; 4.6.2 CWT-driven render-state and sampler field/value checks. |
 | CWT rule authoring | Dedicated `cwt` language support (`CWT0xx`–`CWT9xx` diagnostics, context completion, cross-file navigation, validated hot-swap into the game model, and CWT-only mode without a game install). |
 | Vanilla & Workshop | File/block vanilla diffing, selective block migration, and `.gitignore`/`.steamignore`-aware Steam Workshop uploading. |
 | External agents & MCP | Paradox/CWTools semantic queries, project initialization, whitelisted writes, skills, and on-demand GUI visual evidence via standalone `cwtools-mcp` or the native DSH plugin. |
@@ -74,7 +74,7 @@ The extension no longer includes a built-in Agent, Provider pool, or inline AI c
 
 - **Bridge or Standalone**: reuse the active VS Code CWTools host, or start an independent LSP with the same project detection and capability gates.
 - **Project initialization**: `initialize_project` generates the V4 project profile and V7 SQLite knowledge pack without a chat command. This is the explicit opt-in: startup and file saves do not create project files, and incremental refresh starts only after a project has been initialized. Unsupported or ambiguous workspaces return `project_unsupported` without writing `.cwtools` or `CWTOOLS.md`.
-- **Domain workflows**: semantic/rule/asset/Shader queries, whitelisted writes, Archetype extraction, and Paradox skills are shared across MCP and DSH. The npm MCP package bundles four Stellaris authoring skills, including Interface editing, as on-demand resources available even in unsupported workspaces. Interface knowledge now cites 4.6 source functions, vanilla GUI corpus evidence, and current parser/preview support instead of the stale Wiki snapshot.
+- **Domain workflows**: semantic/rule/asset/Shader queries, whitelisted writes, Archetype extraction, and Paradox skills are shared across MCP and DSH. The npm MCP package bundles five Stellaris authoring skills, including Interface editing and PDX Shader auditing, as on-demand resources available even in unsupported workspaces. Interface knowledge cites 4.6 source functions, vanilla GUI corpus evidence, and current parser/preview support; the Shader skill uses compile-unit, platform-variant, caller, reachability, and ABI-evidence queries instead of treating automatic inventory as proof of an engine entry.
 - **IDE evidence**: an active editor host can return IDE context, open visual editors, and capture bounded GUI Before/After/Diff artifacts. The external Agent controls its own plan and verification loop.
 
 ```sh
@@ -131,7 +131,7 @@ Stellaris Language Serves 是一款面向 Paradox Mod 开发的 VS Code 扩展�
 | --- | --- |
 | 脚本与本地化 | 诊断、补全、悬停（含 Stellaris 反编译引擎开销与硬编码行为说明）、跳转、引用、符号、CodeLens、嵌入提示与光环 Tooltip 本地化生成。 |
 | 可视化编辑器 | Stellaris GUI、全局舰船设计、3D 恒星系、静态银河、实体/动画/粒子、科技树、事件链、武器索敌权重分析与舰船顶部图标 DDS 表渲染。 |
-| Shader 编辑 | 按真实编译单元提供 `.shader` / `.fxh` 诊断、跳转、补全、格式化、重命名与语义高亮。 |
+| Shader 编辑 | 按真实编译单元提供 `.shader` / `.fxh` 诊断、跳转、补全、格式化、重命名与语义高亮；包含由 4.6.2 源码核验并通过 CWT 配置维护的渲染状态与 Sampler 字段/合法值检查。 |
 | CWT 规则编写 | 独立的 `cwt` 语言支持（`CWT0xx`–`CWT9xx` 诊断、上下文补全、跨文件跳转、校验通过后安全热替换，以及无需游戏安装的 CWT-only 模式）。 |
 | 原版对比与工坊 | 文件/代码块原版差异对比、按块或批量迁移，以及遵循 `.gitignore`/`.steamignore` 的 Steam 创意工坊上传。 |
 | 外部 Agent 与 MCP | 通过独立 `cwtools-mcp` 或 DSH 原生插件提供 Paradox/CWTools 语义查询、项目初始化、受控写入、技能与按需 GUI 视觉证据。 |
@@ -186,7 +186,7 @@ Stellaris Language Serves 是一款面向 Paradox Mod 开发的 VS Code 扩展�
 
 - **Bridge 或 Standalone**：复用当前 VS Code CWTools 宿主，或在同一套项目识别与能力门禁下启动独立 LSP。
 - **项目初始化**：`initialize_project` 无需聊天命令即可生成 V4 项目画像和 V7 SQLite 知识库。它是显式启用点：启动和保存文件都不会自动创建项目文件，只有初始化后的项目才进行增量刷新。未识别或存在歧义的工作区返回 `project_unsupported`，不会写入 `.cwtools` 或 `CWTOOLS.md`。
-- **领域工作流**：语义、规则、资产、Shader 查询、白名单写入、Archetype 提取和 Paradox 技能在 MCP 与 DSH 间共享。npm 版 MCP 包内置四项 Stellaris 编写技能（含 Interface 编辑）并按需提供，在不支持 CWTools 的工作区也可读取。Interface 知识条目现改为标注 4.6 源码函数、原版 GUI 语料与当前解析器/预览支持，不再携带旧 Wiki 快照。
+- **领域工作流**：语义、规则、资产、Shader 查询、白名单写入、Archetype 提取和 Paradox 技能在 MCP 与 DSH 间共享。npm 版 MCP 包内置五项 Stellaris 编写技能（含 Interface 编辑与 PDX Shader 审计）并按需提供，在不支持 CWTools 的工作区也可读取。Interface 知识条目标注 4.6 源码函数、原版 GUI 语料与当前解析器/预览支持；Shader 技能以编译单元、平台变体、调用点、可达性与 ABI 证据查询为依据，不再把自动库存当作引擎入口证明。
 - **IDE 证据**：活跃编辑器宿主可提供 IDE 上下文、打开可视化编辑器并生成有界 GUI Before/After/Diff artifact；计划与核对回合由外部 Agent 自主管理。
 
 ```sh

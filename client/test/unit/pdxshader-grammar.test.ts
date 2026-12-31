@@ -238,6 +238,17 @@ describe('PDX Shader Grammar & Language Configuration', () => {
             expect(booleanRegex.test('false')).to.be.true;
         });
 
+        it('highlights the complete 4.6.2 state value vocabulary without legacy pseudo-values', () => {
+            const stateSource = String(grammar.repository['strings'].patterns[0].patterns[0].match).replace(/^\(\?i\)/, '');
+            const stateRegex = new RegExp(stateSource, 'i');
+
+            for (const value of ['mirror_once', 'anisotropic', 'shadow', 'cull_back', 'fill_solid', 'depth_write_all', 'comparison_less_equal', 'stencil_op_decr_sat', 'blend_op_rev_subtract', 'RED|GREEN|BLUE|ALPHA']) {
+                expect(stateRegex.test(value), value).to.be.true;
+            }
+            expect(stateRegex.test('cw')).to.be.false;
+            expect(stateRegex.test('ccw')).to.be.false;
+        });
+
         // --- Types ---
         it('matches types correctly', () => {
             const regex = getRegex('types', 0);

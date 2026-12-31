@@ -155,7 +155,7 @@ Pipeline layers:
 
 ### Shader subsystem
 
-`.shader` and `.fxh` share the compile-unit-aware `PdxShaderFeatures` surface in `submodules/cwtools/`. Includes, file precedence, platform conditions, and renderer contracts determine symbol meaning.
+`.shader` and `.fxh` share the compile-unit-aware `PdxShaderFeatures` surface in `submodules/cwtools/`. Includes, file precedence, platform conditions, and renderer contracts determine symbol meaning. `PdxShaderSemantics` compiles the declarative `config/shader/state_constraints.cwt` schema for both diagnostics and completion; field membership, enum members, scalar kinds, and literal regexes are maintained as CWT data rather than F# tables. Automatic ABI inventory rows are declaration records and never classify an Effect as an engine hardcoded entry.
 
 Do not add a parallel TypeScript Shader parser; Agent tools and MCP must query the LSP commands backed by `PdxShaderFeatures`. Because engine executables invoke some Effects directly, renderer contracts and audited ABI evidence govern safe edits—absent text references never prove an Effect is unused.
 
@@ -363,7 +363,7 @@ flowchart LR
 
 ### Shader 子系统
 
-`.shader` 与 `.fxh` 共用 `submodules/cwtools/` 中编译单元感知的 `PdxShaderFeatures` 能力层；Include、文件优先级、平台条件与 renderer contract 共同决定符号语义。
+`.shader` 与 `.fxh` 共用 `submodules/cwtools/` 中编译单元感知的 `PdxShaderFeatures` 能力层；Include、文件优先级、平台条件与 renderer contract 共同决定符号语义。`PdxShaderSemantics` 编译声明式的 `config/shader/state_constraints.cwt` schema，供诊断与补全共用；字段成员、枚举值、标量种类与字面量正则均作为 CWT 数据维护，而不是写在 F# 表里。ABI 自动库存条目只是声明记录，绝不能被分级为引擎硬编码入口。
 
 不要在 TypeScript 中实现平行 Shader 解析器；Agent 与 MCP 应调用 `PdxShaderFeatures` 支撑的 LSP 命令。部分 Effect 由游戏可执行程序直接调用，安全修改依赖 renderer contract 与已审核 ABI 证据——缺少脚本文本引用不代表 Effect 未使用。
 

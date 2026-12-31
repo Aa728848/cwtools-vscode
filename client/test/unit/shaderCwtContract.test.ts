@@ -37,7 +37,12 @@ describe('Stellaris Shader CWT and ABI evidence contracts', () => {
         expect(audit.game_version).to.equal(catalog.game_version);
         expect(audit.review_status).to.equal('complete');
         expect(audit.automatic_promotion).to.equal(false);
-        expect(audit.confirmed_engine_entries).to.deep.equal(catalogIdentities(catalog.entries));
+        const curatedEntries = Array.isArray(catalog.entries)
+            ? catalog.entries.filter(entry => isRecord(entry) && entry.evidence !== 'automatic_inventory')
+            : [];
+        expect(audit.confirmed_engine_entries).to.deep.equal(catalogIdentities(curatedEntries));
+        expect(audit.confirmed_engine_entries).to.deep.equal([]);
+        expect(Array.isArray(catalog.entries) ? catalog.entries.length : 0).to.equal(479);
         expect(audit.candidate_universe).to.deep.include({
             shader_files: 50,
             effect_declarations: 481,
@@ -62,6 +67,24 @@ describe('Stellaris Shader CWT and ABI evidence contracts', () => {
             : [];
         const rendererFiles = new Set(contracts.map(contract => String(contract.shader_file).toLowerCase()));
         expect(rendererFiles.size).to.equal(9);
+    });
+
+    it('keeps Shader state fields and enum members in a CWT schema', () => {
+        const schemaPath = path.join(configRoot, 'shader', 'state_constraints.cwt');
+        const text = fs.readFileSync(schemaPath, 'utf8');
+        const declaredEnums = new Set(Array.from(text.matchAll(/^\s*enum\[(\w+)\]\s*=/gm), match => match[1]));
+        const referencedEnums = Array.from(text.matchAll(/=\s*enum\[(\w+)\]/g), match => match[1]);
+
+        expect(declaredEnums.size).to.be.greaterThan(8);
+        expect(referencedEnums.length).to.equal(20);
+        for (const name of referencedEnums) expect(declaredEnums.has(name), name).to.equal(true);
+        expect(text).to.include('alias[shader:state_rules] = {');
+        for (const state of ['BlendState', 'DepthStencilState', 'RasterizerState', 'Sampler']) {
+            expect(text).to.include(`${state} = {`);
+        }
+        expect(text).to.include('WriteMask = "re:');
+        expect(text).to.include('## completion_type = shader_write_mask');
+        expect(text).to.not.include('0x0F');
     });
 });
 

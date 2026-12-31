@@ -55,6 +55,57 @@ function captureSource(element: GuiElement): string | undefined {
     return element.spriteTexture?.startsWith('data:image/') ? element.spriteTexture : undefined;
 }
 
+function captureMaskSource(element: GuiElement): string | undefined {
+    if (element.captureMaskingTexture) return element.captureMaskingTexture;
+    return element.maskingTexture?.startsWith('data:image/') ? element.maskingTexture : undefined;
+}
+
+function drawPortraitPlaceholder(context: CanvasRenderingContext2D, x: number, y: number, width: number, height: number): void {
+    const grad = context.createLinearGradient(x, y, x, y + height);
+    grad.addColorStop(0, '#1d2a44');
+    grad.addColorStop(0.52, '#2a3e5c');
+    grad.addColorStop(1, '#151c2c');
+    context.fillStyle = grad;
+    context.fillRect(x, y, width, height);
+    const glow = context.createRadialGradient(
+        x + width * 0.84, y + height * 0.18, 0,
+        x + width * 0.84, y + height * 0.18, Math.max(width, height) * 0.45,
+    );
+    glow.addColorStop(0, 'rgba(255, 224, 150, 0.55)');
+    glow.addColorStop(0.4, 'rgba(255, 170, 90, 0.22)');
+    glow.addColorStop(1, 'rgba(255, 170, 90, 0)');
+    context.fillStyle = glow;
+    context.fillRect(x, y, width, height);
+}
+
+function drawWithMask(
+    context: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    maskImage: HTMLImageElement,
+    drawContent: (targetCtx: CanvasRenderingContext2D) => void,
+): void {
+    const cw = Math.max(1, Math.round(width));
+    const ch = Math.max(1, Math.round(height));
+    const offscreen = document.createElement('canvas');
+    offscreen.width = cw;
+    offscreen.height = ch;
+    const octx = offscreen.getContext('2d');
+    if (!octx) {
+        drawContent(context);
+        return;
+    }
+    octx.save();
+    octx.scale(cw / Math.max(1, width), ch / Math.max(1, height));
+    drawContent(octx);
+    octx.restore();
+    octx.globalCompositeOperation = 'destination-in';
+    octx.drawImage(maskImage, 0, 0, cw, ch);
+    context.drawImage(offscreen, x, y, width, height);
+}
+
 function loadImage(source: string): Promise<HTMLImageElement> {
     return new Promise((resolve, reject) => {
         const image = new Image();
@@ -121,6 +172,8 @@ export async function captureGuiImage(
     for (const item of renderables) {
         const source = captureSource(item.element);
         if (source && !images.has(source)) images.set(source, loadImage(source));
+        const maskSrc = captureMaskSource(item.element);
+        if (maskSrc && !images.has(maskSrc)) images.set(maskSrc, loadImage(maskSrc));
     }
     const loaded = new Map<string, HTMLImageElement>();
     await Promise.all([...images].map(async ([source, promise]) => {
@@ -147,14 +200,33 @@ export async function captureGuiImage(
         context.strokeRect(x + 0.5, y + 0.5, Math.max(0, width - 1), Math.max(0, height - 1));
         const source = captureSource(element);
         const image = source ? loaded.get(source) : undefined;
-        if (image) {
-            if (element.spriteDefType === 'corneredTileSpriteType' && (element.borderSize?.x || element.borderSize?.y)) {
-                drawNineSlice(context, image, element, x, y, width, height);
+        const maskSrc = captureMaskSource(element);
+        const maskImage = maskSrc ? loaded.get(maskSrc) : undefined;
+        const renderBitmap = (targetCtx: CanvasRenderingContext2D, dx: number, dy: number): void => {
+            if (image) {
+                if (element.spriteDefType === 'corneredTileSpriteType' && (element.borderSize?.x || element.borderSize?.y)) {
+                    drawNineSlice(targetCtx, image, element, dx, dy, width, height);
+                } else {
+                    const frames = element.noOfFrames && element.noOfFrames > 1 ? element.noOfFrames : 1;
+                    const frame = Math.max(0, Math.min((element.frame ?? 1) - 1, frames - 1));
+                    const isVertical = element.properties['horizontal'] === false;
+                    if (isVertical && frames > 1) {
+                        const sourceHeight = image.naturalHeight / frames;
+                        targetCtx.drawImage(image, 0, frame * sourceHeight, image.naturalWidth, sourceHeight, dx, dy, width, height);
+                    } else {
+                        const sourceWidth = image.naturalWidth / frames;
+                        targetCtx.drawImage(image, frame * sourceWidth, 0, sourceWidth, image.naturalHeight, dx, dy, width, height);
+                    }
+                }
+            } else if (element.spriteDefType === 'portraitType') {
+                drawPortraitPlaceholder(targetCtx, dx, dy, width, height);
+            }
+        };
+        if (image || element.spriteDefType === 'portraitType') {
+            if (maskImage) {
+                drawWithMask(context, x, y, width, height, maskImage, octx => renderBitmap(octx, 0, 0));
             } else {
-                const frames = element.noOfFrames && element.noOfFrames > 1 ? element.noOfFrames : 1;
-                const frame = Math.max(0, Math.min((element.frame ?? 1) - 1, frames - 1));
-                const sourceWidth = image.naturalWidth / frames;
-                context.drawImage(image, frame * sourceWidth, 0, sourceWidth, image.naturalHeight, x, y, width, height);
+                renderBitmap(context, x, y);
             }
         } else if (element.spriteTexture && !source) {
             context.fillStyle = '#9aa4b2';

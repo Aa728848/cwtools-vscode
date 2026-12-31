@@ -10,7 +10,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
-import { parseGuiFile, buildSpriteIndex, type SpriteInfo } from './guiParser';
+import { parseGuiFile, buildSpriteIndex, getPortraitDefaultSize, type SpriteInfo } from './guiParser';
 import type { GuiElement } from '../shared/guiPreview';
 import { decodeDds, decodeTga, type DdsResult } from './ddsDecoder';
 import { walkFiles } from './fileWalker';
@@ -199,16 +199,37 @@ export class GuiPreviewLoader {
     private resolveTextures(elements: GuiElement[], roots: string[], webview: vscode.Webview): GuiElement[] {
         const resolve = (element: GuiElement): GuiElement => {
             const asset = element.spriteTexture ? this.resolveTextureAsset(element.spriteTexture, roots, webview) : {};
+            const maskAsset = element.maskingTexture ? this.resolveTextureAsset(element.maskingTexture, roots, webview) : {};
+            const portraitFallback = !asset.textureWidth && element.spriteDefType === 'portraitType'
+                ? (maskAsset.textureWidth && maskAsset.textureHeight
+                    ? { width: maskAsset.textureWidth, height: maskAsset.textureHeight }
+                    : getPortraitDefaultSize(element.portraitKind))
+                : undefined;
             const resolutionRules = element.resolutionRules?.map(rule => {
-                if (!rule.overrides.spriteTexture) return rule;
-                const ruleAsset = this.resolveTextureAsset(rule.overrides.spriteTexture, roots, webview);
+                if (!rule.overrides.spriteTexture && !rule.overrides.maskingTexture && rule.overrides.spriteDefType !== 'portraitType') {
+                    return rule;
+                }
+                const ruleAsset = rule.overrides.spriteTexture
+                    ? this.resolveTextureAsset(rule.overrides.spriteTexture, roots, webview)
+                    : {};
+                const ruleMaskAsset = rule.overrides.maskingTexture
+                    ? this.resolveTextureAsset(rule.overrides.maskingTexture, roots, webview)
+                    : {};
+                const rulePortraitFallback = !ruleAsset.textureWidth && rule.overrides.spriteDefType === 'portraitType'
+                    ? (ruleMaskAsset.textureWidth && ruleMaskAsset.textureHeight
+                        ? { width: ruleMaskAsset.textureWidth, height: ruleMaskAsset.textureHeight }
+                        : getPortraitDefaultSize(rule.overrides.portraitKind))
+                    : undefined;
                 return {
                     ...rule,
                     overrides: {
                         ...rule.overrides,
-                        spriteTexture: ruleAsset.textureUri ?? rule.overrides.spriteTexture,
-                        textureWidth: ruleAsset.textureWidth ?? rule.overrides.textureWidth,
-                        textureHeight: ruleAsset.textureHeight ?? rule.overrides.textureHeight,
+                        ...(rule.overrides.spriteTexture ? { spriteTexture: ruleAsset.textureUri ?? rule.overrides.spriteTexture } : {}),
+                        ...(ruleAsset.captureTexture ? { captureTexture: ruleAsset.captureTexture } : {}),
+                        ...(rule.overrides.maskingTexture ? { maskingTexture: ruleMaskAsset.textureUri ?? rule.overrides.maskingTexture } : {}),
+                        ...(ruleMaskAsset.captureTexture ? { captureMaskingTexture: ruleMaskAsset.captureTexture } : {}),
+                        textureWidth: ruleAsset.textureWidth ?? rulePortraitFallback?.width ?? rule.overrides.textureWidth,
+                        textureHeight: ruleAsset.textureHeight ?? rulePortraitFallback?.height ?? rule.overrides.textureHeight,
                     },
                 };
             });
@@ -216,8 +237,10 @@ export class GuiPreviewLoader {
                 ...element,
                 spriteTexture: asset.textureUri ?? element.spriteTexture,
                 ...(asset.captureTexture ? { captureTexture: asset.captureTexture } : {}),
-                textureWidth: asset.textureWidth ?? element.textureWidth,
-                textureHeight: asset.textureHeight ?? element.textureHeight,
+                ...(element.maskingTexture ? { maskingTexture: maskAsset.textureUri ?? element.maskingTexture } : {}),
+                ...(maskAsset.captureTexture ? { captureMaskingTexture: maskAsset.captureTexture } : {}),
+                textureWidth: asset.textureWidth ?? portraitFallback?.width ?? element.textureWidth,
+                textureHeight: asset.textureHeight ?? portraitFallback?.height ?? element.textureHeight,
                 ...(resolutionRules ? { resolutionRules } : {}),
                 children: element.children.map(resolve),
             };

@@ -3,8 +3,8 @@
 - **日期**：2026-12-29
 - **范围**：
   - 子模块 `cwtools-stellaris-config`：`config/interface/{gui_types,sprites,bitmapfonts}.cwt`
-  - 子模块 `cwtools-mcp`：`packages/cwtools-shared/src/editors/{guiParser,entityAssetParser}.ts`、`packages/cwtools-node/src/hosts/shipDesignSprites.ts`
-  - 主仓 `cwtools-vscode`：`client/webview/{guiVisuals,guiLayout,guiPreview}.ts`、`client/extension/{guiPreviewLoader,solarSystemPanel,graphicsFeatures}.ts`、`client/extension/indexing/workspaceSymbolParser.ts`、`client/test/unit/guiRulesAndPreviewParity.test.ts`
+  - 子模块 `cwtools-mcp`：`packages/cwtools-shared/src/editors/{guiParser,guiPreview,entityAssetParser}.ts`、`packages/cwtools-shared/src/knowledge/interfaceKnowledge.ts`、`packages/cwtools-node/src/hosts/shipDesignSprites.ts`
+  - 主仓 `cwtools-vscode`：`client/webview/{guiVisuals,guiLayout,guiPreview,guiVisualCapture}.ts`、`client/extension/{guiParser,guiPreviewLoader,solarSystemPanel,graphicsFeatures}.ts`、`client/extension/indexing/workspaceSymbolParser.ts`、`client/test/unit/guiRulesAndPreviewParity.test.ts`
 
 ## 对照原版（181 `.gui` / 132 `.gfx`）与 4.6 反编译源码发现并修复的问题
 
@@ -30,21 +30,24 @@
 - **`guiParser.ts`**：
   - `parseGuiGfxFile` 改为大小写不敏感匹配，修复漏掉原版 `SpriteType`（77）、`progressbarType`（103）、`progressBarType`（1）与 `PieChartType`/`pieChartType`（4）的问题，并补齐 `progressbartype` 的 `textureFile1`/`textureFile2`/`horizontal` 与 `pieChartType.size` 提取；
   - `PdxTokenParser` 变量定义行支持 `@VAR = @[ expr ]` 求值，并转义 `evaluateExpression` 中变量名的正则特殊字符；
-  - `numProp` / `strProp` 支持大小写回退；`frame` 缺失时回退至精灵的 `default_frame`；
+  - `numProp` / `strProp` 与 `position`/`size`/`margin`/`borderSize`/`slotSize`/精灵引用按引擎 `CReader` 顺序采用后写覆盖先写（last-write-wins）并支持大小写回退；`frame` 缺失时回退至精灵的 `default_frame`；
+  - `extractResolutionRules` 严格对齐 4.6 源码 `CResolutionCondition::ReadMember` 顺序覆写语义：条件块后方若存在同名普通属性，条件块内对应字段在引擎中必然被后续普通属性覆写失效，解析器将其剔除出 `overrides` 并记录于 `shadowedKeys`（同时覆盖 `background` 子块）；
+  - `parseGuiGfxFile` 将 `masking_texture` 与主贴图 `texturefile` 独立拆分保留，并提取 `portraitType.type`（`room`/`empty_room`/`character_without_room`/`planet`/`character`），导出 `getPortraitDefaultSize()` 按原版 `00_portraits_main.txt` 提供默认渲染目标尺寸；
   - 保留 `extendedScrollbarType` 子块（`track`/`slider`/`decreaseButton`/`increaseButton`）；
   - `injectScrollbars` 补齐 `verticalScrollbar` 与 `horizontalScrollbar`（原版 71 处）；
   - `injectOptionTemplates` 优先注入名称含 `option` 的列表，避免污染无关列表。
 - **`guiPreviewLoader.ts`**：
   - 修复 `invalidateGfx` 按文件路径前缀过滤精灵名缓存键导致永远无法失效的 bug（改为直接清空索引触发重载）；
   - 修复 `buildSpriteIndex` 原版反向覆盖 mod 同名精灵的问题（反转传入顺序以保证 mod 优先覆盖原版）；
-  - 贴图路径解析接入 `resolveCaseInsensitivePath`。
+  - 贴图路径解析接入 `resolveCaseInsensitivePath`，并同步解析主元素与 `resolutionRules` 中的 `maskingTexture` / `captureMaskingTexture` 及 `portraitType` 默认尺寸。
 
-### 3. GUI 九宫格、布局与预览渲染
-- **`guiVisuals.ts`**：修复 `corneredTileSpriteType` 九宫格**右中切片**绘制坐标误写为右下角（`dw - dr, dh - db, dr, db` → `dw - dr, dt, dr, dch`）的缺陷。
-- **`guiLayout.ts`**：补全 `CENTERED_UP_BY_LINE` 锚点、导出 `computeGridSlotOffset()` 与 `DEFAULT_GUI_TEXT_COLORS`。
-- **`guiPreview.ts`**：
+### 3. GUI 九宫格、布局、遮罩与预览渲染
+- **`guiVisuals.ts`**：修复 `corneredTileSpriteType` 九宫格**右中切片**绘制坐标误写为右下角（`dw - dr, dh - db, dr, db` → `dw - dr, dt, dr, dch`）的缺陷；新增 `applyGuiMaskStyles()` 对普通单帧、多帧与九宫格精灵应用 `masking_texture` 的 alpha 遮罩，新增 `applyGuiPortraitPlaceholder()` 为无静态主贴图的 `portraitType` 渲染模拟场景底板并叠加其遮罩轮廓。
+- **`guiLayout.ts`**：补全 `CENTERED_UP_BY_LINE` 锚点、导出 `computeGridSlotOffset()` 与 `DEFAULT_GUI_TEXT_COLORS`；`effectiveSize()` 对齐 `CButtonStandard` 与 `CGraphicalObject::SetSize` 真实行为——普通 `spriteType`/`frameAnimatedSpriteType`/`portraitType` 的 `SetSize` 为空操作，即使 `buttonType` 显式声明正 `size` 仍锁定单帧贴图尺寸，仅可调尺寸精灵类型（`corneredTileSpriteType`/`textSpriteType`/`pieChartType`/`progressbartype`）或纯文本按钮响应显式 `size`。
+- **`guiPreview.ts` & `guiVisualCapture.ts`**：
   - 修复 `margin` 误偏移容器自身位置的问题（改为留白作用于内部子元素）；
-  - `background` 复用九宫格与多帧切分逻辑；
+  - `background` 复用九宫格、多帧切分与 `masking_texture` 逻辑；`portraitType` 接入模拟底板与遮罩裁切；Tooltip 显示 `Mask` 信息及 `if_*` 被后行普通属性覆写的 `shadowedKeys` 警示；
+  - `guiVisualCaptureRequest` 在截取视觉证据前先经 `resolveElementForResolution()` 解析当前屏幕分辨率，`guiVisualCapture.ts` 同步支持 `masking_texture`（离屏 Canvas `destination-in` 合成）、垂直多帧切分与 `portraitType` 占位底板渲染；
   - 支持大写 `format`（如 `CENTER` / `RIGHT`）、`vertical_alignment`、`text_color_code`、按钮 `buttonText` 渲染与 `iconType.mirror = yes` 水平镜像；
   - 补充 `progressbartype` 双层进度条预览、`pieChartType` 饼图扇区预览、`gridBoxType` 网格排布与 `OverlappingElementsBoxType` 间距排布；
   - 复用 `computeGuiCanvasSize()` 消除重复画布尺寸逻辑。

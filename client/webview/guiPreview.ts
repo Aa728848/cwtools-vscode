@@ -18,7 +18,7 @@ import {
     resolveElementForResolution,
     resolvePosition,
 } from './guiLayout';
-import { applyGuiImageStyles as applyImageStyles } from './guiVisuals';
+import { applyGuiImageStyles as applyImageStyles, applyGuiPortraitPlaceholder } from './guiVisuals';
 import { createGuiVisualEvidence } from './guiVisualCapture';
 import { isGuiVisualCapture } from '../shared/guiVisualVerification';
 
@@ -255,8 +255,8 @@ function renderElement(
             const img = document.createElement('img');
             img.className = 'el-img';
             img.src = eff.spriteTexture;
-            if (eff.spriteDefType === 'corneredTileSpriteType' || (eff.noOfFrames && eff.noOfFrames > 1)) {
-                // 复用共享九宫格与多帧切分逻辑，避免 background 硬拉伸
+            if (eff.spriteDefType === 'corneredTileSpriteType' || (eff.noOfFrames && eff.noOfFrames > 1) || eff.maskingTexture) {
+                // 复用共享九宫格、多帧切分与 masking_texture 遮罩逻辑，避免 background 硬拉伸或丢遮罩
                 applyImageStyles(img, div, eff);
             } else if (eff.textureWidth && eff.textureHeight) {
                 img.style.width = `${eff.textureWidth}px`;
@@ -267,7 +267,16 @@ function renderElement(
             div.style.backgroundColor = c.bg;
             div.style.borderColor = c.border;
             div.style.outlineColor = c.border;
-        } else if (eff.spriteKey) {
+        } else if (eff.spriteDefType === 'portraitType') {
+        // portraitType 无静态主贴图时渲染模拟立绘场景并按 masking_texture 真实裁切，便于肉眼排查切角遮罩错位
+        applyGuiPortraitPlaceholder(div, eff);
+        if (eff.spriteKey) {
+            const sl = document.createElement('span');
+            sl.className = 'sprite-ref';
+            sl.textContent = eff.spriteKey;
+            div.appendChild(sl);
+        }
+    } else if (eff.spriteKey) {
             div.style.backgroundColor = c.bg;
             div.style.borderColor = c.border;
             div.style.outlineColor = c.border;
@@ -447,6 +456,15 @@ function renderElement(
             sl.textContent = eff.spriteKey ?? eff.spriteTexture;
             div.appendChild(sl);
         }
+    } else if (eff.spriteDefType === 'portraitType') {
+        // portraitType 无静态主贴图时渲染模拟立绘场景并按 masking_texture 真实裁切，便于肉眼排查切角遮罩错位
+        applyGuiPortraitPlaceholder(div, eff);
+        if (eff.spriteKey) {
+            const sl = document.createElement('span');
+            sl.className = 'sprite-ref';
+            sl.textContent = eff.spriteKey;
+            div.appendChild(sl);
+        }
     } else if (eff.spriteKey) {
         const sl = document.createElement('span');
         sl.className = 'sprite-ref';
@@ -561,6 +579,15 @@ function showTip(el: GuiElement, e: MouseEvent) {
         const texPath = eff.spriteTexture.startsWith('dds:') || eff.spriteTexture.startsWith('tga:')
             ? eff.spriteTexture.substring(4) : eff.spriteTexture;
         html += `<tr><td>Texture</td><td>${texPath}</td></tr>`;
+    }
+    if (eff.maskingTexture) {
+        const maskLabel = eff.maskingTexture.startsWith('data:') ? '(decoded mask)' : escHtml(eff.maskingTexture);
+        html += `<tr><td>Mask</td><td>${maskLabel}</td></tr>`;
+    }
+    const shadowed = (el.resolutionRules ?? []).flatMap(r => r.shadowedKeys ?? []);
+    if (shadowed.length > 0) {
+        const uniq = Array.from(new Set(shadowed)).join(', ');
+        html += `<tr><td style="color:#f59e0b">${tr('Shadowed', '被后行覆写')}</td><td style="color:#fbbf24">${escHtml(uniq)}</td></tr>`;
     }
     if (eff.text) html += `<tr><td>Text</td><td>${escHtml(eff.text)}</td></tr>`;
     if (eff.font) html += `<tr><td>Font</td><td>${eff.font}</td></tr>`;
@@ -2984,12 +3011,14 @@ window.addEventListener('message', async e => {
         const requestId = typeof e.data.requestId === 'string' ? e.data.requestId : '';
         try {
             const before = isGuiVisualCapture(e.data.before) ? e.data.before : undefined;
-            const items = [...elMap.values()].map(({ el, div }) => {
+            const items = [...elMap.values()].map(({ el, div, parentInnerW, parentInnerH }) => {
+                const eff = resolveElementForResolution(el, currentScreenW, currentScreenH);
                 const position = getElementCanvasPos(el);
-                const width = parseFloat(div.style.width) || effectiveSize(el).w;
-                const height = parseFloat(div.style.height) || effectiveSize(el).h;
+                const fallbackSize = effectiveSize(eff, parentInnerW, parentInnerH);
+                const width = parseFloat(div.style.width) || fallbackSize.w;
+                const height = parseFloat(div.style.height) || fallbackSize.h;
                 return {
-                    element: el,
+                    element: eff,
                     div,
                     bounds: { left: position.x, top: position.y, right: position.x + width, bottom: position.y + height },
                 };

@@ -29,6 +29,12 @@ const DEFAULT_SIZE: Record<string, [number, number]> = {
 const BUTTON_TYPES = new Set(['buttonType', 'effectButtonType', 'guiButtonType']);
 const CONTAINER_TYPES = new Set(['containerWindowType', 'windowType', 'scrollAreaType', 'dropDownBoxType', 'expandedWindow']);
 const TEXT_TYPES = new Set(['instantTextBoxType', 'textboxType', 'editBoxType']);
+/**
+ * 4.6 源码中真正重写了 `SetSize` 的精灵类型（`CCorneredTileSprite` / `CTextSprite` / `C2dPieChart` / `CResizeableSprite`）。
+ * 普通 `spriteType`（`CSprite`）、`frameAnimatedSpriteType` 与 `portraitType` 继承 `CGraphicalObject::SetSize` 空操作，
+ * 即使 `buttonType` 显式声明了 `size` 也不会拉伸贴图。
+ */
+const RESIZABLE_SPRITE_DEF_TYPES = new Set(['corneredTileSpriteType', 'textSpriteType', 'pieChartType', 'progressbartype']);
 
 export const GUI_OFF_CANVAS_THRESHOLD = 5_000;
 
@@ -156,6 +162,10 @@ export function resolveElementForResolution(
             target.spriteKey = ov.spriteKey;
             target.spriteAttr = ov.spriteAttr;
             target.spriteTexture = ov.spriteTexture;
+            target.captureTexture = ov.captureTexture;
+            target.maskingTexture = ov.maskingTexture;
+            target.captureMaskingTexture = ov.captureMaskingTexture;
+            target.portraitKind = ov.portraitKind;
             target.spriteDefType = ov.spriteDefType;
             target.noOfFrames = ov.noOfFrames;
             target.textureWidth = ov.textureWidth;
@@ -212,14 +222,18 @@ export function effectiveSize(el: GuiElement, parentW = 0, parentH = 0): { w: nu
     if (h < 0 && parentH > 0) h = parentH + h;
 
     // 4.6 源码：容器 `margin` 仅缩小子控件内框 `b58`，绝不缩小容器自身尺寸 `b50`
-    const isCorneredTile = el.spriteDefType === 'corneredTileSpriteType';
+    const isResizableSprite = el.spriteDefType !== undefined && RESIZABLE_SPRITE_DEF_TYPES.has(el.spriteDefType);
     const isButton = BUTTON_TYPES.has(el.type);
     const tex = getSingleFrameTextureSize(el);
 
-    // `iconType` 在 CIconType 中不读取 size，始终使用贴图单帧尺寸；
-    // 按钮类（CButtonStandard）只要显式指定了正 size（w > 0 && h > 0），就会覆写精灵尺寸。
-    const isFixedSprite = !isCorneredTile && (
+    // 4.6 源码（CIconType + CButtonStandard + CGraphicalObject::SetSize）：
+    // - `iconType` 不读取 size，始终使用贴图单帧尺寸；
+    // - 按钮类虽然在正 size 时调用 sprite->SetSize(w, h)，但普通 `spriteType` / `frameAnimatedSpriteType` /
+    //   `portraitType` 的 SetSize 为空实现，视觉与点击区仍以 `sprite->GetSize()`（单帧贴图尺寸）为准；
+    // - 仅当按钮绑定可缩放精灵（corneredTileSpriteType / textSpriteType 等）或为无贴图纯文本按钮时，显式正 size 才生效。
+    const isFixedSprite = !isResizableSprite && (
         el.type === 'iconType'
+        || (isButton && el.spriteDefType !== undefined)
         || (!isButton && el.spriteAttr === 'spriteType')
         || (!isButton && el.spriteAttr === 'quadTextureSprite' && el.spriteDefType === 'spriteType' && (w <= 0 || h <= 0))
     );

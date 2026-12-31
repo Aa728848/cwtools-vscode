@@ -8,6 +8,7 @@ export {
     parseGuiFile,
     parseGuiGfxFile as parseGfxFile,
     buildSpriteIndex,
+    getPortraitDefaultSize,
     serializePosition,
     serializeSize,
     serializeProperty,

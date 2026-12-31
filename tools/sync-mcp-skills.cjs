@@ -16,6 +16,8 @@ const skillNames = [
   'stellaris-expression-patterns',
   'stellaris-interface-editing',
   'stellaris-shader',
+  'stellaris-particle-editing',
+  'stellaris-model-asset-editing',
 ];
 
 function readDescription(markdown, name) {

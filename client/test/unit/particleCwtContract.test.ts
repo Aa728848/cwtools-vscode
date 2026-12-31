@@ -22,6 +22,13 @@ describe('Stellaris particle CWT discovery contract', () => {
         });
     });
 
+    it('mirrors recursive childsystem fields and the engine minimum curve pair', () => {
+        expect(config).to.not.include('TODO handle');
+        expect((config.match(/\brotation_speed_yaw\s*=/g) ?? []).length).to.be.greaterThanOrEqual(4);
+        expect((config.match(/\bmass\s*=/g) ?? []).length).to.be.greaterThanOrEqual(4);
+        expect(config).to.include('## cardinality = 2..inf');
+    });
+
     function typeDefinition(name: string): {
         keyFilter?: string;
         nameField?: string;

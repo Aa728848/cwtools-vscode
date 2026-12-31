@@ -1,5 +1,27 @@
 # Changelog
 
+## [3.16.1] - 2027-01-01
+
+### GUI 预览器引擎对齐 / GUI Preview Engine Parity
+
+- **[修复] GUI 预览器与离线截图对齐 Stellaris 4.6 引擎逐行覆写、按钮精灵尺寸与遮罩渲染（Align GUI preview and visual capture with Stellaris 4.6 overwrite order, sprite SetSize, and masking_texture）**：
+  - 共享解析器改用引擎 `CReader` 逐行后写覆盖先写语义，对齐 `CResolutionCondition::ReadMember`：`if_resolution` / `if_scaled_resolution` 后方出现的同名普通属性会真实反盖条件块覆写，并在悬浮提示中标出被覆写属性。
+  - 对齐 `CButtonStandard` 与 `CGraphicalObject::SetSize` 真实行为：普通 `spriteType`、`frameAnimatedSpriteType` 与 `portraitType` 在按钮中不再被 `size` 强行拉伸，仅可调尺寸精灵类型（`corneredTileSpriteType`、`textSpriteType`、`pieChartType`、`progressbartype`）或纯文本按钮响应显式 `size`。
+  - 独立保留并渲染 `masking_texture`（覆盖单帧、多帧、九宫格精灵与 `portraitType` 模拟立绘底板），按原版 `00_portraits_main.txt` 提供 `portraitType` 默认渲染目标尺寸；修复视觉证据截屏未先按当前屏幕分辨率解析控件的问题，并同步支持遮罩合成与垂直多帧切分。
+  - English: [Fix] Aligned the shared GUI parser with Stellaris 4.6 `CReader` last-write-wins and `CResolutionCondition::ReadMember` sequential overwrite order so plain properties written after `if_resolution` / `if_scaled_resolution` shadow earlier conditional overrides (with tooltip indicators). Matched `CButtonStandard` and `CGraphicalObject::SetSize` so plain `spriteType`, `frameAnimatedSpriteType`, and `portraitType` controls stay at single-frame sprite dimensions instead of stretching to button `size`, while resizable sprite types and text-only buttons honor explicit sizes. Separated and rendered `masking_texture` across single-frame, multi-frame, nine-slice, and `portraitType` preview surfaces (with vanilla `00_portraits_main.txt` default portrait dimensions), and fixed visual capture to resolve active screen resolution rules before rendering masks and vertical frame strips.
+
+### CWT 规则修复 / CWT Rule Fixes
+
+- **[修复] 补齐外交事件 `picture_event_data.background` 规则字段（Allow `picture_event_data.background` sprite field for diplomatic events）**：
+  - 对照 4.6.2 源码在 `events.cwt` 的 `alias[picture_event_data]` 中补齐 `background = <sprite>`，消除合法外交事件背景写法的未知字段误报并保留精灵引用校验与补全。
+  - English: [Fix] Added `background = <sprite>` to `alias[picture_event_data]` in `events.cwt` based on 4.6.2 source behavior, eliminating false unknown-field diagnostics on diplomatic events while preserving sprite validation and completion.
+
+### 配套包版本 / Companion Packages
+
+- **[维护] 同步发布 GUI 解析与知识库修复配套包（Release companion npm packages for the GUI parser and knowledge fixes）**：
+  - 按依赖顺序发布 `cwtools-shared 0.11.1`、`cwtools-node 0.5.2`、`cwtools-mcp 0.8.1` 与 `dsh-cwtools 0.7.1`；扩展发布清单锁定 `cwtools-shared 0.11.1` 和 `cwtools-node 0.5.2`。
+  - English: [Maintenance] Released `cwtools-shared 0.11.1`, `cwtools-node 0.5.2`, `cwtools-mcp 0.8.1`, and `dsh-cwtools 0.7.1` in dependency order; the extension release manifest pins `cwtools-shared 0.11.1` and `cwtools-node 0.5.2`.
+
 ## [3.16.0] - 2026-12-31
 
 ### Particle 与 Model 3D 资产 / Particle & Model 3D Assets

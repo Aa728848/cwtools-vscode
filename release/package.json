@@ -5,7 +5,7 @@
     "description": "%extension.description%",
     "author": "Eddy",
     "license": "MIT",
-    "version": "3.16.0",
+    "version": "3.16.1",
     "preview": true,
     "publisher": "ForeverSkywalker",
     "icon": "docs/stellaris.png",
@@ -1523,8 +1523,8 @@
         }
     },
     "dependencies": {
-        "cwtools-node": "0.5.1",
-        "cwtools-shared": "0.11.0",
+        "cwtools-node": "0.5.2",
+        "cwtools-shared": "0.11.1",
         "executable": "4.1.1",
         "ignore": "^5.3.2",
         "socks": "^2.8.10",

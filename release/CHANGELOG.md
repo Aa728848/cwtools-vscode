@@ -1,5 +1,31 @@
 # Changelog
 
+## [3.16.0] - 2026-12-31
+
+### Particle 与 Model 3D 资产 / Particle & Model 3D Assets
+
+- **[特性] 补全 Particle 与 Model 资产源级解析及本地 MCP 查询（Complete Particle and Model source parsing and local MCP queries）**：
+  - `cwtools-shared` 补齐 Particle 递归 `childsystem` 字段与动画曲线成对/递增诊断；新增 `pdxparticle` 别名解析与共享 Mesh/Anim 二进制解析器。MCP 新增只读、无 LSP 依赖的 `query_particle_asset` 与 `query_model_asset`，并新增 `.animsm` 结构解析。
+  - 扩展的 Entity Preview 改走共享二进制解析，新增 Particle 与 Model 资产编辑技能；MCP 内置技能从 6 项增至 7 项。原版 4.6.2 的 3064/3064 `.mesh`、2766/2766 `.anim`、101/101 `.animsm` 及递归 1091/1091 Particle `.asset` 均通过结构解析。
+  - English: [Feature] Completed Particle and Model source-level parsing. The shared package now diagnoses malformed Particle curves, resolves `pdxparticle` aliases, and owns the Mesh/Anim binary parser. MCP adds local read-only `query_particle_asset` and `query_model_asset` tools plus `.animsm` structure parsing. The extension Entity Preview reuses the shared binary parser, and the bundled Skill set grows from six to seven. All 3064 `.mesh`, 2766 `.anim`, 101 `.animsm`, and 1091 recursive Particle `.asset` files in vanilla 4.6.2 parse structurally.
+
+- **[修复] 修正 Particle 规则与自动资产诊断（Correct Particle rules and automatic asset diagnostics）**：
+  - 同步 4.6.2 规则，为递归 `childsystem` 补齐 `mass`、`rotation_speed_yaw`，并把 `animation.curve` 最少数值数从 4 修正为 2；共享解析器对奇数曲线点与不递增时间戳给出告警，且在真实原版语料上无误报。
+  - English: [Fix] Synced 4.6.2 Particle rules for recursive `childsystem` fields and allowed two-value curves; shared curve diagnostics report odd values and non-increasing timestamps with no false positives on vanilla data.
+
+### Shader 4.6.2 语义与工具 / Shader 4.6.2 Semantics & Tools
+
+- **[特性] 以 4.6.2 引擎源码校准 Shader 前端、ABI 信任边界与 MCP 查询（Align Shader frontend, ABI trust, and MCP queries with 4.6.2 source）**：
+  - Shader 状态与 Sampler 约束改由 CWT 单一维护，新增合法值诊断与补全；修复同一行多个标量属性被合并的问题。自动 ABI 库存不再被当成已确认的引擎入口。
+  - MCP Shader 查询扩展到全部运行时声明类别，并新增随包分发的 Shader 编辑技能；同步 4.6.2 原版 Shader 回归基线与文档。
+  - English: [Feature] Moved Shader state/Sampler constraints to a single CWT source with diagnostics and completion, fixed whitespace-separated scalar properties on one line, and stopped treating automatic ABI inventory as confirmed engine calls. Expanded Shader MCP query categories, bundled a Shader editing Skill, and refreshed the 4.6.2 vanilla regression baseline and documentation.
+
+### 配套包版本 / Companion Packages
+
+- **[维护] 发布粒子与模型查询所需的配套包（Release MCP, DSH, and library packages for the new asset tools）**：
+  - 按依赖顺序发布 `cwtools-shared 0.11.0`、`cwtools-node 0.5.1`、`cwtools-mcp 0.8.0` 与 `dsh-cwtools 0.7.0`；扩展发布清单锁定 `cwtools-shared 0.11.0` 和 `cwtools-node 0.5.1`。
+  - English: [Maintenance] Released `cwtools-shared 0.11.0`, `cwtools-node 0.5.1`, `cwtools-mcp 0.8.0`, and `dsh-cwtools 0.7.0` in dependency order; the extension release manifest pins `cwtools-shared 0.11.0` and `cwtools-node 0.5.1`.
+
 ## [3.15.0] - 2026-12-31
 
 ### Interface 知识与编辑 / Interface Knowledge & Editing

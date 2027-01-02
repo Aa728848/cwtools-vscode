@@ -54,7 +54,7 @@
 
 ### 4. 全仓库 `interface/*.gfx`（及顺带模型 `pdxmesh` `.gfx`）解析修复
 - **`solarSystemPanel.ts`**：`_buildSpriteIndex` 反转传入顺序（`gfxContents.reverse()`），修复原版反向覆盖 mod 同名精灵的问题。
-- **`shipDesignSprites.ts`**：补齐 `piecharttype` 精灵块与 `textureFile2`/`textureFile1` 进度条贴图回退。
+- **`shipDesignSprites.ts`**：补齐 `piecharttype` 精灵块与 `textureFile2`/`textureFile1` 进度条贴图回退；仅使用主贴图字段，`masking_texture` 不再作为图标贴图兜底。
 - **`graphicsFeatures.ts`**：`ImageHoverProvider` 与 `parseGfxFile` 统一剥离引号外行内 `#` 注释；支持 `textureFile`/`textureFile1`/`textureFile2` 与含空格引号路径；`masking_texture` 是独立遮罩，不参与主贴图索引，避免覆盖 `texturefile` 导致 `GFX_` Hover 预览空白；已有主贴图时忽略 `animation` 等子块内的贴图；大括号计数跳过引号内字符。
 - **`workspaceSymbolParser.ts`**：`inferAssetKind` 改为大小写不敏感并覆盖全部 8 类精灵；`toAssetPropertyReference` 补齐 `textureFile1/2`、`masking_texture`、`texture_diffuse/normal/specular/wpo`。
 - **`entityAssetParser.ts`**：支持大小写不敏感解析 `pdxmesh`/`meshsettings`/`animation`，补读 `texture_wpo`（原版 79 处）与 `cull_distance`（原版 105 处），并将 `clone` 继承升级为带环路检测的多层递归继承。

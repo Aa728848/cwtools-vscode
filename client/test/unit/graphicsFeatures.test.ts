@@ -121,6 +121,68 @@ describe('graphicsFeatures GFX sprite scan', () => {
     });
 });
 
+describe('graphicsFeatures GFX sprite texture selection', () => {
+    function parseSprites(lines: string[]) {
+        const graphicsFeatures = loadGraphicsFeatures();
+        const uri = vscodeStub.Uri.file('interface/example.gfx') as unknown as import('vscode').Uri;
+        return graphicsFeatures.__test.parseGfxFile(uri, lines.join('\n'));
+    }
+
+    it('keeps the main texturefile when a later masking_texture is present', () => {
+        const entries = parseSprites([
+            'spriteTypes = {',
+            '    spriteType = {',
+            '        name = "GFX_event_picture"',
+            '        texturefile = "gfx/event_pictures/event_foo.dds"',
+            '        masking_texture = "gfx/event_pictures/event_mask.dds"',
+            '    }',
+            '}',
+        ]);
+        expect(entries).to.have.length(1);
+        expect(entries[0]!.texturefile).to.equal('gfx/event_pictures/event_foo.dds');
+    });
+
+    it('keeps the main texturefile when masking_texture precedes it', () => {
+        const entries = parseSprites([
+            'spriteTypes = {',
+            '    spriteType = {',
+            '        name = "GFX_event_picture"',
+            '        masking_texture = "gfx/event_pictures/event_mask.dds"',
+            '        texturefile = "gfx/event_pictures/event_foo.dds"',
+            '    }',
+            '}',
+        ]);
+        expect(entries).to.have.length(1);
+        expect(entries[0]!.texturefile).to.equal('gfx/event_pictures/event_foo.dds');
+    });
+
+    it('does not treat masking_texture as the main texture fallback', () => {
+        const entries = parseSprites([
+            'spriteTypes = {',
+            '    spriteType = {',
+            '        name = "GFX_mask_only"',
+            '        masking_texture = "gfx/event_pictures/event_mask.dds"',
+            '    }',
+            '}',
+        ]);
+        expect(entries).to.have.length(1);
+        expect(entries[0]!.texturefile).to.equal(undefined);
+    });
+
+    it('continues to parse case-insensitive textureFile2 fields', () => {
+        const entries = parseSprites([
+            'spriteTypes = {',
+            '    progressbartype = {',
+            '        name = "GFX_progress"',
+            '        textureFile2 = "gfx/interface/progress.dds"',
+            '    }',
+            '}',
+        ]);
+        expect(entries).to.have.length(1);
+        expect(entries[0]!.texturefile).to.equal('gfx/interface/progress.dds');
+    });
+});
+
 describe('graphicsFeatures image hover cache invalidation', () => {
     function createSampleTga(width: number, height: number): Buffer {
         const header = Buffer.alloc(18);

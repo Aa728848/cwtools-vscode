@@ -255,8 +255,8 @@ let gfxIndexBuildPromise: Promise<Map<string, GfxEntry>> | null = null;
 function parseGfxFile(uri: vs.Uri, text: string): GfxEntry[] {
     const entries: GfxEntry[] = [];
     const nameRe = /\bname\s*=\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_]+))/;
-    // 兼容 texturefile / textureFile1 / textureFile2 / masking_texture 及含空格引号路径
-    const texRe = /\b(?:texturefile[12]?|masking_texture)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^"'\s{}#]+))/i;
+    // 仅匹配主贴图字段；masking_texture 是独立遮罩，不能覆盖 texturefile 作为 Hover 预览
+    const texRe = /\btexturefile[12]?\s*=\s*(?:"([^"]+)"|'([^']+)'|([^"'\s{}#]+))/i;
     const lines = text.split('\n');
     let depth = 0;
     let currentName: string | null = null;

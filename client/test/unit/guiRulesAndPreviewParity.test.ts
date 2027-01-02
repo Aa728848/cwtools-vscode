@@ -168,7 +168,8 @@ describe('GUI rules, parser, layout, and preview parity', () => {
 
         const gfxFeatSrc = fs.readFileSync(path.join(root, 'client/extension/graphicsFeatures.ts'), 'utf8');
         expect(gfxFeatSrc).to.include('const searchable = lineText.slice(0, findCommentStartOutsideQuotes(lineText));');
-        expect(gfxFeatSrc).to.include('(?:texturefile[12]?|masking_texture)');
+        expect(gfxFeatSrc).to.include('\\btexturefile[12]?\\s*=');
+        expect(gfxFeatSrc).to.not.include('(?:texturefile[12]?|masking_texture)');
 
         const symSrc = fs.readFileSync(path.join(root, 'client/extension/indexing/workspaceSymbolParser.ts'), 'utf8');
         expect(symSrc).to.include("case 'piecharttype':");

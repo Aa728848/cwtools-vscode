@@ -1,6 +1,6 @@
 # `submodules/cwtools` 维护速查与遗留观察
 
-`submodules/cwtools` 是本仓库的 Git 子模块，同时也是可脱离父仓库独立构建与测试的 F# 核心库仓库（拥有独立 `cwtools.slnx`、CI 与冻结测试夹具）。父仓库仅通过 `src/Main/Main.fsproj`（库引用）与 `tools/rules-sync/stellaris-rules-sync.js`（`CWToolsCLI` 调用）单向消费它。
+`submodules/cwtools` 是本仓库的 Git 子模块，同时也是可脱离父仓库独立构建、测试与运行 CLI 的 F# 核心库仓库（拥有独立 `cwtools.slnx`、CI 与冻结测试夹具）。父仓库仅通过 `src/Main/Main.fsproj`（库引用）与 `tools/rules-sync/stellaris-rules-sync.js`（`CWToolsCLI` 调用）单向消费它。模块边界、运行管线、独立运行方式与不变量见 [子模块 ARCHITECTURE](../submodules/cwtools/ARCHITECTURE.md)，agent 规则见 [子模块 AGENTS](../submodules/cwtools/AGENTS.md)。
 
 > **跨仓库边界**：先在 `submodules/cwtools` 内提交并推送，再在父仓库更新子模块指针；严禁将库改动与 `cwtools-stellaris-config` 规则数据混在同一提交中。
 
@@ -44,7 +44,7 @@ cd ../.. && dotnet build src/Main/
 - `dotnet test` 即使测试摘要显示 `0 failed`，仍可能因 Expecto `[E]` 级日志计数返回退出码 `1`；判断成败以摘要行为准。**不要用直接运行 `CWToolsTests.exe` 替代 `dotnet test`**（实测存在失败项时直跑进程仍可能返回 `0`）。
 - 避免对共享产物的多个项目并发执行 `dotnet build`，优先加 `-m:1` 串行以防 `MSB4166` 子节点退出。
 - `CWToolsTests/BugPropertyTests.fs` 包含零依赖确定性属性测试套件（覆盖解析等价、不变量、CWB v3 与 `range` 边界）。
-- 如需针对活跃规则目录而非冻结夹具运行测试，设置环境变量 `CWTEST_STELLARIS_CONFIG=<path/to/cwtools-stellaris-config/config>`。
+- 如需针对活跃规则目录而非冻结夹具运行测试，设置环境变量 `CWTEST_STELLARIS_CONFIG=<path/to/cwtools-stellaris-config>`（包含 `config/` 的检出根目录）。
 
 ## 现存遗留观察（非阻塞，供后续专项处理）
 

@@ -12,7 +12,7 @@ Status: implemented
 
 按“常驻底线 + 带触发条件的入口 + 单一权威归属”重构，不改运行时代码：
 
-- 根 `AGENTS.md` 缩为 27 行、396 词，只保留项目定位、通用安全/本地化/版本/子模块/验证底线与任务路由表；“优化、精简或加固”等条件任务按需打开专项文档。
+- 根 `AGENTS.md` 缩为常驻底线与任务路由表（当前 28 行），只保留项目定位、通用安全/本地化/版本/子模块/验证底线与按需入口；“优化、精简或加固”等条件任务打开专项文档，`submodules/cwtools/` 的核心库与 CLI 任务直接路由到子模块的 `AGENTS.md` 与 `ARCHITECTURE.md`。
 - 复用 `CONTRIBUTING.md` 作为通用开发、验证、发布与编码约定的双语法典：补入诊断/UI/Webview/发布说明的中英同步、单源文档禁建 `_EN`/`_ZH` 副本及 `build:docs` 触发条件、注释与 changelog 精炼、`pathScope.ts` 与 MCP/Node 策略分层、MCP 白名单与只读 `readCmd` 注册顺序、F# 扫描/缓存约束、npm 发布前置条件与依赖顺序，以及验证矩阵中扩大 TS 验证、Stellaris 游戏模型数据前提与无法运行检查须显式报告。
 - 复用 `ARCHITECTURE.md` 双语版承载长期运行时不变量：补充 `pathScope` 纯原语与读取策略边界、`Position.maxLine`/`maxColumn`/`maxFileIndex` 禁止 `[<Literal>]`（FS3190）、Stellaris 增量刷新横跨两仓时分别提交并用全量刷新对照，以及 MCP 拒绝非白名单写入。
 - 新增 `docs/optimization-and-invariants.md`，完整承接原先没有其他权威归属的五项纪律；历史基准、批次依据与放弃方案仍归 2026-12-07 的 Owning Note，现行强制要求不再只藏在历史笔记里。

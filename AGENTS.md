@@ -21,6 +21,7 @@ Standing operating orders for AI coding assistants in this repository. Stellaris
 | Performance, simplification, cleanup, or hardening, including boundary, security, concurrency, or parser fixes | [Optimization, Simplification, And Invariants](docs/optimization-and-invariants.md) |
 | CWT rule authoring or Stellaris rules sync | [docs/cwt-rule-config.md](docs/cwt-rule-config.md) and [tools/rules-sync/README.md](tools/rules-sync/README.md) |
 | Submodule-specific work | The owning submodule's `AGENTS.md`/docs, starting from [CONTRIBUTING.md](CONTRIBUTING.md#repository-boundaries-and-submodules) |
+| CWTools core library or CLI (`submodules/cwtools/`) | [submodules/cwtools/AGENTS.md](submodules/cwtools/AGENTS.md) and its [ARCHITECTURE.md](submodules/cwtools/ARCHITECTURE.md) |
 
 ## Before Finishing
 
